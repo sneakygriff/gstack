@@ -72,7 +72,8 @@ never work from a fuzzy recollection that lets scope silently drift.
 
 Classify every unit of work BEFORE dispatch (class R or tier T0–T3), then route it to a lane. Emit `model:`
 on EVERY in-session dispatch — an omitted model silently inherits this session's most-expensive
-model and defeats routing entirely. Routing POLICY lives here; the MECHANICS (probing, bounded CLI
+model and defeats routing entirely. Pin `run_in_background: false` on a dispatch whose result the
+next step reads; only independent parallel lanes take `run_in_background: true`. Routing POLICY lives here; the MECHANICS (probing, bounded CLI
 launch, outcome classification, worktrees, commits) live in `~/.claude/skills/gstack/bin/gstack-lane`
 — call it, never re-implement it in Bash prose.
 
@@ -83,7 +84,7 @@ launch, outcome classification, worktrees, commits) live in `~/.claude/skills/gs
 | **L0** root | this session | Fable 5.1 / Opus 5.5 / Opus 4.8 | Orchestration ONLY. Never implements. |
 | **L1** in-session | Agent tool (shares L0's quota) | `fable`, `claude-opus-5-5`, `claude-opus-4-8`, `sonnet`, `haiku` | Decomposition, synthesis, integration, gate Seat C, Haiku dev (R/T0/T1). Opus/Sonnet implement only as LAST spillover. |
 | **L2** Claude #2 | second Claude account: `CLAUDE_CONFIG_DIR=<claude_overflow_dir> claude -p`, hooks/MCP off, explicit `--tools` (review: Read/Grep/Glob, no Bash), inherited tokens unset | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` — NEVER Fable (`claude -p` bills Fable to usage credits; the helper rejects it without `--allow-credit-billing`, which this skill never passes) | Primary for T3; Haiku spill; Seat C fallback (adds QUOTA, not vendor diversity — L2 is still Claude). |
-| **L3** Codex | ChatGPT subscription, hermetic `CODEX_HOME` kept OUTSIDE the run tree (`${GSTACK_HOME:-~/.gstack}/lane-codex-home/<run-id>/`, no MCP servers, config rewritten per use) | `gpt-6.1-sol`, `gpt-6-luna`, `gpt-6-astra` (fastest drain of the ONE shared Codex quota) | Primary implementation pool T2; T0/T1 escalation; gate Seat X (Astra); the per-milestone plan review. |
+| **L3** Codex | ChatGPT subscription, hermetic `CODEX_HOME` kept OUTSIDE the run tree (`$GSTACK_STATE_ROOT/lane-codex-home/<run-id>/`, no MCP servers, config rewritten per use) | `gpt-6.1-sol`, `gpt-6-luna`, `gpt-6-astra` (fastest drain of the ONE shared Codex quota) | Primary implementation pool T2; T0/T1 escalation; gate Seat X (Astra); the per-milestone plan review. |
 | **L4** | — | — | Not used by this skill since v1.8 (operator decision 2026-10-19); `gstack-lane` keeps its L4 support and security contract unchanged. <!-- v1.8 decision D-A --> |
 
 **Class R — rote / no-reasoning** (below T0): deterministic work with an exact success check and no
@@ -194,7 +195,7 @@ class or the cross-vendor equivalent of rule 1 — and only when the requested m
 unavailable (dispatch error, lane cooling/absent, or `actual_model`/`runtime_model` shows coercion).
 Never for cost or speed; never silently to Sonnet / Luna / Haiku. Every envelope reports
 `{requested_model, actual_model, fallback_reason}` so a downgrade is auditable. A gate or unit that
-stopped because a member, the consolidator or /ship hit a limit reports that limit's class — NEVER
+stopped because a member, the consolidator or /gstack-ship hit a limit reports that limit's class — NEVER
 "gate not clean after N rounds".
 
 **External lanes are real CLIs, never Claude subagents role-playing them.** Run the codex /
@@ -254,7 +255,7 @@ Review adjudication, worktree/commit operations and all gate decisions retain th
 - **Re-attempt both seats every gate; classify every limit.** An ABSENT seat is NEVER carried forward
   (only `codex_reviews` off is durable). A failed call is `quota|throttle|auth|timeout|error` first —
   switch model or auto-resume at reset; a limit is never "not clean after N rounds".
-- **/ship is a skip-listed dispatch** (skip list by heading text) on a `CLEAN` or accepted-`DEGRADED`
+- **/gstack-ship is a skip-listed dispatch** (skip list by heading text) on a `CLEAN` or accepted-`DEGRADED`
   gate; every ship/PATCH check fails closed; prose is never `[P1]`; you merge only under merge-on-green.
 - **Docker-verify before done.** App reachable (2xx/3xx) on its port, zero console/network
   errors, every acceptance path PASS, tests+build green on fresh evidence. `NO_SERVER` = fail;
@@ -266,7 +267,7 @@ Review adjudication, worktree/commit operations and all gate decisions retain th
   /plan-design-review — the user owns those. Never auto-invoke /autoplan, and never run a
   review skill OUTSIDE the milestone gate. (Seat C reading the dedicated `sections/seat-c-review.md`
   and its canonical checklist from disk
-  and the step-f /ship checkpoint are this loop's own contract, not exceptions to it.)
+  and the step-f /gstack-ship checkpoint are this loop's own contract, not exceptions to it.)
 - **Evidence, not confidence.** No "done" without verification output tied to each
   acceptance criterion and a live Docker run.
 <!-- PRESERVED:round1-11:END -->

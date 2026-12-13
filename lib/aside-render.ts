@@ -13,13 +13,15 @@
  *   1. Aside refuses `file://` URLs ("Cannot navigate to a file URL without
  *      local file access"), so the HTML's directory is served over loopback
  *      with Bun.serve on an ephemeral port for the duration of ONE render.
+ *      An http(s) `file` is opened as it is and nothing is served.
  *   2. One `aside repl` process runs ONE generated script: open the page,
  *      wait, run the steps in order, close the tab. Nothing persists between
  *      `aside repl` calls and tabs die with the script, so a render is always
  *      a single script.
- *   3. Artifacts are written inside Aside's sandbox (`pwd` = the per-run
- *      session directory; the sandbox `fs` cannot write anywhere else), the
- *      script prints `ASIDE_DIR=<pwd>`, and this module copies them out.
+ *   3. Artifacts come back over stdout as `ARTIFACT <step> <base64>` lines and
+ *      this module writes them to each step's `out`. A one-shot `aside repl`
+ *      deletes its session directory when the script ends and its sandbox
+ *      refuses every other path, so nothing saved to disk survives (#4784).
  *   4. PDFs go through raw CDP `Page.printToPDF` (via `page._sendToTarget`)
  *      so header/footer templates, tagged PDF, and document outline keep
  *      working — `page.pdf()` exposes only the Playwright subset.
@@ -37,7 +39,8 @@
  * bookkeeping is best-effort: after a `cookie-import` the daemon refuses `js`
  * on other origins, and a pdf/screenshot-only spec must still print. Not
  * mirrored on this path: pageRanges/scale, screenshot quality, the 2x default
- * device scale.
+ * device scale, and an eval step's deviceScaleFactor and mobile (the browse
+ * daemon's `viewport` takes a size alone).
  *
  * Node builtins + Bun only (bun build --compile embeds this into make-pdf).
  */
@@ -49,8 +52,12 @@ import { randomBytes } from 'node:crypto';
 
 export const RENDER_SENTINEL = 'GSTACK_RENDER_OK';
 const DEFAULT_TIMEOUT_MS = 120_000;
-/** Slack over the script budget so the `aside repl` process can wind down before we kill it. */
-const ASIDE_PROCESS_SLACK_MS = 10_000;
+/** Slack over the script budget so the `aside repl` process can wind down before we kill it;
+ *  it also scales runProc's kill and give-up allowances. GSTACK_RENDER_SLACK_MS lets tests shrink it. */
+function processSlackMs(): number {
+  const ms = Number(process.env.GSTACK_RENDER_SLACK_MS);
+  return Number.isInteger(ms) && ms > 0 ? ms : 10_000;
+}
 /** Default budget for a waitFor selector/expression, on either engine. */
 const DEFAULT_WAIT_MS = 30_000;
 /** Default cap (chars) on an inline eval result. */
@@ -70,10 +77,13 @@ export type AsideProbe =
   | { ok: true; version: string }
   | { ok: false; reason: 'NEEDS_ASIDE' | 'ASIDE_NOT_RUNNING'; detail: string };
 
-/** Same probe the skills run in BROWSER SETUP: binary present, app answering. */
-export function probeAside(timeoutMs = 30_000): AsideProbe {
+/** Same probe the skills run in BROWSER SETUP: binary present, app answering. Aside ships only for macOS, so any other platform answers NEEDS_ASIDE without spawning. */
+export function probeAside(timeoutMs = 30_000, platform: NodeJS.Platform = process.platform): AsideProbe {
   if (process.env.GSTACK_SKIP_ASIDE === '1') {
     return { ok: false, reason: 'NEEDS_ASIDE', detail: 'GSTACK_SKIP_ASIDE=1 — Aside skipped by request' };
+  }
+  if (platform !== 'darwin') {
+    return { ok: false, reason: 'NEEDS_ASIDE', detail: `Aside is macOS-only (this is ${platform})` };
   }
   const which = spawnSync('aside', ['--version'], { encoding: 'utf8', timeout: 10_000 });
   if (which.error) {
@@ -94,7 +104,7 @@ export function probeAside(timeoutMs = 30_000): AsideProbe {
 
 // ─── Spec ────────────────────────────────────────────────────────────────────
 
-/** CDP Page.printToPDF options, plus make-pdf's Paged.js wait. Inches for paper/margins. */
+/** CDP Page.printToPDF options, plus an optional Paged.js wait. Inches for paper/margins. */
 export interface PdfStepOptions {
   paperWidth?: number;
   paperHeight?: number;
@@ -112,7 +122,12 @@ export interface PdfStepOptions {
   generateDocumentOutline?: boolean;
   pageRanges?: string;
   scale?: number;
-  /** Wait (≤3s, non-fatal) for `window.__pagedjsAfterFired` before printing. */
+  /**
+   * Wait (≤3s, non-fatal) for `window.__pagedjsAfterFired` before printing —
+   * only for pages that load Paged.js themselves (gstack-render
+   * --wait-pagedjs). make-pdf ships no pagination script and never sets it:
+   * its TOC page numbers come from make-pdf/src/toc-pages.ts.
+   */
   waitForPagedJs?: boolean;
 }
 
@@ -124,11 +139,13 @@ export type RenderStep =
    * the result is written to that file: strings verbatim; `data:` URLs are
    * decoded to bytes; other values as JSON. Without `out`, the result comes
    * back in `RenderResult.evals` (strings are truncated to `maxInline` chars).
+   * With `width`, the viewport is set before the eval the way a sized
+   * screenshot sets it, and cleared after.
    */
-  | { kind: 'eval'; expression: string; out?: string; maxInline?: number };
+  | { kind: 'eval'; expression: string; out?: string; maxInline?: number; width?: number; height?: number; deviceScaleFactor?: number; mobile?: boolean };
 
 export interface RenderSpec {
-  /** Absolute path of the HTML file to open. */
+  /** Absolute path of the HTML file to open, or an http(s) URL (opened as it is, nothing served). */
   file: string;
   /** Directory served over loopback (default: the file's directory). Must contain `file`. */
   serveRoot?: string;
@@ -186,6 +203,7 @@ export function paperInches(format: string | undefined): [number, number] | unde
 
 const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); })()`;
 
+
 function artifactName(i: number, out: string): string {
   const ext = path.extname(out) || '.bin';
   return `gstack-render-${i}${ext}`;
@@ -208,8 +226,18 @@ export function buildRenderScript(url: string, spec: RenderSpec): string {
   if (wait?.expression) {
     L.push(`{ const deadline = Date.now() + ${wait.timeoutMs ?? DEFAULT_WAIT_MS}; let ok = false; while (Date.now() < deadline) { try { ok = !!(await pg.evaluate((src) => (0, eval)(src), ${JSON.stringify(wait.expression)})); } catch (e) {} if (ok) break; await sleep(150); } if (!ok) throw new Error("waitFor expression never became truthy: " + ${JSON.stringify(wait.expression)}); }`);
   }
+  // The device override is set when a sized step's size differs from the one in force and cleared before an un-sized step, so consecutive evals at one width pay one override, not one per step.
+  let override: string | null = null;
+  const sized = (step: Exclude<RenderStep, { kind: 'pdf' }>): string | null => (step.width ? JSON.stringify({ width: step.width, height: step.height ?? Math.round(step.width * DEFAULT_ASPECT), deviceScaleFactor: step.deviceScaleFactor ?? DEFAULT_DEVICE_SCALE, mobile: step.mobile ?? step.width <= MOBILE_MAX_WIDTH }) : null);
+  const setOverride = (want: string | null) => {
+    if (want === override) return;
+    if (want) L.push(`await pg._sendToTarget("Emulation.setDeviceMetricsOverride", ${want}); await sleep(250);`);
+    else L.push(`await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});`);
+    override = want;
+  };
   spec.steps.forEach((step, i) => {
     if (step.kind === 'pdf') {
+      setOverride(null);
       const o = step.options ?? {};
       if (o.waitForPagedJs) {
         L.push(`{ const deadline = Date.now() + 3000; let ready = false; while (Date.now() < deadline) { try { ready = await pg.evaluate(() => !!window.__pagedjsAfterFired); } catch (e) {} if (ready) break; await sleep(150); } }`);
@@ -218,43 +246,38 @@ export function buildRenderScript(url: string, spec: RenderSpec): string {
       for (const k of ['paperWidth', 'paperHeight', 'landscape', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft', 'displayHeaderFooter', 'headerTemplate', 'footerTemplate', 'printBackground', 'preferCSSPageSize', 'generateTaggedPDF', 'generateDocumentOutline', 'pageRanges', 'scale'] as const) {
         if (o[k] !== undefined) cdp[k] = o[k];
       }
-      L.push(`{ const r = await pg._sendToTarget("Page.printToPDF", ${JSON.stringify(cdp)}); await fs.writeFile(path.join(pwd, ${JSON.stringify(artifactName(i, step.out))}), Buffer.from(r.data, "base64")); console.log("STEP_OK ${i}"); }`);
+      L.push(`{ const r = await pg._sendToTarget("Page.printToPDF", ${JSON.stringify(cdp)}); console.log("ARTIFACT ${i} " + r.data); console.log("STEP_OK ${i}"); }`);
     } else if (step.kind === 'screenshot') {
-      const name = artifactName(i, step.out);
-      const shot: Record<string, unknown> = { path: name, fullPage: step.fullPage !== false };
+      const shot: Record<string, unknown> = { fullPage: step.fullPage !== false };
       if (step.type) shot.type = step.type;
       if (step.quality !== undefined) shot.quality = step.quality;
-      if (step.width) {
-        L.push(`await pg._sendToTarget("Emulation.setDeviceMetricsOverride", ${JSON.stringify({ width: step.width, height: step.height ?? Math.round(step.width * DEFAULT_ASPECT), deviceScaleFactor: step.deviceScaleFactor ?? DEFAULT_DEVICE_SCALE, mobile: step.mobile ?? step.width <= MOBILE_MAX_WIDTH })}); await sleep(250);`);
-      }
+      setOverride(sized(step));
       if (step.selector) {
-        const sel: Record<string, unknown> = { path: name };
+        const sel: Record<string, unknown> = {};
         if (step.type) sel.type = step.type;
-        L.push(`await pg.locator(${JSON.stringify(step.selector)}).screenshot(${JSON.stringify(sel)});`);
+        L.push(`console.log("ARTIFACT ${i} " + Buffer.from(await pg.locator(${JSON.stringify(step.selector)}).screenshot(${JSON.stringify(sel)})).toString("base64"));`);
       } else {
-        L.push(`await pg.screenshot(${JSON.stringify(shot)});`);
+        L.push(`console.log("ARTIFACT ${i} " + Buffer.from(await pg.screenshot(${JSON.stringify(shot)})).toString("base64"));`);
       }
-      if (step.width) L.push(`await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});`);
+      setOverride(null);
       L.push(`console.log("STEP_OK ${i}");`);
     } else {
       // eval: promises are awaited by evaluate; write or inline the result
+      setOverride(sized(step));
       L.push(`{ const v = await pg.evaluate((src) => (0, eval)(src), ${JSON.stringify(step.expression)});`);
       if (step.out) {
-        L.push(`  const name = ${JSON.stringify(artifactName(i, step.out))};`);
-        L.push(`  if (typeof v === "string" && /^data:[^;]+;base64,/.test(v)) await fs.writeFile(path.join(pwd, name), Buffer.from(v.slice(v.indexOf(",") + 1), "base64"));`);
-        L.push(`  else if (typeof v === "string") await fs.writeFile(path.join(pwd, name), v);`);
-        L.push(`  else await fs.writeFile(path.join(pwd, name), JSON.stringify(v));`);
-        L.push(`  console.log("STEP_OK ${i}"); }`);
+        L.push(`  const b = typeof v === "string" && /^data:[^;]+;base64,[A-Za-z0-9+\\/=]*$/.test(v) ? v.slice(v.indexOf(",") + 1) : Buffer.from(typeof v === "string" ? v : JSON.stringify(v), "utf8").toString("base64");`);
+        L.push(`  console.log("ARTIFACT ${i} " + b); console.log("STEP_OK ${i}"); }`);
       } else {
         const max = step.maxInline ?? DEFAULT_MAX_INLINE;
         // One base64 line: the value is page-controlled text, and a newline in it
-        // must never be able to forge ASIDE_DIR= or the sentinel below.
+        // must never be able to forge an ARTIFACT line or the sentinel below.
         L.push(`  const s = typeof v === "string" ? v : JSON.stringify(v); console.log("EVAL ${i} " + Buffer.from(String(s ?? "").slice(0, ${max}), "utf8").toString("base64")); console.log("STEP_OK ${i}"); }`);
       }
     }
   });
+  setOverride(null);
   L.push(`console.log("PAGE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs || [])));`);
-  L.push(`console.log("ASIDE_DIR=" + pwd);`);
   L.push(`await closeTab(pg);`);
   L.push(`console.log(${JSON.stringify(RENDER_SENTINEL)});`);
   return L.join('\n');
@@ -295,10 +318,10 @@ export function serveDir(root: string, nonce: string = randomBytes(16).toString(
 
 // ─── Async spawn (keeps the loopback server's event loop free) ────────────────
 
-async function runProc(cmd: string, args: string[], timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; error?: string }> {
-  let child: ReturnType<typeof Bun.spawn>;
+async function runProc(cmd: string, args: string[], timeoutMs: number, env?: Record<string, string | undefined>): Promise<{ code: number | null; stdout: string; stderr: string; error?: string }> {
+  let child: Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
   try {
-    child = Bun.spawn([cmd, ...args], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' });
+    child = Bun.spawn([cmd, ...args], { stdout: 'pipe', stderr: 'pipe', stdin: 'ignore', ...(env ? { env } : {}) });
   } catch (e) {
     return { code: null, stdout: '', stderr: '', error: (e as Error).message };
   }
@@ -308,18 +331,19 @@ async function runProc(cmd: string, args: string[], timeoutMs: number): Promise<
   // for up to timeoutMs after printing its result.
   const timers: ReturnType<typeof setTimeout>[] = [];
   const after = (ms: number, fn: () => void) => { timers.push(setTimeout(fn, ms)); };
+  const slackMs = processSlackMs();
   after(timeoutMs, () => { timedOut = true; try { child.kill(); } catch {} });
   // A child that ignores SIGTERM (a CLI blocked on its app) gets SIGKILL; a
   // grandchild holding the pipes open must not hang the render either.
-  after(timeoutMs + 5_000, () => { try { child.kill('SIGKILL'); } catch {} });
+  after(timeoutMs + slackMs / 2, () => { try { child.kill('SIGKILL'); } catch {} });
   const read = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  const giveUp = new Promise<[string, string]>((resolve) => after(timeoutMs + 10_000, () => resolve(['', ''])));
+  const giveUp = new Promise<[string, string]>((resolve) => after(timeoutMs + slackMs, () => resolve(['', ''])));
   const [stdout, stderr] = await Promise.race([read, giveUp]);
   // Pipes at EOF means the child is exiting; wait for the exit code until the
   // SIGKILL above has had its turn. A flat 5s bound here once failed a CI render
   // whose fake had already written its artifact — under a 6-shard load the
   // reaper needed longer than that, and a null code reads as a failed command.
-  const code = await Promise.race([child.exited, new Promise<null>((resolve) => after(timeoutMs + 6_000, () => resolve(null)))]);
+  const code = await Promise.race([child.exited, new Promise<null>((resolve) => after(timeoutMs + slackMs * 3 / 5, () => resolve(null)))]);
   for (const t of timers) clearTimeout(t);
   return { code, stdout, stderr, error: timedOut ? `timed out after ${timeoutMs}ms` : undefined };
 }
@@ -330,20 +354,36 @@ export async function renderWithAside(spec: RenderSpec): Promise<RenderResult> {
   return { ...(await asideRender(spec)), engine: 'aside' };
 }
 
-async function asideRender(spec: RenderSpec): Promise<RenderResult> {
+/** What the engine opens: an http(s) `file` as it is, else the file served from its root over loopback. */
+type PageTarget = { kind: 'url'; url: string } | { kind: 'file'; root: string; rel: string } | { kind: 'error'; error: string };
+
+function pageTarget(spec: RenderSpec): PageTarget {
+  if (/^https?:\/\//.test(spec.file)) return { kind: 'url', url: spec.file };
   const file = path.resolve(spec.file);
-  if (!fs.existsSync(file)) return { ok: false, outputs: [], evals: {}, stdout: '', error: `HTML file not found: ${file}` };
+  if (!fs.existsSync(file)) return { kind: 'error', error: `HTML file not found: ${file}` };
   const root = path.resolve(spec.serveRoot ?? path.dirname(file));
   const rel = path.relative(root, file);
-  if (rel.startsWith('..')) return { ok: false, outputs: [], evals: {}, stdout: '', error: `file ${file} is outside serveRoot ${root}` };
+  if (rel.startsWith('..')) return { kind: 'error', error: `file ${file} is outside serveRoot ${root}` };
+  return { kind: 'file', root, rel };
+}
 
-  const srv = serveDir(root);
+/** Serve a file target for one render; an http(s) target needs no server. */
+function openTarget(target: Exclude<PageTarget, { kind: 'error' }>): { url: string; stop: () => void } {
+  if (target.kind === 'url') return { url: target.url, stop: () => {} };
+  const srv = serveDir(target.root);
+  return { url: `${srv.url}/${target.rel.split(path.sep).map(encodeURIComponent).join('/')}`, stop: srv.stop };
+}
+
+async function asideRender(spec: RenderSpec): Promise<RenderResult> {
+  const target = pageTarget(spec);
+  if (target.kind === 'error') return { ok: false, outputs: [], evals: {}, stdout: '', error: target.error };
+
+  const srv = openTarget(target);
   try {
-    const url = `${srv.url}/${rel.split(path.sep).map(encodeURIComponent).join('/')}`;
-    const script = buildRenderScript(url, spec);
+    const script = buildRenderScript(srv.url, spec);
     // Async spawn: a synchronous wait would block this event loop, and the
     // loopback server above runs on it — Page.navigate would then time out.
-    const proc = await runProc('aside', ['repl', script], (spec.timeoutMs ?? DEFAULT_TIMEOUT_MS) + ASIDE_PROCESS_SLACK_MS);
+    const proc = await runProc('aside', ['repl', script], (spec.timeoutMs ?? DEFAULT_TIMEOUT_MS) + processSlackMs());
     const stdout = `${proc.stdout}${proc.stderr}`.replace(/\x1b\[[0-9;]*m/g, '');
     const evals: Record<number, string> = {};
     for (const m of stdout.matchAll(/^EVAL (\d+) ([A-Za-z0-9+/=]*)$/gm)) evals[Number(m[1])] = Buffer.from(m[2], 'base64').toString('utf8');
@@ -353,19 +393,17 @@ async function asideRender(spec: RenderSpec): Promise<RenderResult> {
       const errLine = stdout.split('\n').find((l) => /^(\[error|Error:|\w*Error:)/.test(l.trim())) ?? stdout.trim().split('\n').slice(-3).join(' | ');
       return { ok: false, outputs: [], evals, stdout, error: `render script did not finish: ${errLine || 'no output'} (GSTACK_SKIP_ASIDE=1 forces gstack's own browser)` };
     }
-    // Control lines are ours alone (eval output is one base64 token, PAGE_ERRORS
-    // is one JSON line); still take the LAST ASIDE_DIR so nothing earlier wins.
-    const dirs = [...stdout.matchAll(/^ASIDE_DIR=(.+)$/gm)];
-    const dir = dirs.length ? dirs[dirs.length - 1][1].trim() : undefined;
-    if (!dir) return { ok: false, outputs: [], evals, stdout, error: 'render script printed no ASIDE_DIR' };
+    // Control lines are ours alone (every artifact and eval is one base64 token,
+    // PAGE_ERRORS is one JSON line); still take the LAST line per step so nothing earlier wins.
+    const artifacts: Record<number, string> = {};
+    for (const m of stdout.matchAll(/^ARTIFACT (\d+) ([A-Za-z0-9+/=]*)$/gm)) artifacts[Number(m[1])] = m[2];
 
     const outputs: string[] = [];
     for (const [i, step] of spec.steps.entries()) {
       if (!('out' in step) || !step.out) continue;
-      const src = path.join(dir, artifactName(i, step.out));
-      if (!fs.existsSync(src)) return { ok: false, outputs, evals, stdout, error: `step ${i} produced no artifact (${src})` };
+      if (artifacts[i] === undefined) return { ok: false, outputs, evals, stdout, error: `step ${i} produced no artifact (no ARTIFACT ${i} line)` };
       fs.mkdirSync(path.dirname(path.resolve(step.out)), { recursive: true });
-      fs.copyFileSync(src, step.out);
+      fs.writeFileSync(step.out, Buffer.from(artifacts[i], 'base64'));
       outputs.push(step.out);
     }
     return { ok: true, outputs, evals, stdout };
@@ -413,7 +451,9 @@ function executable(p: string): string | null {
 /**
  * Locate gstack's own browse binary: $GSTACK_BROWSE_BIN → $BROWSE_BIN →
  * <root>/browse/dist/browse → <root>/browse/bin/find-browse (per root, repo
- * then install) → `browse` on PATH. Null when nothing resolves.
+ * then install) → `browse` on PATH. Null when nothing resolves. A PATH
+ * `browse` that resolves to a file with another name is skipped: Debian and
+ * Ubuntu ship /usr/bin/browse as a link to xdg-open, which is not gstack's.
  */
 export function resolveBrowseBin(env: NodeJS.ProcessEnv = process.env, roots: string[] = BROWSE_ROOTS): string | null {
   const PATH = env.PATH ?? env.Path ?? '';
@@ -431,7 +471,13 @@ export function resolveBrowseBin(env: NodeJS.ProcessEnv = process.env, roots: st
     const found = r.status === 0 ? executable((r.stdout ?? '').trim()) : null;
     if (found) return found;
   }
-  return Bun.which('browse', { PATH }) ?? null;
+  const onPath = Bun.which('browse', { PATH });
+  if (!onPath) return null;
+  try {
+    return path.basename(fs.realpathSync(onPath)).replace(/\.(exe|cmd|bat)$/i, '') === 'browse' ? onPath : null;
+  } catch {
+    return null;
+  }
 }
 
 /** PdfStepOptions (CDP, inches) → the browse `pdf --from-file` payload (Playwright shapes, string lengths). */
@@ -476,33 +522,101 @@ function screenshotName(i: number, step: ScreenshotStep): string {
  * Aside path, one CLI call per action, artifacts staged under /tmp and copied
  * to the caller's paths. The tab is closed in a finally; the daemon stays up.
  */
+/** The checkout's bin/gstack-browser-ensure next to a browse/dist/browse binary; it installs gstack's Chromium on first use. */
+function browserEnsureBin(bin: string): string | null {
+  const root = /^(.*)[\\/]browse[\\/]dist[\\/]browse(?:\.exe)?$/.exec(bin)?.[1];
+  const ensure = root ? path.join(root, 'bin', 'gstack-browser-ensure') : null;
+  return ensure && fs.existsSync(ensure) ? ensure : null;
+}
+
+type BrowseRunner = { deadline: number; browseEnv: Record<string, string | undefined>; run: (args: string[]) => Promise<string> };
+
+/** browse CLI calls sharing one deadline. A failed call throws its most useful line, plus Chromium's own "No usable sandbox" line when the launch hit one. */
+function browseRunner(bin: string, log: string[], timeoutMs: number): BrowseRunner {
+  const browseEnv = { ...process.env, BROWSE_SESSION: '' };
+  const b: BrowseRunner = {
+    deadline: Date.now() + timeoutMs,
+    browseEnv,
+    run: async (args) => {
+      const r = await runProc(bin, args, Math.max(1_000, Math.min(120_000, b.deadline - Date.now())), b.browseEnv);
+      log.push(`$ browse ${args.join(' ').slice(0, 300)}\n${r.stdout}${r.stderr}`.trim());
+      if (r.error || r.code !== 0) {
+        const lines = (r.stderr || r.stdout || r.error || '').split('\n').map((l) => l.trim()).filter(Boolean);
+        const first = lines.find((l) => /Executable doesn't exist/.test(l)) ?? lines.find((l) => !/^\[browse\] (Starting server|Server failed to start)/.test(l) && !/^[\u2554\u2551\u255a]/.test(l)) ?? lines[0] ?? '';
+        if (/JS execution blocked/.test(`${r.stderr}${r.stdout}`)) {
+          // After `$B cookie-import` the daemon refuses page JS on every other
+          // origin, 127.0.0.1 included; a local-HTML render cannot proceed in it.
+          throw new Error(`browse ${args[0]} refused: the daemon has imported cookies and blocks page JS on other origins (127.0.0.1 included) — restart it ($B stop) before rendering local HTML, or open Aside`);
+        }
+        const fatal = lines.find((l) => l.includes('No usable sandbox'));
+        throw new Error(`browse ${args[0]} failed: ${first}${fatal && fatal !== first ? `\n${fatal}` : ''}`);
+      }
+      return r.stdout;
+    },
+  };
+  return b;
+}
+
+/**
+ * Open a tab, which starts the daemon and gstack's Chromium on first use.
+ * A cold daemon can answer "Unable to connect" once while it comes up, so that
+ * is retried once after a short pause; a missing Chromium is installed once
+ * with gstack-browser-ensure, and the install time does not count against the
+ * deadline.
+ */
+async function openBrowseTab(bin: string, b: BrowseRunner, log: string[]): Promise<number> {
+  const openTab = async () => (await b.run(['newtab', '--json'])).match(/\{[^\n]*"tabId"[^\n]*\}/)?.[0];
+  let opened: string | undefined;
+  try {
+    opened = await openTab();
+  } catch (e) {
+    const message = (e as Error).message;
+    const ensure = /Executable doesn't exist/.test(message) ? browserEnsureBin(bin) : null;
+    if (ensure) {
+      log.push('newtab: Chromium is not installed — running gstack-browser-ensure once');
+      const installStart = Date.now();
+      const installed = await runProc('bash', [ensure, '--quiet'], 600_000, b.browseEnv);
+      b.deadline += Date.now() - installStart;
+      const last = installed.stdout.trim().split('\n').at(-1) ?? '';
+      log.push(`${ensure} --quiet\n${installed.stdout}${installed.stderr}`.trim());
+      if (installed.error || installed.code !== 0) throw new Error(`${message} (gstack-browser-ensure: ${last || installed.error || `exit ${installed.code}`})`);
+      opened = await openTab();
+    } else {
+      if (!/Unable to connect/.test(message)) throw e;
+      log.push('newtab: daemon not up yet — retrying once');
+      await Bun.sleep(1_500);
+      opened = await openTab();
+    }
+  }
+  const tab = opened ? JSON.parse(opened).tabId : undefined;
+  if (typeof tab !== 'number') throw new Error('browse newtab --json returned no tabId');
+  return tab;
+}
+
+/** The cheapest real launch of gstack's browser, for design-build preflight: open one tab, then close it. Null when it opened, else why it did not. */
+export async function launchBrowse(bin: string): Promise<string | null> {
+  const log: string[] = [];
+  const b = browseRunner(bin, log, DEFAULT_TIMEOUT_MS);
+  try {
+    const tab = await openBrowseTab(bin, b, log);
+    await runProc(bin, ['closetab', String(tab)], 15_000, b.browseEnv);
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
 export async function renderWithBrowse(spec: RenderSpec, bin: string | null = resolveBrowseBin()): Promise<RenderResult> {
   const outputs: string[] = [];
   const evals: Record<number, string> = {};
   const log: string[] = [];
   const fail = (error: string): RenderResult => ({ ok: false, engine: 'browse', outputs, evals, stdout: log.join('\n'), error });
   if (!bin) return fail(`${NO_BROWSER}: ${NO_BROWSER_HELP}`);
-  const file = path.resolve(spec.file);
-  if (!fs.existsSync(file)) return fail(`HTML file not found: ${file}`);
-  const root = path.resolve(spec.serveRoot ?? path.dirname(file));
-  const rel = path.relative(root, file);
-  if (rel.startsWith('..')) return fail(`file ${file} is outside serveRoot ${root}`);
+  const target = pageTarget(spec);
+  if (target.kind === 'error') return fail(target.error);
 
-  const deadline = Date.now() + (spec.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const run = async (args: string[]): Promise<string> => {
-    const r = await runProc(bin, args, Math.max(1_000, Math.min(120_000, deadline - Date.now())));
-    log.push(`$ browse ${args.join(' ').slice(0, 300)}\n${r.stdout}${r.stderr}`.trim());
-    if (r.error || r.code !== 0) {
-      const first = (r.stderr || r.stdout || r.error || '').trim().split('\n')[0];
-      if (/JS execution blocked/.test(`${r.stderr}${r.stdout}`)) {
-        // After `$B cookie-import` the daemon refuses page JS on every other
-        // origin, 127.0.0.1 included; a local-HTML render cannot proceed in it.
-        throw new Error(`browse ${args[0]} refused: the daemon has imported cookies and blocks page JS on other origins (127.0.0.1 included) — restart it ($B stop) before rendering local HTML, or open Aside`);
-      }
-      throw new Error(`browse ${args[0]} failed: ${first}`);
-    }
-    return r.stdout;
-  };
+  const b = browseRunner(bin, log, spec.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+  const run = b.run;
   const copyOut = (src: string, out: string, i: number) => {
     if (!fs.existsSync(src)) throw new Error(`step ${i} produced no artifact (${src})`);
     fs.mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
@@ -515,22 +629,8 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
   let tab: number | undefined;
   try {
     work = fs.mkdtempSync(path.join(SAFE_TMP_DIR, 'gstack-render-browse-'));
-    srv = serveDir(root);
-    // The first CLI call auto-starts the daemon; on a cold start it can answer
-    // "Unable to connect" once while the server is still coming up. One retry
-    // after a short pause turns that into the wait it really is.
-    const openTab = async () => (await run(['newtab', '--json'])).match(/\{[^\n]*"tabId"[^\n]*\}/)?.[0];
-    let opened: string | undefined;
-    try {
-      opened = await openTab();
-    } catch (e) {
-      if (!/Unable to connect/.test((e as Error).message)) throw e;
-      log.push('newtab: daemon not up yet — retrying once');
-      await Bun.sleep(1_500);
-      opened = await openTab();
-    }
-    tab = opened ? JSON.parse(opened).tabId : undefined;
-    if (typeof tab !== 'number') throw new Error('browse newtab --json returned no tabId');
+    srv = openTarget(target);
+    tab = await openBrowseTab(bin, b, log);
     const T = ['--tab-id', String(tab)];
     const js = async (expr: string, extra: string[] = []) => (await run(['js', expr, ...extra, ...T])).replace(/\n$/, '');
     // Poll until truthy. A throw inside the page (e.g. `window.later.ok` before
@@ -545,7 +645,7 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
       throw new Error(`${what} (waited ${timeoutMs}ms)`);
     };
 
-    await run(['goto', `${srv.url}/${rel.split(path.sep).map(encodeURIComponent).join('/')}`, ...T]);
+    await run(['goto', srv.url, ...T]);
     // Best-effort: once `$B cookie-import` has run, the daemon blocks `js` on
     // every other origin (127.0.0.1 included). pdf/screenshot/`js --out` steps
     // must still run; a waitFor or eval step that is genuinely blocked fails
@@ -558,8 +658,16 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
     if (wait?.selector) await until(`document.querySelector(${JSON.stringify(wait.selector)})`, `waitFor selector never attached: ${wait.selector}`, wait.timeoutMs ?? DEFAULT_WAIT_MS);
     if (wait?.expression) await until(wait.expression, `waitFor expression never became truthy: ${wait.expression}`, wait.timeoutMs ?? DEFAULT_WAIT_MS);
 
+    // The viewport is set when a sized step's size differs from the one in force and reset to the daemon's default before an un-sized step, so consecutive evals at one width pay one `viewport` spawn, not two per step.
+    let vp: string | null = null;
+    const viewport = async (want: string | null) => {
+      if (want === vp) return;
+      await run(['viewport', want ?? '1280x720', ...T]);
+      vp = want;
+    };
     for (const [i, step] of spec.steps.entries()) {
       if (step.kind === 'pdf') {
+        await viewport(null);
         const tmp = path.join(work, artifactName(i, step.out));
         const payload = path.join(work, `pdf-${i}.json`);
         fs.writeFileSync(payload, JSON.stringify(browsePdfPayload(step.options ?? {}, tmp)));
@@ -568,33 +676,38 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
       } else if (step.kind === 'screenshot') {
         const tmp = path.join(work, screenshotName(i, step));
         if (step.width) {
-          const vp = [`${step.width}x${step.height ?? Math.round(step.width * DEFAULT_ASPECT)}`];
+          const args = [`${step.width}x${step.height ?? Math.round(step.width * DEFAULT_ASPECT)}`];
           // `--scale` recreates the daemon's browser context (and is refused in
           // headed mode), so it is passed only when the caller asked for it; the
           // 2x default stays Aside-only (see the header's "not mirrored" list).
-          if (step.deviceScaleFactor) vp.push('--scale', String(step.deviceScaleFactor));
-          await run(['viewport', ...vp, ...T]);
-        }
+          if (step.deviceScaleFactor) args.push('--scale', String(step.deviceScaleFactor));
+          await run(['viewport', ...args, ...T]);
+          vp = args[0];
+        } else await viewport(null);
         await run([...browseScreenshotArgs(step, tmp), ...T]);
         copyOut(tmp, step.out, i);
         // Aside clears its device override after each shot; restore the daemon's
         // default so a later un-sized screenshot is not taken at this width.
-        if (step.width) await run(['viewport', '1280x720', ...T]);
-      } else if (step.out) {
-        const tmp = path.join(work, artifactName(i, step.out));
-        await js(step.expression, ['--out', tmp]); // the daemon decodes data: URLs to bytes itself
-        copyOut(tmp, step.out, i);
+        if (step.width) await viewport(null);
       } else {
-        evals[i] = (await js(step.expression)).slice(0, step.maxInline ?? DEFAULT_MAX_INLINE);
+        await viewport(step.width ? `${step.width}x${step.height ?? Math.round(step.width * DEFAULT_ASPECT)}` : null);
+        if (step.out) {
+          const tmp = path.join(work, artifactName(i, step.out));
+          await js(step.expression, ['--out', tmp]); // the daemon decodes data: URLs to bytes itself
+          copyOut(tmp, step.out, i);
+        } else {
+          evals[i] = (await js(step.expression)).slice(0, step.maxInline ?? DEFAULT_MAX_INLINE);
+        }
       }
     }
+    await viewport(null);
     const errs = await bestEffortJs('JSON.stringify(window.__gstackErrs || [])', 'PAGE_ERRORS');
     if (errs !== null) log.push(`PAGE_ERRORS=${errs}`);
     return { ok: true, engine: 'browse', outputs, evals, stdout: log.join('\n') };
   } catch (e) {
     return fail((e as Error).message);
   } finally {
-    if (tab !== undefined) await runProc(bin, ['closetab', String(tab)], 15_000);
+    if (tab !== undefined) await runProc(bin, ['closetab', String(tab)], 15_000, b.browseEnv);
     srv?.stop();
     if (work) fs.rmSync(work, { recursive: true, force: true });
   }
@@ -603,12 +716,17 @@ export async function renderWithBrowse(spec: RenderSpec, bin: string | null = re
 // ─── Engine choice ───────────────────────────────────────────────────────────
 
 export const NO_BROWSER = 'no browser available';
-export const NO_BROWSER_HELP = "open the Aside app (macOS 15+, aside.com), or run ./setup in the gstack repo to build gstack's own headless browser (or point GSTACK_BROWSE_BIN at a browse binary)";
+/** Recovery advice for a missing browser. Aside ships only for macOS, so other platforms get only the bundled-browser remedies. */
+export function noBrowserHelp(platform: NodeJS.Platform = process.platform): string {
+  const aside = platform === 'darwin' ? 'open the Aside app (macOS 15+, aside.com), or ' : '';
+  return `${aside}run ./setup in the gstack repo to build gstack's own headless browser (or point GSTACK_BROWSE_BIN at a browse binary)`;
+}
+export const NO_BROWSER_HELP = noBrowserHelp();
 
 export type EngineChoice =
   | { engine: 'aside'; version: string }
   | { engine: 'browse'; bin: string }
-  | { engine: null; probe: AsideProbe; error: string };
+  | { engine: null; probe: Extract<AsideProbe, { ok: false }>; error: string };
 
 let chosen: EngineChoice | undefined;
 

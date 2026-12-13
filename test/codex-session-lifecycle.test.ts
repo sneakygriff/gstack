@@ -37,6 +37,7 @@ async function withFakeCodex(
   fs.writeFileSync(script, `
 import * as fs from 'node:fs';
 import { spawn } from 'node:child_process';
+if (process.argv[2] === 'debug') process.exit(1);
 const pidsFile = ${JSON.stringify(pidsFile)};
 fs.writeFileSync(pidsFile, JSON.stringify([process.pid]));
 fs.writeFileSync(${JSON.stringify(homeFile)}, process.env.HOME!);
@@ -119,6 +120,23 @@ process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tok
       expect(fs.existsSync(tempHome())).toBe(false);
       expect(pids().every((pid) => !alive(pid))).toBe(true);
     });
+  });
+
+  test('CODEX_HOME is never under the child temp dir, so Codex can create its PATH aliases', async () => {
+    const record = path.join(os.tmpdir(), `codex-lifecycle-child-env-${process.pid}.json`);
+    try {
+      await withFakeCodex(`
+fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ tmp: process.env.TMPDIR, codexHome: process.env.CODEX_HOME }));
+`, async ({ skillDir }) => {
+        const result = await runCodexSkill({ skillDir, prompt: 'fixture', timeoutMs: 2_000 });
+        expect(result.exitCode).toBe(0);
+        const child = JSON.parse(fs.readFileSync(record, 'utf8')) as { tmp: string; codexHome: string };
+        expect(child.tmp).toBeTruthy();
+        expect(path.relative(child.tmp, child.codexHome).startsWith('..')).toBe(true);
+      });
+    } finally {
+      fs.rmSync(record, { force: true });
+    }
   });
 
   for (const exitCode of [2, 137]) {
@@ -292,6 +310,9 @@ mock.module('child_process', () => ({
     current.home = options.env.HOME;
     queueMicrotask(() => {
       const { child, scenario } = current;
+      child.stdout.write(JSON.stringify({ type: 'item.completed', item: {
+        type: 'command_execution', command: 'git diff', aggregated_output: '', exit_code: 0, status: 'completed',
+      } }) + '\\n');
       child.stdout.write(JSON.stringify({ type: 'item.completed', item: {
         type: 'agent_message', text: 'The gstack review found no issues in the current branch diff.',
       } }) + '\\n');

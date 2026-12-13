@@ -668,14 +668,14 @@ const fableAdapter: SubagentVoiceAdapter = {
   preflight: {
     kind: 'subagent',
     modelProbe: 'loop-start `model: fable` availability probe (autobuilder precedent)',
-    fallbackModel: 'claude-opus-4-8',
-    note: 'Runtime dispatch id is `model: fable` with an explicit `claude-opus-4-8` fallback. The `fable-5` family id in scripts/models.ts is a taxonomy/overlay id, NOT the runtime dispatch id.',
+    fallbackModel: 'claude-opus-5-5',
+    note: 'Runtime dispatch id is `model: fable` with an explicit `claude-opus-5-5` fallback. The `fable-5` family id in scripts/models.ts is a taxonomy/overlay id, NOT the runtime dispatch id.',
   },
   invoke: {
     kind: 'subagent',
     tool: 'Agent',
     runtimeModel: 'fable',
-    fallbackModel: 'claude-opus-4-8',
+    fallbackModel: 'claude-opus-5-5',
     toolRestriction: 'no Write/Edit tools; read-only by tool restriction',
   },
   parse: makeParse('fable'),

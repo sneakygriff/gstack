@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { CALLBACK_TEST_MS, callbackBudgetMs } from './helpers/docsync-fault-callbacks';
 
 test('actual registered documentation callbacks stage the generated report contract and consume their builders', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'docs-report-interface-'));
@@ -72,7 +73,7 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({
     } else {
       const prBody = fs.readFileSync(path.join(fixture.skills, 'ship/sections/pr-body.md'), 'utf8');
       const start = prBody.indexOf('## Documentation');
-      const end = prBody.indexOf('## Test plan', start);
+      const end = prBody.indexOf('## Tests', start);
       expect(start).toBeGreaterThan(0);
       expect(end).toBeGreaterThan(start);
       expect(phase).toContain(prBody.slice(start, end));
@@ -84,26 +85,26 @@ mock.module(path.join(root, 'test/helpers/session-runner.ts'), () => ({
   },
 }));
 await import(path.join(root, 'test/skill-e2e-ship-docsync.test.ts'));
-expect(callbacks.size).toBe(13);
-for (const name of ['ship-docsync', 'ship-docsync-completion', 'ship-docsync-current', 'ship-docsync-failure', 'ship-docsync-store']) {
+expect(callbacks.size).toBe(12);
+for (const name of ['ship-docsync-completion', 'ship-docsync-current', 'ship-docsync-failure', 'ship-docsync-store']) {
   test(name + ' constructs its real native request without launching it', async () => {
     const before = launched;
     await expect(callbacks.get(name)()).rejects.toBe(stopped);
     expect(launched).toBe(before + 1);
     expect(fs.existsSync(fixture.home)).toBe(false);
-  });
+  }, ${CALLBACK_TEST_MS});
 }
 `);
     const result = Bun.spawnSync([process.execPath, 'test', script], {
       env: { ...process.env, EVALS: '', EVALS_TIER: '', EVALS_ALL: '', EVALS_RUN_ID: 'free-docsync-interface',
         GSTACK_EVAL_DIR: path.join(dir, 'evidence'), GSTACK_HOME: path.join(dir, 'state') },
-      stdout: 'pipe', stderr: 'pipe', timeout: 120_000,
+      stdout: 'pipe', stderr: 'pipe', timeout: callbackBudgetMs(4),
     });
     const output = result.stdout.toString() + result.stderr.toString();
     expect(result.exitCode, output).toBe(0);
-    expect(output).toContain('5 pass');
+    expect(output).toContain('4 pass');
     expect(output).toContain('0 fail');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
-});
+}, callbackBudgetMs(4) + 10_000);

@@ -598,14 +598,16 @@ describe('bin/gstack-lane sandbox evidence (F1–F4: L4 only with its OS sandbox
       return e.isDirectory() ? walk(p) : [p];
     });
     const cases: [string, (sb: ReturnType<typeof mkSandbox>) => Record<string, string>][] = [
-      ['~/.gstack -> <task>/state<LF> (GSTACK_HOME unset)', (sb) => {
+      // gstack-lane resolves the base through the state-root chain (GSTACK_STATE_ROOT, then
+      // GSTACK_HOME, then ~/.gstack); '' unsets a variable so the case's own root is selected.
+      ['~/.gstack -> <task>/state<LF> (GSTACK_STATE_ROOT and GSTACK_HOME unset)', (sb) => {
         fs.mkdirSync(path.join(sb.wt, 'state\n'));
         fs.symlinkSync(path.join(sb.wt, 'state\n'), path.join(sb.home, '.gstack'));
-        return { GSTACK_HOME: '' };
+        return { GSTACK_STATE_ROOT: '', GSTACK_HOME: '' };
       }],
       ['GSTACK_HOME=<link into task>/missing/tail', (sb) => {
         fs.symlinkSync(sb.wt, path.join(sb.home, 'gs'));
-        return { GSTACK_HOME: path.join(sb.home, 'gs', 'missing', 'tail') };
+        return { GSTACK_STATE_ROOT: '', GSTACK_HOME: path.join(sb.home, 'gs', 'missing', 'tail') };
       }],
       ['<GSTACK_HOME>/lane-codex-home -> <task>/lch', (sb) => {
         fs.mkdirSync(sb.gstackHome, { recursive: true });
@@ -618,7 +620,7 @@ describe('bin/gstack-lane sandbox evidence (F1–F4: L4 only with its OS sandbox
       const sb = mkSandbox();
       step(sb, 'codex', OK_CODEX);
       const env = setup(sb);
-      if (env.GSTACK_HOME === '') { delete sb.env.GSTACK_HOME; delete env.GSTACK_HOME; }
+      for (const name of ['GSTACK_STATE_ROOT', 'GSTACK_HOME']) if (env[name] === '') { delete sb.env[name]; delete env[name]; }
       const r = run(sb, L3, [], env);
       expect({ what, refused: r.code !== 0, launched: calls(sb, 'codex').length }).toEqual({ what, refused: true, launched: 0 });
       expect({ what, auth: walk(sb.wt).filter((f) => f.endsWith('auth.json')) }).toEqual({ what, auth: [] });

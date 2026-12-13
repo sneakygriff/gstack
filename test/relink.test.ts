@@ -58,6 +58,10 @@ function setupMockInstall(skills: string[]): void {
   fs.mkdirSync(mockBin, { recursive: true });
   fs.copyFileSync(path.join(BIN, 'gstack-config'), path.join(mockBin, 'gstack-config'));
   fs.chmodSync(path.join(mockBin, 'gstack-config'), 0o755);
+  // A real install always ships the state-root twin beside the bins that source it.
+  fs.copyFileSync(path.join(BIN, 'gstack-state-root.sh'), path.join(mockBin, 'gstack-state-root.sh'));
+  fs.copyFileSync(path.join(BIN, 'gstack-lock.sh'), path.join(mockBin, 'gstack-lock.sh'));
+  fs.copyFileSync(path.join(BIN, 'gstack-skill-name.sh'), path.join(mockBin, 'gstack-skill-name.sh'));
   if (fs.existsSync(path.join(BIN, 'gstack-relink'))) {
     fs.copyFileSync(path.join(BIN, 'gstack-relink'), path.join(mockBin, 'gstack-relink'));
     fs.chmodSync(path.join(mockBin, 'gstack-relink'), 0o755);
@@ -526,6 +530,32 @@ describe('gstack-relink (#578)', () => {
     expect(fs.existsSync(path.join(skillsDir, 'gstack-qa'))).toBe(true);
     expect(fs.existsSync(path.join(skillsDir, 'gstack-ship'))).toBe(true);
   });
+
+  // C6 (#2263): discovery is structural (has a SKILL.md), never name-based. A
+  // hardcoded meta-dir list dropped the real `browse` skill, so /browse
+  // disappeared after toggling skill_prefix.
+  test('materializes every dir carrying a SKILL.md, even names once meta-excluded (browse)', () => {
+    const formerlyExcluded = ['bin', 'browse', 'design', 'docs', 'extension', 'lib', 'node_modules', 'scripts', 'test'];
+    setupMockInstall(['qa', ...formerlyExcluded]);
+    const env = { GSTACK_INSTALL_DIR: installDir, GSTACK_SKILLS_DIR: skillsDir };
+    run(`${path.join(installDir, 'bin', 'gstack-config')} set skill_prefix false`, env);
+    run(`${path.join(installDir, 'bin', 'gstack-relink')}`, env);
+    const missing = ['qa', ...formerlyExcluded].filter(s => !fs.existsSync(path.join(skillsDir, s, 'SKILL.md')));
+    expect(missing).toEqual([]);
+  });
+
+  test('skips top-level dirs that have no SKILL.md', () => {
+    setupMockInstall(['qa']);
+    for (const meta of ['node_modules', 'lib', 'scripts']) {
+      fs.mkdirSync(path.join(installDir, meta), { recursive: true });
+      fs.writeFileSync(path.join(installDir, meta, 'placeholder.txt'), 'not a skill');
+    }
+    const env = { GSTACK_INSTALL_DIR: installDir, GSTACK_SKILLS_DIR: skillsDir };
+    run(`${path.join(installDir, 'bin', 'gstack-config')} set skill_prefix false`, env);
+    run(`${path.join(installDir, 'bin', 'gstack-relink')}`, env);
+    expect(fs.existsSync(path.join(skillsDir, 'qa', 'SKILL.md'))).toBe(true);
+    expect(['bin', 'node_modules', 'lib', 'scripts'].filter(m => fs.existsSync(path.join(skillsDir, m)))).toEqual([]);
+  });
 });
 
 describe('upgrade migrations', () => {
@@ -581,7 +611,7 @@ describe('upgrade migrations', () => {
     });
 
     // After migration: real directories with SKILL.md symlinks
-    for (const skill of ['qa', 'ship', 'review']) {
+    for (const skill of ['qa', 'gstack-ship', 'review']) {
       const skillPath = path.join(skillsDir, skill);
       expect(fs.lstatSync(skillPath).isSymbolicLink()).toBe(false);
       expect(fs.lstatSync(skillPath).isDirectory()).toBe(true);
@@ -1232,5 +1262,85 @@ describe('gstack-relink cycle-3 hardening: foreign dir links, failed backups, fl
     expect(fs.readFileSync(path.join(skillsDir, '_gstack-command', 'SKILL.md'), 'utf-8')).toContain('name: _gstack-command');
     expect(fs.existsSync(path.join(skillsDir, '_gstack-command', '.gstack-owned'))).toBe(false);
     expect(fs.readFileSync(path.join(skillsDir, '_gstack-command', 'notes.md'), 'utf-8')).toBe('mine\n');
+  });
+});
+
+// ============================================================
+// #4308: connect-chrome is setup's rewritten-copy alias of open-gstack-browser.
+// The discovery loop skips the symlinked source dir (#2201), and a checkout
+// without symlinks has no such dir at all, so disabling the skill used to
+// leave /connect-chrome registered.
+// ============================================================
+describe('gstack-relink: a disabled skill takes its alias with it (#4308)', () => {
+  const OGB = '---\nname: open-gstack-browser\ndescription: test\n---\n<!-- AUTO-GENERATED from SKILL.md.tmpl — do not edit directly -->\n<!-- Regenerate: bun run gen:skill-docs -->\n# open-gstack-browser\n';
+  const env = () => ({
+    GSTACK_INSTALL_DIR: installDir, GSTACK_SKILLS_DIR: skillsDir, GSTACK_HOME: path.join(tmpDir, 'home'), GSTACK_USER_RENDER_DIR: path.join(tmpDir, 'no-render'),
+  });
+  const relink = () => run(`${path.join(installDir, 'bin', 'gstack-relink')} 2>&1`, env());
+  const disable = (skills: string) => run(`${path.join(installDir, 'bin', 'gstack-config')} set disabled_skills '${skills}' 2>&1`, env());
+  // The alias exactly as setup's _install_alias_skill_md writes it: the source
+  // with name: rewritten, plus the marker when setup created the directory.
+  function aliasCopy(name: string, marked: boolean) {
+    fs.mkdirSync(path.join(skillsDir, name));
+    fs.writeFileSync(path.join(skillsDir, name, 'SKILL.md'), OGB.replace('name: open-gstack-browser', `name: ${name}`));
+    if (marked) fs.writeFileSync(path.join(skillsDir, name, '.gstack-owned'), `${installDir}\n`);
+  }
+
+  beforeEach(() => {
+    // No connect-chrome dir in the install: the shape of a checkout made
+    // without symlink support, where the alias has no source dir to discover.
+    setupMockInstall(['open-gstack-browser', 'qa']);
+    fs.writeFileSync(path.join(installDir, 'open-gstack-browser', 'SKILL.md'), OGB);
+    // disabled_skills is read through the registry library.
+    fs.copyFileSync(path.join(BIN, 'gstack-install-registry.sh'), path.join(installDir, 'bin', 'gstack-install-registry.sh'));
+  });
+
+  // Value: protects=disabling open-gstack-browser unregisters /connect-chrome too, under the flat and the prefixed alias name; fails_when=relink cleans only the entries named after the skill, or drops the alias while the skill is enabled; why_new=no test disabled a skill that has an alias; seam=none
+  test('disabling open-gstack-browser removes its connect-chrome alias under both names, and an enabled skill keeps it', () => {
+    aliasCopy('connect-chrome', true);
+    // An alias an older install left as a symlink, replaced in place: no marker.
+    aliasCopy('gstack-connect-chrome', false);
+
+    relink();
+    expect(fs.existsSync(path.join(skillsDir, 'open-gstack-browser', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(skillsDir, 'connect-chrome', 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(skillsDir, 'gstack-connect-chrome', 'SKILL.md'))).toBe(true);
+
+    const out = disable('open-gstack-browser');
+    expect(fs.existsSync(path.join(skillsDir, 'open-gstack-browser'))).toBe(false);
+    expect(fs.existsSync(path.join(skillsDir, 'connect-chrome'))).toBe(false);
+    expect(fs.existsSync(path.join(skillsDir, 'gstack-connect-chrome'))).toBe(false);
+    expect(fs.existsSync(path.join(skillsDir, 'qa', 'SKILL.md'))).toBe(true);
+    expect(out).not.toContain('skipped');
+  });
+
+  // Value: protects=a user's own skill named connect-chrome survives disabling open-gstack-browser; fails_when=the alias cleanup deletes by name instead of going through the ownership gate; why_new=the alias name is a new cleanup target; seam=none
+  test("a user's own connect-chrome skill is reported and left byte-identical", () => {
+    const mine = '---\nname: connect-chrome\ndescription: my own chrome helper\n---\n# mine\n';
+    fs.mkdirSync(path.join(skillsDir, 'connect-chrome'));
+    fs.writeFileSync(path.join(skillsDir, 'connect-chrome', 'SKILL.md'), mine);
+    fs.writeFileSync(path.join(skillsDir, 'connect-chrome', 'notes.md'), 'mine\n');
+
+    const out = disable('open-gstack-browser');
+    expect(fs.existsSync(path.join(skillsDir, 'open-gstack-browser'))).toBe(false);
+    expect(fs.readFileSync(path.join(skillsDir, 'connect-chrome', 'SKILL.md'), 'utf-8')).toBe(mine);
+    expect(fs.readFileSync(path.join(skillsDir, 'connect-chrome', 'notes.md'), 'utf-8')).toBe('mine\n');
+    expect(out).toContain('skipped connect-chrome');
+  });
+
+  // Value: protects=a setup-made alias dir loses only its generated SKILL.md; fails_when=the alias cleanup takes the marker's whole-directory removal; why_new=the marked alias dir held only generated files in the tests above; seam=none
+  test("a setup-made alias keeps the user's files and backs up an edited SKILL.md", () => {
+    aliasCopy('connect-chrome', true);
+    fs.writeFileSync(path.join(skillsDir, 'connect-chrome', 'notes.md'), 'mine\n');
+    aliasCopy('gstack-connect-chrome', true);
+    fs.appendFileSync(path.join(skillsDir, 'gstack-connect-chrome', 'SKILL.md'), 'my edit\n');
+
+    disable('open-gstack-browser');
+    expect(fs.existsSync(path.join(skillsDir, 'connect-chrome', 'SKILL.md'))).toBe(false);
+    expect(fs.readFileSync(path.join(skillsDir, 'connect-chrome', 'notes.md'), 'utf-8')).toBe('mine\n');
+    expect(fs.existsSync(path.join(skillsDir, 'gstack-connect-chrome'))).toBe(false);
+    const root = path.join(tmpDir, 'home', 'backups', 'skills');
+    const saved = fs.readdirSync(root).map((ts) => path.join(root, ts, 'gstack-connect-chrome', 'SKILL.md')).filter((f) => fs.existsSync(f));
+    expect(saved.map((f) => fs.readFileSync(f, 'utf-8'))).toEqual([expect.stringContaining('my edit')]);
   });
 });

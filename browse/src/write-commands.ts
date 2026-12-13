@@ -17,10 +17,14 @@ import { guardScreenshotPath } from './screenshot-size-guard';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { SetContentWaitUntil } from './tab-session';
-import { TEMP_DIR, isPathWithin } from './platform';
+import { TEMP_DIR } from './platform';
 import { SAFE_DIRECTORIES } from './path-security';
 import { modifyStyle, undoModification, resetModifications, getModificationHistory } from './cdp-inspector';
 import { withCdpSession } from './cdp-bridge';
+import { handleDeviceCommand, reassertDevice, refuseWhileDevice } from './device-emulation';
+import { TOUCH_COMMANDS, handleTouchCommand } from './touch-commands';
+import { settleAfterAction } from './action-settle';
+import { markErrorReachedPage } from './error-diagnostics';
 
 /**
  * Aggressive page cleanup selectors and heuristics.
@@ -141,6 +145,8 @@ export async function handleWriteCommand(
   // Frame-aware target for locator-based operations (click, fill, etc.)
   const target = session.getActiveFrameOrPage();
   const inFrame = session.getFrame() !== null;
+  if (command === 'device') return handleDeviceCommand(args, session);
+  if (TOUCH_COMMANDS.has(command)) return handleTouchCommand(command, args, session);
 
   switch (command) {
     case 'goto': {
@@ -350,17 +356,20 @@ export async function handleWriteCommand(
 
       const resolved = await session.resolveRef(selector);
       try {
-        if ('locator' in resolved) {
-          await resolved.locator.click({ timeout: 5000 });
-        } else {
-          await target.locator(resolved.selector).click({ timeout: 5000 });
-        }
+        await settleAfterAction(page, async () => {
+          if ('locator' in resolved) {
+            await resolved.locator.click({ timeout: 5000 });
+          } else {
+            await target.locator(resolved.selector).click({ timeout: 5000 });
+          }
+        });
       } catch (err: any) {
         // Enhanced error guidance: clicking <option> elements always fails (not visible / timeout)
+        const optionCheckTimeoutMs = 500;
         const isOption = 'locator' in resolved
-          ? await resolved.locator.evaluate(el => el.tagName === 'OPTION').catch(() => false)
+          ? await resolved.locator.evaluate(el => el.tagName === 'OPTION', undefined, { timeout: optionCheckTimeoutMs }).catch(() => false)
           : await target.locator(resolved.selector).evaluate(
-              el => el.tagName === 'OPTION'
+              el => el.tagName === 'OPTION', undefined, { timeout: optionCheckTimeoutMs },
             ).catch(() => false);
         if (isOption) {
           throw new Error(
@@ -369,8 +378,6 @@ export async function handleWriteCommand(
         }
         throw err;
       }
-      // Wait for network to settle (catches XHR/fetch triggered by clicks)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
       return `Clicked ${selector} → now at ${page.url()}`;
     }
 
@@ -380,15 +387,19 @@ export async function handleWriteCommand(
       if (!selector || !value) throw new Error('Usage: browse fill <selector> <value>');
       const resolved = await session.resolveRef(selector);
       const locator = 'locator' in resolved ? resolved.locator : target.locator(resolved.selector);
-      await locator.fill(value, { timeout: 5000 });
-      // Playwright's fill() only dispatches an `input` event. Frameworks that
-      // validate on `change` (AngularJS ng-change, debounced strength/match
-      // checks — e.g. cPanel's Jupiter theme) never see the update, so a value
-      // that's correct in the DOM can still fail the framework's own
-      // validation. Dispatch `change` too so those listeners fire.
-      await locator.dispatchEvent('change');
-      // Wait for network to settle (form validation XHRs)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      await settleAfterAction(page, async () => {
+        await locator.fill(value, { timeout: 5000 });
+        // Playwright's fill() only dispatches an `input` event. Frameworks that
+        // validate on `change` (AngularJS ng-change, debounced strength/match
+        // checks — e.g. cPanel's Jupiter theme) never see the update, so a value
+        // that's correct in the DOM can still fail the framework's own
+        // validation. Dispatch `change` too so those listeners fire.
+        try {
+          await locator.dispatchEvent('change');
+        } catch (changeErr) {
+          throw markErrorReachedPage(changeErr);
+        }
+      });
       return `Filled ${selector}`;
     }
 
@@ -397,13 +408,13 @@ export async function handleWriteCommand(
       const value = valueParts.join(' ');
       if (!selector || !value) throw new Error('Usage: browse select <selector> <value>');
       const resolved = await session.resolveRef(selector);
-      if ('locator' in resolved) {
-        await resolved.locator.selectOption(value, { timeout: 5000 });
-      } else {
-        await target.locator(resolved.selector).selectOption(value, { timeout: 5000 });
-      }
-      // Wait for network to settle (dropdown-triggered requests)
-      await page.waitForLoadState('networkidle', { timeout: 2000 }).catch(() => {});
+      await settleAfterAction(page, async () => {
+        if ('locator' in resolved) {
+          await resolved.locator.selectOption(value, { timeout: 5000 });
+        } else {
+          await target.locator(resolved.selector).selectOption(value, { timeout: 5000 });
+        }
+      });
       return `Selected "${value}" in ${selector}`;
     }
 
@@ -411,35 +422,62 @@ export async function handleWriteCommand(
       const selector = args[0];
       if (!selector) throw new Error('Usage: browse hover <selector>');
       const resolved = await session.resolveRef(selector);
-      if ('locator' in resolved) {
-        await resolved.locator.hover({ timeout: 5000 });
-      } else {
-        await target.locator(resolved.selector).hover({ timeout: 5000 });
-      }
+      await settleAfterAction(page, async () => {
+        if ('locator' in resolved) {
+          await resolved.locator.hover({ timeout: 5000 });
+        } else {
+          await target.locator(resolved.selector).hover({ timeout: 5000 });
+        }
+      });
       return `Hovered ${selector}`;
     }
 
     case 'type': {
-      const text = args.join(' ');
-      if (!text) throw new Error('Usage: browse type <text>');
-      await page.keyboard.type(text);
-      return `Typed ${text.length} characters`;
+      // #2936: bare `type` sends keystrokes to whatever has focus, so a selector
+      // given as the first word was typed as text. --selector targets an
+      // element; `--` ends flags so literal text may start with "--".
+      const usage = 'Usage: browse type [--selector <sel>] [--] <text>';
+      let rest = args;
+      let selector: string | undefined;
+      if (rest[0] === '--selector') {
+        selector = rest[1];
+        if (!selector) throw new Error(usage);
+        rest = rest.slice(2);
+      }
+      if (rest[0] === '--') rest = rest.slice(1);
+      const text = rest.join(' ');
+      if (!text) throw new Error(usage);
+      if (selector) {
+        const resolved = await session.resolveRef(selector);
+        const locator = 'locator' in resolved ? resolved.locator : target.locator(resolved.selector);
+        await settleAfterAction(page, () => locator.pressSequentially(text, { timeout: 5000 }));
+        return `Typed ${text.length} characters into ${selector}`;
+      }
+      await settleAfterAction(page, () => page.keyboard.type(text));
+      const first = rest[0];
+      const selectorLike = /^([#.][A-Za-z_-]|\[[^\]]+\]$|[A-Za-z][\w-]*[#.[][A-Za-z_-])/.test(first) || rest.includes('>');
+      return selectorLike
+        ? `Typed ${text.length} characters into the focused element\nhint: "${first}" looks like a CSS selector. To type into that element: browse type --selector '${first}' <text>`
+        : `Typed ${text.length} characters`;
     }
 
     case 'press': {
       const key = args[0];
       if (!key) throw new Error('Usage: browse press <key> (e.g., Enter, Tab, Escape)');
-      await page.keyboard.press(key);
+      await settleAfterAction(page, () => page.keyboard.press(key));
       return `Pressed ${key}`;
     }
 
     case 'scroll': {
       // Parse --times N and --wait ms flags
-      const timesIdx = args.indexOf('--times');
-      const times = timesIdx >= 0 ? parseInt(args[timesIdx + 1], 10) || 1 : 0;
-      const waitIdx = args.indexOf('--wait');
-      const waitMs = waitIdx >= 0 ? parseInt(args[waitIdx + 1], 10) || 1000 : 1000;
-      const selector = args.find(a => !a.startsWith('--') && args.indexOf(a) !== timesIdx + 1 && args.indexOf(a) !== waitIdx + 1);
+      let times = 0;
+      let waitMs = 1000;
+      let selector: string | undefined;
+      for (let i = 0; i < args.length; i++) {
+        if (args[i] === '--times') times = parseInt(args[++i], 10) || 1;
+        else if (args[i] === '--wait') waitMs = parseInt(args[++i], 10) || 1000;
+        else if (!args[i].startsWith('--') && selector === undefined) selector = args[i];
+      }
 
       if (times > 0) {
         // Repeated scroll mode
@@ -504,6 +542,7 @@ export async function handleWriteCommand(
     }
 
     case 'viewport': {
+      refuseWhileDevice(session, 'viewport');
       // Parse args: [<WxH>] [--scale <n>]. Either may be omitted, but NOT both.
       let sizeArg: string | undefined;
       let scaleArg: number | undefined;
@@ -523,18 +562,25 @@ export async function handleWriteCommand(
         } else if (sizeArg === undefined) {
           sizeArg = args[i];
         } else {
-          throw new Error(`Unexpected positional arg: ${args[i]}. Usage: viewport [WxH] [--scale <n>]`);
+          throw new Error(`Unexpected positional arg: ${args[i]}. Usage: viewport [WxH|auto] [--scale <n>]`);
         }
       }
 
       if (sizeArg === undefined && scaleArg === undefined) {
-        throw new Error('Usage: browse viewport [<WxH>] [--scale <n>]  (e.g. 375x812, or --scale 2 to keep current size)');
+        throw new Error('Usage: browse viewport [<WxH>|auto] [--scale <n>]  (e.g. 375x812, auto to unpin, or --scale 2 to keep current size)');
+      }
+
+      if (sizeArg !== undefined && ['auto', 'reset', 'unpin'].includes(sizeArg.toLowerCase())) {
+        if (scaleArg !== undefined) throw new Error('viewport auto cannot be combined with --scale or a size.');
+        return (await bm.resetViewport()) === 'window'
+          ? 'Viewport unpinned: the page follows the browser window again (refs cleared)'
+          : 'Viewport reset to default 1280x720';
       }
 
       // Resolve width/height: either from sizeArg or from current viewport if --scale-only.
       let w: number, h: number;
       if (sizeArg) {
-        if (!sizeArg.includes('x')) throw new Error('Usage: browse viewport [<WxH>] [--scale <n>] (e.g., 375x812)');
+        if (!sizeArg.includes('x')) throw new Error('Usage: browse viewport [<WxH>|auto] [--scale <n>] (e.g., 375x812)');
         const [rawW, rawH] = sizeArg.split('x').map(Number);
         w = Math.min(Math.max(Math.round(rawW) || 1280, 1), 16384);
         h = Math.min(Math.max(Math.round(rawH) || 720, 1), 16384);
@@ -639,18 +685,9 @@ export async function handleWriteCommand(
     case 'cookie-import': {
       const filePath = args[0];
       if (!filePath) throw new Error('Usage: browse cookie-import <json-file>');
-      // Path validation — resolve to absolute and check against safe dirs.
-      // Fixes #707: relative paths previously bypassed the safe directory check.
-      // Mirrors validateOutputPath() — resolves symlinks (e.g., macOS /tmp → /private/tmp).
-      const resolved = path.resolve(filePath);
-      let resolvedReal = resolved;
-      try { resolvedReal = fs.realpathSync(resolved); } catch {
-        // File may not exist yet — resolve parent dir instead
-        try { resolvedReal = path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved)); } catch {}
-      }
-      if (!SAFE_DIRECTORIES.some(dir => isPathWithin(resolvedReal, dir))) {
-        throw new Error(`Path must be within: ${SAFE_DIRECTORIES.join(', ')}`);
-      }
+      // Path validation against safe dirs (#707: relative paths included),
+      // through the same realpath as SAFE_DIRECTORIES (#3104).
+      validateReadPath(filePath);
       if (!fs.existsSync(filePath)) throw new Error(`File not found: ${filePath}`);
       const raw = fs.readFileSync(filePath, 'utf-8');
       let cookies: any[];
@@ -974,13 +1011,18 @@ export async function handleWriteCommand(
         } else if (args[i] === '--cleanup') {
           doCleanup = true;
         } else if (args[i] === '--hide' && i + 1 < args.length) {
-          // Collect all following non-flag args as selectors to hide
+          // Collect all following non-flag args as selectors to hide. A
+          // trailing image path is the output path, not a selector (#1419).
+          const values: string[] = [];
           i++;
           while (i < args.length && !args[i].startsWith('--')) {
-            hideSelectors.push(args[i]);
+            values.push(args[i]);
             i++;
           }
           i--; // Back up since the for loop will increment
+          const last = values[values.length - 1];
+          if (!outputPath && values.length > 1 && /^(\/|\.\.?\/|~)|\.(png|jpe?g|webp)$/i.test(last)) outputPath = values.pop();
+          hideSelectors.push(...values);
         } else if (args[i] === '--width' && i + 1 < args.length) {
           viewportWidth = parseInt(args[++i], 10);
           if (isNaN(viewportWidth)) throw new Error('--width must be a number');
@@ -1101,6 +1143,7 @@ export async function handleWriteCommand(
       if (viewportWidth && originalViewport) {
         await page.setViewportSize(originalViewport);
       }
+      await reassertDevice(session);
 
       const parts = ['Screenshot saved'];
       if (doCleanup) parts.push('(cleaned)');
@@ -1282,12 +1325,17 @@ export async function handleWriteCommand(
       const selectorIdx = args.indexOf('--selector');
       const selector = selectorIdx >= 0 ? args[selectorIdx + 1] : undefined;
       const dirIdx = args.indexOf('--dir');
-      const dir = dirIdx >= 0 ? args[dirIdx + 1] : path.join(TEMP_DIR, `browse-scrape-${Date.now()}`);
+      const requestedDir = dirIdx >= 0 ? args[dirIdx + 1] : path.join(TEMP_DIR, `browse-scrape-${Date.now()}`);
       const limitIdx = args.indexOf('--limit');
       const limit = Math.min(limitIdx >= 0 ? parseInt(args[limitIdx + 1], 10) || 50 : 50, 200);
 
-      validateOutputPath(dir);
+      validateOutputPath(requestedDir);
+      const dir = path.resolve(requestedDir);
       fs.mkdirSync(dir, { recursive: true });
+      // Each file is validated too: a symlink planted in an existing --dir
+      // would otherwise redirect the write outside the safe directories.
+      const manifestPath = path.join(dir, 'manifest.json');
+      validateOutputPath(manifestPath);
 
       const { extractMedia } = await import('./media-extract');
       const target = bm.getActiveFrameOrPage();
@@ -1346,6 +1394,7 @@ export async function handleWriteCommand(
           const ext = mimeToExt(ct.split(';')[0].trim());
           const filename = `${type}-${String(i + 1).padStart(3, '0')}${ext}`;
           const filePath = path.join(dir, filename);
+          validateOutputPath(filePath);
           const body = Buffer.from(await response.body());
           try {
             fs.writeFileSync(filePath, body);
@@ -1366,7 +1415,7 @@ export async function handleWriteCommand(
       }
 
       // Write manifest
-      fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
 
       return `Scraped ${toDownload.length} items to ${dir}/\n${lines.join('\n')}\n\nSummary: ${manifest.succeeded} succeeded, ${manifest.failed} failed, ${Math.round(manifest.total_size / 1024)}KB total`;
     }

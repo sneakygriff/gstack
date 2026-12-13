@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { ALL_HOST_CONFIGS } from '../hosts';
 import { discoverTemplates } from '../scripts/discover-skills';
 import { sharedLibsPlanExcerpt } from './helpers/shared-libs-plan-excerpt';
+import { readSkillEffective } from './helpers/skill-startup';
 
 const ROOT = resolve(import.meta.dir, '..');
 let output: string;
@@ -54,8 +55,14 @@ describe('shared-code skill distribution', () => {
       expect(standalone).toContain('including repeated page numbers');
       expect(standalone).toContain('temporary files and files outside the repository');
       expect(standalone).toContain('Keep API responses and intermediate data on stdout or in memory');
-      expect(standalone).toContain('--no-lazy-fetch');
-      expect(standalone).toContain('log.showSignature=false');
+      // Git safety is the installed helper from the trusted global runtime, not a retyped prefix.
+      const safeGit = `~/${host.globalRoot}/bin/gstack-safe-git`;
+      expect(standalone).toContain(`${safeGit} -C <repo> rev-parse --is-inside-work-tree`);
+      expect(standalone).toContain(`${safeGit} ls-files --cached --others --exclude-standard -z`);
+      expect(standalone).toContain('never bare `git`');
+      expect(standalone).not.toContain('git --no-pager');
+      expect(standalone).not.toContain('$GSTACK_ROOT');
+      expect(standalone).not.toContain('{{SAFE_GIT}}');
       expect(standalone).toContain('python3 -I -S');
       expect(standalone).toContain('two explicit committed object IDs');
       expect(standalone).toContain('same Git tree');
@@ -83,7 +90,7 @@ describe('shared-code skill distribution', () => {
         }
         if (host.name !== 'codex' && !host.suppressedResolvers?.includes('REVIEW_ARMY')) {
           const stages = ['#### 1. Parse outputs', '#### 2. Validate severity', '#### 3. Identify and merge',
-            '#### 4. Apply specialist confidence gates', '#### 5. Score and present specialists'];
+            '#### 4. Lead judgment', '#### 5. Apply specialist confidence gates', '#### 6. Score and present specialists'];
           const positions = stages.map(stage => parent.indexOf(stage));
           expect(positions.every(position => position >= 0)).toBe(true);
           expect(positions).toEqual([...positions].sort((a, b) => a - b));
@@ -110,9 +117,10 @@ describe('shared-code skill distribution', () => {
   });
 
   test('the bounded plan fixture includes the generated decision prerequisites before Code Quality', () => {
-    const entrypoint = readFileSync(join(output, 'plan-eng-review/SKILL.md'), 'utf8');
+    const entrypoint = readSkillEffective(join(output, 'plan-eng-review/SKILL.md'));
     const review = readFileSync(join(output, 'plan-eng-review/sections/review-sections.md'), 'utf8');
-    const excerpt = sharedLibsPlanExcerpt(entrypoint, review);
+    const preambleRef = readFileSync(join(output, 'references/preamble-full.md'), 'utf8');
+    const excerpt = sharedLibsPlanExcerpt(entrypoint, review, preambleRef);
     const headings = ['## AskUserQuestion Format', '## My engineering preferences',
       '## Review record and write policy', '**Plan-review evidence:**',
       '## Confidence Calibration', '## Decision procedure',
@@ -136,25 +144,36 @@ describe('shared-code skill distribution', () => {
 
     // Exact source slices preserve the complete native brief and decision loop.
     for (const [source, start, end] of [
-      [entrypoint, '## AskUserQuestion Format', '## Artifacts Sync'],
+      [preambleRef, '## AskUserQuestion Format', '## Artifacts Sync'],
       [review, '## Review record and write policy', '## Prior Learnings'],
       [review, '## Decision procedure', '## Scope Challenge'],
       [review, '### 2. Code quality review', '### 3. Test review'],
     ]) expect(excerpt).toContain(source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start))));
 
-    for (const [source, marker] of [[entrypoint, '## AskUserQuestion Format'],
+    for (const [source, marker] of [[preambleRef, '## AskUserQuestion Format'],
       [review, '## Review record and write policy'], [review, '## Decision procedure'],
       [review, '## Scope Challenge']] as const) {
       const damaged = source.replace(marker, '## Missing prerequisite');
-      expect(() => sharedLibsPlanExcerpt(source === entrypoint ? damaged : entrypoint,
-        source === review ? damaged : review)).toThrow(/marker not found/);
+      expect(() => sharedLibsPlanExcerpt(entrypoint,
+        source === review ? damaged : review,
+        source === preambleRef ? damaged : preambleRef)).toThrow(/marker not found/);
     }
   });
 
-  test('standalone catalog entry adds exactly the approved 82 bytes', () => {
+  test('every rendered recommendation names a concrete risk, never "none"', () => {
+    // C3: shared-libs-opportunity-judgment reds 37193478719 t3 and 37195203538 t1 wrote
+    // "Main risk: none found inside the repo" / "none in behavior" for the top recommendation.
+    for (const host of ALL_HOST_CONFIGS) {
+      const text = rendered(host, 'deslop-shared-libs').replace(/\s+/g, ' ');
+      expect(text, host.name).toContain('name the main risk or uncertainty: a concrete behavior that could differ after migration, or the shared-failure blast radius, never "none".');
+    }
+  });
+
+  // Concise report-only description with duplicated-utility scope + when-to-use clause, well under the 160-char and 260-byte catalog caps.
+  test('standalone catalog entry stays exact and within catalog budget', () => {
     const skill = readFileSync(join(output, 'deslop-shared-libs/SKILL.md'), 'utf8');
     const description = skill.match(/^description: (.+)$/m)?.[1];
-    expect(description).toBe('Find worthwhile shared-code extractions in recent work. (gstack)');
-    expect(Buffer.byteLength('deslop-shared-libs') + Buffer.byteLength(description!)).toBe(82);
+    expect(description).toBe('"Find duplicated utilities and deduplicate shared code in recent work (report-only). Use for: find code worth sharing. (gstack)"');
+    expect(Buffer.byteLength('deslop-shared-libs') + Buffer.byteLength(description!)).toBe(146);
   });
 });

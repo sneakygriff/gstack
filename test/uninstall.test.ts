@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -26,7 +26,7 @@ describe('gstack-uninstall', () => {
     const result = spawnSync('bash', [UNINSTALL, '--bogus'], {
       stdio: 'pipe',
       timeout: 30_000,
-      env: { ...process.env, HOME: '/nonexistent' },
+      env: { ...process.env, HOME: '/nonexistent', CODEX_HOME: '' },
     });
     expect(result.status).toBe(1);
     expect(result.stderr.toString()).toContain('Unknown option');
@@ -73,6 +73,7 @@ describe('gstack-uninstall', () => {
         env: {
           ...process.env,
           HOME: mockHome,
+          CODEX_HOME: '',
           GSTACK_DIR: path.join(mockHome, '.claude', 'skills', 'gstack'),
           GSTACK_STATE_DIR: path.join(mockHome, '.gstack'),
         },
@@ -104,6 +105,7 @@ describe('gstack-uninstall', () => {
         env: {
           ...process.env,
           HOME: mockHome,
+          CODEX_HOME: '',
           GSTACK_DIR: path.join(mockHome, '.claude', 'skills', 'gstack'),
           GSTACK_STATE_DIR: path.join(mockHome, '.gstack'),
         },
@@ -129,6 +131,7 @@ describe('gstack-uninstall', () => {
         env: {
           ...process.env,
           HOME: cleanHome,
+          CODEX_HOME: '',
           GSTACK_DIR: path.join(cleanHome, 'nonexistent'),
           GSTACK_STATE_DIR: path.join(cleanHome, '.gstack'),
         },
@@ -151,6 +154,7 @@ describe('gstack-uninstall', () => {
         env: {
           ...process.env,
           HOME: mockHome,
+          CODEX_HOME: '',
           GSTACK_DIR: path.join(mockHome, '.claude', 'skills', 'gstack'),
           GSTACK_STATE_DIR: path.join(mockHome, '.gstack'),
         },
@@ -189,6 +193,7 @@ describe('gstack-uninstall', () => {
         env: {
           ...process.env,
           HOME: mockHome,
+          CODEX_HOME: '',
           GSTACK_DIR: path.join(mockHome, '.claude', 'skills', 'gstack'),
           GSTACK_STATE_DIR: path.join(mockHome, '.gstack'),
         },
@@ -202,6 +207,47 @@ describe('gstack-uninstall', () => {
       expect(fs.existsSync(path.join(mockHome, '.cursor', 'skills', 'frontend-design'))).toBe(true);
       expect(fs.existsSync(path.join(mockGitRoot, '.cursor', 'skills', 'gstack-ship'))).toBe(false);
       expect(fs.existsSync(path.join(mockGitRoot, '.cursor', 'rules', 'keep.md'))).toBe(true);
+    });
+
+    // Value: protects=uninstall clears gstack's Gemini CLI skills from ~/.gemini/skills, a folder the user's own skills share;
+    //   fails_when=the Gemini block is dropped, or loses the provenance gate and sweeps a user's gstack-prefixed skill;
+    //   why_new=#1247 adds the Gemini CLI host; seam=none; no_claim=Gemini CLI itself (temp HOME fixture)
+    test('--force removes Gemini CLI gstack skills and leaves the user\'s own', () => {
+      const banner = '<!-- AUTO-GENERATED from SKILL.md.tmpl - DO NOT EDIT DIRECTLY -->\n# x\n';
+      const skills = path.join(mockHome, '.gemini', 'skills');
+      const render = path.join(tmpDir, 'render', 'gstack-review');
+      fs.mkdirSync(render, { recursive: true });
+      fs.writeFileSync(path.join(render, 'SKILL.md'), banner);
+      fs.mkdirSync(path.join(skills, 'gstack'), { recursive: true });
+      fs.writeFileSync(path.join(skills, 'gstack', 'SKILL.md'), banner);
+      fs.symlinkSync(render, path.join(skills, 'gstack-review'));
+      for (const [name, body] of [['gstack-my-notes', '# mine\n'], ['frontend-design', 'keep']]) {
+        fs.mkdirSync(path.join(skills, name), { recursive: true });
+        fs.writeFileSync(path.join(skills, name, 'SKILL.md'), body);
+      }
+      fs.writeFileSync(path.join(mockHome, '.gemini', 'settings.json'), '{}');
+
+      const result = spawnSync('bash', [UNINSTALL, '--force'], {
+        stdio: 'pipe',
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          HOME: mockHome,
+          CODEX_HOME: '',
+          GSTACK_DIR: path.join(mockHome, '.claude', 'skills', 'gstack'),
+          GSTACK_STATE_DIR: path.join(mockHome, '.gstack'),
+        },
+        cwd: mockGitRoot,
+      });
+
+      expect(result.status).toBe(0);
+      expect(fs.existsSync(path.join(skills, 'gstack'))).toBe(false);
+      expect(fs.existsSync(path.join(skills, 'gstack-review'))).toBe(false);
+      expect(fs.existsSync(path.join(render, 'SKILL.md'))).toBe(true);
+      expect(fs.existsSync(path.join(skills, 'gstack-my-notes', 'SKILL.md'))).toBe(true);
+      expect(fs.existsSync(path.join(skills, 'frontend-design', 'SKILL.md'))).toBe(true);
+      expect(fs.existsSync(path.join(mockHome, '.gemini', 'settings.json'))).toBe(true);
+      expect(result.stderr.toString()).toContain('gstack-my-notes');
     });
 
     test("a user's own gstack-prefixed Cursor dir (no banner) survives and is listed", () => {
@@ -222,6 +268,7 @@ describe('gstack-uninstall', () => {
         env: {
           ...process.env,
           HOME: mockHome,
+          CODEX_HOME: '',
           GSTACK_DIR: path.join(mockHome, '.claude', 'skills', 'gstack'),
           GSTACK_STATE_DIR: path.join(mockHome, '.gstack'),
         },
@@ -258,7 +305,7 @@ describe('hook cleanup runs before the install root is deleted', () => {
       fs.mkdirSync(installBin, { recursive: true });
       // The installed copies — the uninstaller under test IS the one inside
       // the root it deletes.
-      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config']) {
+      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config', 'gstack-state-root.sh', 'gstack-lock.sh']) {
         const src = path.join(ROOT, 'bin', b);
         const dst = path.join(installBin, b);
         fs.copyFileSync(src, dst);
@@ -286,6 +333,7 @@ describe('hook cleanup runs before the install root is deleted', () => {
         env: {
           ...process.env,
           HOME: mockHome,
+          CODEX_HOME: '',
           GSTACK_SETTINGS_FILE: settingsFile,
           GSTACK_STATE_ROOT: path.join(mockHome, '.gstack'),
         },
@@ -317,7 +365,7 @@ describe('the Memorable bridge hook is removed by name and the kept config is le
       const installRoot = path.join(mockHome, '.claude', 'skills', 'gstack');
       const installBin = path.join(installRoot, 'bin');
       fs.mkdirSync(installBin, { recursive: true });
-      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config']) {
+      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config', 'gstack-state-root.sh', 'gstack-lock.sh']) {
         const dst = path.join(installBin, b);
         fs.copyFileSync(path.join(ROOT, 'bin', b), dst);
         fs.chmodSync(dst, 0o755);
@@ -333,7 +381,7 @@ describe('the Memorable bridge hook is removed by name and the kept config is le
       }, null, 2));
       const stateRoot = path.join(mockHome, '.gstack');
       fs.mkdirSync(stateRoot, { recursive: true });
-      const env = { ...process.env, HOME: mockHome, GSTACK_SETTINGS_FILE: settingsFile, GSTACK_STATE_ROOT: stateRoot };
+      const env = { ...process.env, HOME: mockHome, CODEX_HOME: '', GSTACK_SETTINGS_FILE: settingsFile, GSTACK_STATE_ROOT: stateRoot };
       spawnSync('bash', [path.join(installBin, 'gstack-config'), 'set', 'memorable_recall', 'on'], { env, timeout: 20_000 });
 
       const result = spawnSync('bash', [path.join(installBin, 'gstack-uninstall'), '--force', '--keep-state'], {
@@ -360,7 +408,7 @@ describe('the Memorable arm stays quiet when nothing of its is registered', () =
       const installRoot = path.join(mockHome, '.claude', 'skills', 'gstack');
       const installBin = path.join(installRoot, 'bin');
       fs.mkdirSync(installBin, { recursive: true });
-      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config']) {
+      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config', 'gstack-state-root.sh', 'gstack-lock.sh']) {
         const dst = path.join(installBin, b);
         fs.copyFileSync(path.join(ROOT, 'bin', b), dst);
         fs.chmodSync(dst, 0o755);
@@ -370,7 +418,7 @@ describe('the Memorable arm stays quiet when nothing of its is registered', () =
       fs.mkdirSync(path.join(mockHome, '.gstack'), { recursive: true });
       const result = spawnSync('bash', [path.join(installBin, 'gstack-uninstall'), '--force', '--keep-state'], {
         stdio: 'pipe', timeout: 30_000, encoding: 'utf-8', cwd: tmp,
-        env: { ...process.env, HOME: mockHome, GSTACK_SETTINGS_FILE: settingsFile, GSTACK_STATE_ROOT: path.join(mockHome, '.gstack') },
+        env: { ...process.env, HOME: mockHome, CODEX_HOME: '', GSTACK_SETTINGS_FILE: settingsFile, GSTACK_STATE_ROOT: path.join(mockHome, '.gstack') },
       });
       expect(result.status).toBe(0);
       expect(result.stdout).not.toContain('Memorable UserPromptSubmit hook');
@@ -392,7 +440,7 @@ describe('hook cleanup under lock contention is loud, never silent (review-army)
       const installRoot = path.join(mockHome, '.claude', 'skills', 'gstack');
       const installBin = path.join(installRoot, 'bin');
       fs.mkdirSync(installBin, { recursive: true });
-      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config']) {
+      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config', 'gstack-state-root.sh', 'gstack-lock.sh']) {
         const dst = path.join(installBin, b);
         fs.copyFileSync(path.join(ROOT, 'bin', b), dst);
         fs.chmodSync(dst, 0o755);
@@ -418,6 +466,7 @@ describe('hook cleanup under lock contention is loud, never silent (review-army)
         env: {
           ...process.env,
           HOME: mockHome,
+          CODEX_HOME: '',
           GSTACK_SETTINGS_FILE: settingsFile,
           GSTACK_STATE_ROOT: path.join(mockHome, '.gstack'),
           GSTACK_SETTINGS_LOCK_TIMEOUT_MS: '300',
@@ -449,7 +498,7 @@ describe('the consent key never outlives the hook, even when the config lives ou
       const installBin = path.join(installRoot, 'bin');
       fs.mkdirSync(installBin, { recursive: true });
       fs.mkdirSync(otherRoot, { recursive: true });
-      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config']) {
+      for (const b of ['gstack-uninstall', 'gstack-settings-hook', 'gstack-session-update', 'gstack-config', 'gstack-state-root.sh', 'gstack-lock.sh']) {
         const dst = path.join(installBin, b);
         fs.copyFileSync(path.join(ROOT, 'bin', b), dst);
         fs.chmodSync(dst, 0o755);
@@ -457,7 +506,7 @@ describe('the consent key never outlives the hook, even when the config lives ou
       const settingsFile = path.join(mockHome, '.claude', 'settings.json');
       fs.writeFileSync(settingsFile, JSON.stringify({ hooks: {} }));
       fs.mkdirSync(path.join(mockHome, '.gstack'), { recursive: true });
-      const env = { ...process.env, HOME: mockHome, GSTACK_SETTINGS_FILE: settingsFile, GSTACK_STATE_ROOT: otherRoot };
+      const env = { ...process.env, HOME: mockHome, CODEX_HOME: '', GSTACK_SETTINGS_FILE: settingsFile, GSTACK_STATE_ROOT: otherRoot };
       expect(spawnSync('bash', [path.join(installBin, 'gstack-config'), 'set', 'memorable_recall', 'on'], { env, timeout: 20_000 }).status).toBe(0);
       const result = spawnSync('bash', [path.join(installBin, 'gstack-uninstall'), '--force'], {
         stdio: 'pipe', timeout: 30_000, encoding: 'utf-8', cwd: tmp, env,
@@ -480,14 +529,14 @@ describe('the consent flip does not depend on the hook manager being present', (
       const installRoot = path.join(mockHome, '.claude', 'skills', 'gstack');
       const installBin = path.join(installRoot, 'bin');
       fs.mkdirSync(installBin, { recursive: true });
-      for (const b of ['gstack-uninstall', 'gstack-config']) { // no settings hook, no session-update
+      for (const b of ['gstack-uninstall', 'gstack-config', 'gstack-state-root.sh', 'gstack-lock.sh']) { // no settings hook, no session-update
         const dst = path.join(installBin, b);
         fs.copyFileSync(path.join(ROOT, 'bin', b), dst);
         fs.chmodSync(dst, 0o755);
       }
       const stateRoot = path.join(mockHome, '.gstack');
       fs.mkdirSync(stateRoot, { recursive: true });
-      const env = { ...process.env, HOME: mockHome, GSTACK_STATE_ROOT: stateRoot };
+      const env = { ...process.env, HOME: mockHome, CODEX_HOME: '', GSTACK_STATE_ROOT: stateRoot };
       expect(spawnSync('bash', [path.join(installBin, 'gstack-config'), 'set', 'memorable_recall', 'on'], { env, timeout: 20_000 }).status).toBe(0);
       const result = spawnSync('bash', [path.join(installBin, 'gstack-uninstall'), '--force', '--keep-state'], {
         stdio: 'pipe', timeout: 30_000, encoding: 'utf-8', cwd: tmp, env,
@@ -499,3 +548,1646 @@ describe('the consent flip does not depend on the hook manager being present', (
     }
   });
 });
+
+describe('state-root safety: only the default root is deleted (docs/state-root.md)', () => {
+  let tmp: string, mockHome: string, installBin: string, installRoot: string;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninstall-root-'));
+    mockHome = path.join(tmp, 'home');
+    installRoot = path.join(mockHome, '.claude', 'skills', 'gstack');
+    installBin = path.join(installRoot, 'bin');
+    fs.mkdirSync(installBin, { recursive: true });
+    for (const b of ['gstack-uninstall', 'gstack-config', 'gstack-state-root.sh', 'gstack-lock.sh']) {
+      fs.copyFileSync(path.join(ROOT, 'bin', b), path.join(installBin, b));
+      fs.chmodSync(path.join(installBin, b), 0o755);
+    }
+  });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  function uninstall(args: string[], env: Record<string, string>, input?: string) {
+    return spawnSync('bash', [path.join(installBin, 'gstack-uninstall'), ...args], {
+      cwd: tmp, input, encoding: 'utf-8', timeout: 30_000,
+      env: { ...process.env, HOME: mockHome, CODEX_HOME: '', GSTACK_SETTINGS_FILE: path.join(mockHome, 'settings.json'),
+        GSTACK_HOME: '', GSTACK_STATE_ROOT: '', GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '', ...env } as Record<string, string>,
+    });
+  }
+
+  for (const mode of ['--force', 'interactive'] as const) {
+    test(`a custom GSTACK_HOME root is left in place with the removal command (${mode}); $HOME/.gstack goes`, () => {
+      const custom = path.join(tmp, 'custom-state');
+      fs.mkdirSync(path.join(custom, 'projects'), { recursive: true });
+      fs.mkdirSync(path.join(mockHome, '.gstack'), { recursive: true });
+      const r = mode === '--force' ? uninstall(['--force'], { GSTACK_HOME: custom }) : uninstall([], { GSTACK_HOME: custom }, 'y\n');
+      expect(r.status).toBe(0);
+      expect(r.stderr).toContain(`left in place: ${custom} (selected by GSTACK_HOME=${custom})`);
+      expect(r.stderr).toContain(`fix: after checking it, remove it with rm -rf -- '${custom}'`);
+      expect(r.stderr).toContain('docs/state-root.md');
+      expect(fs.existsSync(path.join(custom, 'projects'))).toBe(true);
+      expect(fs.existsSync(path.join(mockHome, '.gstack'))).toBe(false);
+      if (mode === 'interactive') expect(r.stdout).toContain(`(kept) ${custom}`);
+    });
+  }
+
+  for (const [label, target] of [['$HOME', () => mockHome], ['/', () => '/'], ['the gstack checkout', () => installRoot]] as const) {
+    test(`$HOME/.gstack symlinked to ${label} is refused with exit 2 and a fix line`, () => {
+      fs.symlinkSync(target(), path.join(mockHome, '.gstack'));
+      const r = uninstall(['--force'], {});
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(`gstack-uninstall: refusing to delete ${path.join(mockHome, '.gstack')}: `);
+      expect(r.stderr).toMatch(/^fix: .*docs\/state-root\.md/m);
+      expect(fs.existsSync(path.join(installBin, 'gstack-uninstall'))).toBe(true);
+      expect(fs.lstatSync(path.join(mockHome, '.gstack')).isSymbolicLink()).toBe(true);
+    });
+  }
+
+  test('--keep-state deletes nothing and never refuses', () => {
+    const custom = path.join(tmp, 'custom-state');
+    fs.mkdirSync(custom, { recursive: true });
+    fs.symlinkSync(mockHome, path.join(mockHome, '.gstack'));
+    const r = uninstall(['--force', '--keep-state'], { GSTACK_HOME: custom });
+    expect(r.status).toBe(0);
+    expect(r.stderr).not.toContain('left in place:');
+    expect(fs.existsSync(custom)).toBe(true);
+    expect(fs.lstatSync(path.join(mockHome, '.gstack')).isSymbolicLink()).toBe(true);
+  });
+});
+
+// Value: protects=a repo's tracked .gstack/ policy files and the uncommitted work in its .gstack-worktrees/ checkouts;
+//   fails_when=uninstall removes per-project state without checking --keep-state, git-tracked files, or dirty worktrees;
+//   why_new=GSTA-461 item 9 (data loss under --keep-state); seam=none; no_claim=a real gstack install (temp HOME and state root)
+describe('per-project state: tracked files and dirty worktrees survive (GSTA-461 item 9)', () => {
+  let tmp: string, home: string, repo: string, gitEnv: Record<string, string>;
+  const git = (args: string[], cwd = repo) => {
+    const r = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf-8', timeout: 30_000, env: gitEnv });
+    expect(r.status).toBe(0);
+    return r.stdout;
+  };
+  const uninstall = (args: string[]) => spawnSync('bash', [UNINSTALL, ...args], {
+    cwd: repo, encoding: 'utf-8', timeout: 30_000,
+    env: { ...gitEnv, HOME: home, CODEX_HOME: '', GSTACK_DIR: path.join(home, '.claude', 'skills', 'gstack'),
+      GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+      GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+  });
+  const worktree = path.join('.gstack-worktrees', 'run-1', 'lane-1');
+
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninstall-proj-')));
+    home = path.join(tmp, 'home');
+    repo = path.join(tmp, 'proj');
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
+    gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' } as Record<string, string>;
+    fs.mkdirSync(path.join(home, '.claude', 'skills', 'gstack'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'skills', 'gstack', 'SKILL.md'), 'test');
+    fs.mkdirSync(path.join(home, '.gstack'), { recursive: true });
+    fs.mkdirSync(path.join(repo, '.gstack'), { recursive: true });
+    git(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, '.git', 'info', 'exclude'), '.gstack-worktrees/\n');
+    fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+    git(['add', 'README.md']);
+    git(['commit', '-q', '-m', 'seed']);
+  });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  function trackPolicyAndAddBrowseState() {
+    fs.writeFileSync(path.join(repo, '.gstack', 'ship-policy.json'), '{"merge":"direct"}\n');
+    git(['add', '.gstack/ship-policy.json']);
+    git(['commit', '-q', '-m', 'policy']);
+    fs.writeFileSync(path.join(repo, '.gstack', '.gitignore'), '*\n');
+    fs.writeFileSync(path.join(repo, '.gstack', 'browse.json'), '{}\n');
+  }
+  function addWorktree(dirty: boolean) {
+    git(['worktree', 'add', '-q', '--detach', worktree, 'HEAD']);
+    if (dirty) fs.writeFileSync(path.join(repo, worktree, 'wip.txt'), 'unsaved work\n');
+  }
+
+  test('--keep-state keeps the repo .gstack/ and every .gstack-worktrees/ checkout', () => {
+    trackPolicyAndAddBrowseState();
+    addWorktree(true);
+    const r = uninstall(['--force', '--keep-state']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain(`${repo}/.gstack`);
+    expect(fs.existsSync(path.join(repo, '.gstack', 'browse.json'))).toBe(true);
+    expect(git(['status', '--short'])).toBe('');
+    expect(fs.readFileSync(path.join(repo, worktree, 'wip.txt'), 'utf-8')).toBe('unsaved work\n');
+    expect(fs.existsSync(path.join(home, '.claude', 'skills', 'gstack'))).toBe(false);
+  });
+
+  test('a plain uninstall keeps git-tracked .gstack files and removes the ignored browse state', () => {
+    trackPolicyAndAddBrowseState();
+    fs.writeFileSync(path.join(repo, '.gstack', 'ship-policy.json'), '{"merge":"queue"}\n');
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(path.join(repo, '.gstack', 'ship-policy.json'), 'utf-8')).toBe('{"merge":"queue"}\n');
+    expect(fs.existsSync(path.join(repo, '.gstack', 'browse.json'))).toBe(false);
+    expect(git(['status', '--short', '--', '.gstack'])).toBe(' M .gstack/ship-policy.json\n');
+    expect(r.stderr).toContain('kept git-tracked files');
+  });
+
+  test('a dirty worktree stops a plain uninstall before anything is removed, naming the worktree and the fix', () => {
+    trackPolicyAndAddBrowseState();
+    addWorktree(true);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(repo, worktree)}: it has uncommitted changes`);
+    expect(r.stderr).toMatch(/^fix: .*--keep-state.*--force-worktrees/m);
+    expect(fs.readFileSync(path.join(repo, worktree, 'wip.txt'), 'utf-8')).toBe('unsaved work\n');
+    expect(fs.existsSync(path.join(repo, '.gstack', 'browse.json'))).toBe(true);
+    expect(fs.existsSync(path.join(home, '.claude', 'skills', 'gstack'))).toBe(true);
+    expect(fs.existsSync(path.join(home, '.gstack'))).toBe(true);
+  });
+
+  test('--force-worktrees removes a dirty worktree and prunes its registration', () => {
+    addWorktree(true);
+    const r = uninstall(['--force', '--force-worktrees']);
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(path.join(repo, '.gstack-worktrees'))).toBe(false);
+    expect(git(['worktree', 'list', '--porcelain'])).not.toContain('lane-1');
+  });
+
+  test('a missing worktree outside .gstack-worktrees keeps its registration and its commits', () => {
+    addWorktree(false);
+    const away = path.join(tmp, 'usb', 'wt');
+    git(['worktree', 'add', '-q', '--detach', away, 'HEAD']);
+    git(['commit', '-q', '--allow-empty', '-m', 'unique detached work'], away);
+    const head = git(['rev-parse', 'HEAD'], away).trim();
+    fs.renameSync(path.join(tmp, 'usb'), path.join(tmp, 'usb.unmounted'));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(path.join(repo, '.gstack-worktrees'))).toBe(false);
+    const list = git(['worktree', 'list', '--porcelain']);
+    expect(list).toContain(`worktree ${away}\nHEAD ${head}\n`);
+    expect(list).not.toContain('lane-1');
+  });
+
+  test('status.showUntrackedFiles=no does not hide a new file in a worktree', () => {
+    addWorktree(true);
+    git(['config', 'status.showUntrackedFiles', 'no']);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(repo, worktree)}: it has uncommitted changes`);
+    expect(fs.existsSync(path.join(repo, worktree, 'wip.txt'))).toBe(true);
+  });
+
+  test('a dirty worktree still stops the uninstall after the repo is moved', () => {
+    addWorktree(true);
+    const moved = path.join(tmp, 'moved');
+    fs.renameSync(repo, moved);
+    repo = moved;
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(moved, worktree)}: it is not a registered worktree of this repository`);
+    expect(fs.readFileSync(path.join(moved, worktree, 'wip.txt'), 'utf-8')).toBe('unsaved work\n');
+  });
+
+  test('a checkout name with a newline never turns into a relative delete', () => {
+    fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'src', 'app.txt'), 'app\n');
+    git(['add', 'src/app.txt']);
+    git(['commit', '-q', '-m', 'src']);
+    fs.mkdirSync(path.join(repo, '.gstack-worktrees', 'x\nsrc', '.git'), { recursive: true });
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('refusing to delete');
+    expect(fs.readFileSync(path.join(repo, 'src', 'app.txt'), 'utf-8')).toBe('app\n');
+  });
+
+  const linkGone = () => {
+    try { fs.lstatSync(path.join(repo, '.gstack-worktrees')); return false; } catch { return true; }
+  };
+
+  test('a symlinked .gstack-worktrees is unlinked, never followed, even when a checkout behind it has unique commits', () => {
+    const store = path.join(repo, 'worktree-store');
+    fs.mkdirSync(store);
+    fs.symlinkSync(store, path.join(repo, '.gstack-worktrees'));
+    addWorktree(false);
+    git(['commit', '-q', '--allow-empty', '-m', 'wip'], path.join(repo, worktree));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(linkGone()).toBe(true);
+    expect(fs.existsSync(path.join(store, 'run-1', 'lane-1', 'README.md'))).toBe(true);
+    expect(git(['worktree', 'list', '--porcelain'])).toContain(`worktree ${path.join(store, 'run-1', 'lane-1')}\n`);
+  });
+
+  test('a .gstack-worktrees symlink to a folder inside the repo keeps the worktrees behind it and their ignored files', () => {
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), '.claude/worktrees/\n.env\n');
+    const feat = path.join(repo, '.claude', 'worktrees', 'feat');
+    git(['worktree', 'add', '-q', '-b', 'feat', feat]);
+    fs.writeFileSync(path.join(feat, '.env'), 'SECRET=1\n');
+    fs.symlinkSync('.claude/worktrees', path.join(repo, '.gstack-worktrees'));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(linkGone()).toBe(true);
+    expect(fs.readFileSync(path.join(feat, '.env'), 'utf-8')).toBe('SECRET=1\n');
+    expect(git(['worktree', 'list', '--porcelain'])).toContain(`worktree ${feat}\n`);
+  });
+
+  for (const flags of [['--force'], ['--force', '--force-worktrees']]) {
+    test(`a .gstack-worktrees symlink to a folder outside the repo is only unlinked by ${flags.join(' ')}`, () => {
+      const store = path.join(tmp, 'worktree-store');
+      fs.mkdirSync(store);
+      git(['worktree', 'add', '-q', '-b', 'feature', path.join(store, 'feature')]);
+      fs.symlinkSync(store, path.join(repo, '.gstack-worktrees'));
+      const r = uninstall(flags);
+      expect(r.status).toBe(0);
+      expect(linkGone()).toBe(true);
+      expect(fs.existsSync(path.join(store, 'feature', 'README.md'))).toBe(true);
+      expect(git(['worktree', 'list', '--porcelain'])).toContain(`worktree ${path.join(store, 'feature')}\n`);
+      expect(fs.existsSync(path.join(home, '.claude', 'skills', 'gstack'))).toBe(false);
+    });
+  }
+
+  test('a .gstack-worktrees symlink to a folder holding the main checkout never deletes the repo', () => {
+    fs.symlinkSync(tmp, path.join(repo, '.gstack-worktrees'));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(linkGone()).toBe(true);
+    expect(fs.existsSync(path.join(repo, '.git', 'HEAD'))).toBe(true);
+    expect(fs.readFileSync(path.join(repo, 'README.md'), 'utf-8')).toBe('x\n');
+  });
+
+  test('a repo under .gstack-worktrees never runs its own config commands during the check', () => {
+    const nested = path.join(repo, '.gstack-worktrees', 'run-1', 'clone');
+    fs.mkdirSync(nested, { recursive: true });
+    git(['init', '-q', '-b', 'main'], nested);
+    fs.writeFileSync(path.join(nested, 'a.txt'), 'a\n');
+    git(['add', 'a.txt'], nested);
+    git(['commit', '-q', '-m', 'a'], nested);
+    const marker = path.join(tmp, 'fsmonitor-ran');
+    git(['config', 'core.fsmonitor', `touch '${marker}'; false`], nested);
+    const r = uninstall(['--force']);
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${nested}: it is not a registered worktree of this repository`);
+  });
+
+  test('a .gstack-worktrees that is itself a git repo stops the uninstall and keeps its work', () => {
+    git(['init', '-q', '.gstack-worktrees']);
+    fs.writeFileSync(path.join(repo, '.gstack-worktrees', 'wip.txt'), 'unsaved work\n');
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(fs.readFileSync(path.join(repo, '.gstack-worktrees', 'wip.txt'), 'utf-8')).toBe('unsaved work\n');
+  });
+
+  test('a clean worktree holding a commit no branch contains stops the uninstall', () => {
+    addWorktree(false);
+    git(['commit', '-q', '--allow-empty', '-m', 'wip'], path.join(repo, worktree));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(repo, worktree)}: it has commits no branch or tag contains`);
+    expect(fs.existsSync(path.join(repo, worktree))).toBe(true);
+  });
+
+  test('a symlink inside .gstack-worktrees to a repo outside is only unlinked by --force --force-worktrees', () => {
+    const outside = path.join(tmp, 'outside');
+    fs.mkdirSync(outside);
+    git(['init', '-q', '-b', 'main'], outside);
+    fs.writeFileSync(path.join(outside, 'keep.txt'), 'keep\n');
+    fs.mkdirSync(path.join(repo, '.gstack-worktrees', 'run-1'), { recursive: true });
+    fs.symlinkSync(outside, path.join(repo, '.gstack-worktrees', 'run-1', 'lane'));
+    const r = uninstall(['--force', '--force-worktrees']);
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(path.join(repo, '.gstack-worktrees'))).toBe(false);
+    expect(fs.readFileSync(path.join(outside, 'keep.txt'), 'utf-8')).toBe('keep\n');
+    expect(fs.existsSync(path.join(outside, '.git', 'HEAD'))).toBe(true);
+  });
+
+  test('a dirty worktree nested inside a clean lane stops the uninstall and keeps its edit', () => {
+    addWorktree(false);
+    const inner = path.join(repo, worktree, '.gstack-worktrees', 'run-2', 'inner');
+    git(['worktree', 'add', '-q', '--detach', inner, 'HEAD'], path.join(repo, worktree));
+    fs.writeFileSync(path.join(inner, 'README.md'), 'unsaved edit\n');
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${inner}: it has uncommitted changes`);
+    expect(fs.readFileSync(path.join(inner, 'README.md'), 'utf-8')).toBe('unsaved edit\n');
+    expect(fs.existsSync(path.join(home, '.claude', 'skills', 'gstack'))).toBe(true);
+  });
+
+  test('a clean worktree nested inside a clean lane is removed with its registration', () => {
+    addWorktree(false);
+    const inner = path.join(repo, worktree, '.gstack-worktrees', 'run-2', 'inner');
+    git(['worktree', 'add', '-q', '--detach', inner, 'HEAD'], path.join(repo, worktree));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(path.join(repo, '.gstack-worktrees'))).toBe(false);
+    expect(git(['worktree', 'list', '--porcelain'])).not.toContain('.gstack-worktrees');
+  });
+
+  test('an initialized submodule inside a clean lane does not stop the uninstall', () => {
+    const lib = path.join(tmp, 'lib');
+    fs.mkdirSync(lib);
+    git(['init', '-q', '-b', 'main'], lib);
+    fs.writeFileSync(path.join(lib, 'lib.txt'), 'lib\n');
+    git(['add', 'lib.txt'], lib);
+    git(['commit', '-q', '-m', 'lib'], lib);
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'vendor/lib']);
+    git(['commit', '-q', '-m', 'submodule']);
+    addWorktree(false);
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init'], path.join(repo, worktree));
+    expect(fs.existsSync(path.join(repo, worktree, 'vendor', 'lib', '.git'))).toBe(true);
+    const r = uninstall(['--force']);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(path.join(repo, '.gstack-worktrees'))).toBe(false);
+  });
+
+  test('a submodule inside a clean lane with a commit no remote-tracking branch holds stops the uninstall', () => {
+    const lib = path.join(tmp, 'lib');
+    fs.mkdirSync(lib);
+    git(['init', '-q', '-b', 'main'], lib);
+    fs.writeFileSync(path.join(lib, 'lib.txt'), 'lib\n');
+    git(['add', 'lib.txt'], lib);
+    git(['commit', '-q', '-m', 'lib'], lib);
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', lib, 'vendor/lib']);
+    git(['commit', '-q', '-m', 'submodule']);
+    addWorktree(false);
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init'], path.join(repo, worktree));
+    const sub = path.join(repo, worktree, 'vendor', 'lib');
+    const recorded = git(['rev-parse', 'HEAD'], sub).trim();
+    git(['switch', '-q', '-c', 'wip'], sub);
+    fs.writeFileSync(path.join(sub, 'wip.txt'), 'local only\n');
+    git(['add', 'wip.txt'], sub);
+    git(['commit', '-q', '-m', 'wip'], sub);
+    const wip = git(['rev-parse', 'HEAD'], sub).trim();
+    git(['switch', '-q', '--detach', recorded], sub);
+    expect(git(['status', '--porcelain', '--ignore-submodules=none'], path.join(repo, worktree))).toBe('');
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${sub}: it is a submodule with commits no remote-tracking branch contains`);
+    expect(git(['cat-file', '-t', wip], sub).trim()).toBe('commit');
+  });
+
+  for (const flags of [['--force'], ['--force', '--force-worktrees']]) {
+    test(`a locked worktree stops ${flags.join(' ')} and is kept with its registration`, () => {
+      addWorktree(false);
+      git(['worktree', 'lock', '--reason', 'on a USB disk', worktree]);
+      const r = uninstall(flags);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain(`refusing to delete ${path.join(repo, worktree)}: it is locked`);
+      expect(r.stderr).toMatch(/^fix: .*git worktree unlock/m);
+      expect(fs.existsSync(path.join(repo, worktree, 'README.md'))).toBe(true);
+      expect(git(['worktree', 'list', '--porcelain'])).toContain(`worktree ${path.join(repo, worktree)}\n`);
+    });
+  }
+
+  test('a .gstack that is its own git repo is kept, with the reason, when the project tracks nothing there', () => {
+    git(['init', '-q', '-b', 'main'], path.join(repo, '.gstack'));
+    fs.writeFileSync(path.join(repo, '.gstack', 'notes.md'), 'mine\n');
+    git(['add', 'notes.md'], path.join(repo, '.gstack'));
+    git(['commit', '-q', '-m', 'unpushed notes'], path.join(repo, '.gstack'));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain(`kept ${repo}/.gstack/: it holds its own git repository`);
+    expect(git(['log', '--format=%s'], path.join(repo, '.gstack'))).toBe('unpushed notes\n');
+    expect(fs.existsSync(path.join(home, '.gstack'))).toBe(false);
+  });
+
+  test('a worktree edited while the prompt waits is kept: the check runs again before deleting', async () => {
+    addWorktree(false);
+    const child = spawn('bash', [UNINSTALL], {
+      cwd: repo, timeout: 30_000, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...gitEnv, HOME: home, CODEX_HOME: '', GSTACK_DIR: path.join(home, '.claude', 'skills', 'gstack'),
+        GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+    });
+    let stdout = '', stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      if (stdout.includes('Continue? [y/N]') && !child.stdin.writableEnded) {
+        fs.writeFileSync(path.join(repo, worktree, 'wip.txt'), 'typed during the prompt\n');
+        child.stdin.end('y\n');
+      }
+    });
+    const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    expect(status).toBe(2);
+    expect(stderr).toContain(`refusing to delete ${path.join(repo, worktree)}: it has uncommitted changes`);
+    expect(stderr).toContain('nothing was removed: a checkout changed while the prompt waited');
+    expect(fs.existsSync(path.join(home, '.claude', 'skills', 'gstack'))).toBe(true);
+    expect(fs.readFileSync(path.join(repo, worktree, 'wip.txt'), 'utf-8')).toBe('typed during the prompt\n');
+  });
+
+  const promptRun = (cwd: string, onPrompt: () => void) => new Promise<{ status: number | null; stderr: string }>((resolve) => {
+    const child = spawn('bash', [UNINSTALL], {
+      cwd, timeout: 30_000, stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...gitEnv, HOME: home, CODEX_HOME: '', GSTACK_DIR: path.join(home, '.claude', 'skills', 'gstack'),
+        GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+    });
+    let stdout = '', stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      if (stdout.includes('Continue? [y/N]') && !child.stdin.writableEnded) { onPrompt(); child.stdin.end('y\n'); }
+    });
+    child.on('close', (status) => resolve({ status, stderr }));
+  });
+  const makeInstallRepo = () => {
+    const install = path.join(home, '.claude', 'skills', 'gstack');
+    git(['init', '-q', '-b', 'main'], install);
+    fs.writeFileSync(path.join(install, '.git', 'info', 'exclude'), '.gstack-worktrees/\n.gstack/\n');
+    git(['add', 'SKILL.md'], install);
+    git(['commit', '-q', '-m', 'install'], install);
+    // Like a real git-clone install, every commit is on its origin (GST-2303 refuses unpushed ones).
+    git(['init', '-q', '--bare', path.join(tmp, 'install-origin.git')], tmp);
+    git(['remote', 'add', 'origin', path.join(tmp, 'install-origin.git')], install);
+    git(['push', '-q', 'origin', 'main'], install);
+    return install;
+  };
+
+  test('run from inside the install, a worktree edited during the prompt stops the uninstall before anything is removed', async () => {
+    const install = makeInstallRepo();
+    const lane = path.join(install, '.gstack-worktrees', 'run-1', 'lane');
+    git(['worktree', 'add', '-q', '--detach', lane, 'HEAD'], install);
+    const r = await promptRun(install, () => fs.writeFileSync(path.join(lane, 'wip.txt'), 'typed during the prompt\n'));
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${lane}: it has uncommitted changes`);
+    expect(fs.readFileSync(path.join(lane, 'wip.txt'), 'utf-8')).toBe('typed during the prompt\n');
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(path.join(home, '.gstack'))).toBe(true);
+  });
+
+  test('run from inside the install, a .gstack that is its own repo stops the uninstall before anything is removed', () => {
+    const install = makeInstallRepo();
+    const own = path.join(install, '.gstack');
+    fs.mkdirSync(own);
+    git(['init', '-q', '-b', 'main'], own);
+    fs.writeFileSync(path.join(own, 'notes.md'), 'mine\n');
+    git(['add', 'notes.md'], own);
+    git(['commit', '-q', '-m', 'unpushed notes'], own);
+    const r = spawnSync('bash', [UNINSTALL, '--force'], {
+      cwd: install, encoding: 'utf-8', timeout: 30_000,
+      env: { ...gitEnv, HOME: home, CODEX_HOME: '', GSTACK_DIR: install, GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`${install}/.gstack/ holds its own git repository`);
+    expect(git(['log', '--format=%s'], own)).toBe('unpushed notes\n');
+    expect(fs.existsSync(path.join(home, '.gstack'))).toBe(true);
+  });
+
+  test('run from inside a Cursor install, a .gstack that is its own repo stops the uninstall before anything is removed', () => {
+    const install = path.join(home, '.cursor', 'skills', 'gstack');
+    fs.mkdirSync(install, { recursive: true });
+    fs.writeFileSync(path.join(install, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n');
+    git(['init', '-q', '-b', 'main'], install);
+    fs.writeFileSync(path.join(install, '.git', 'info', 'exclude'), '.gstack/\n');
+    git(['add', 'SKILL.md'], install);
+    git(['commit', '-q', '-m', 'install'], install);
+    const own = path.join(install, '.gstack');
+    fs.mkdirSync(own);
+    git(['init', '-q', '-b', 'main'], own);
+    fs.writeFileSync(path.join(own, 'notes.md'), 'mine\n');
+    git(['add', 'notes.md'], own);
+    git(['commit', '-q', '-m', 'unpushed notes'], own);
+    const r = spawnSync('bash', [UNINSTALL, '--force'], {
+      cwd: install, encoding: 'utf-8', timeout: 30_000,
+      env: { ...gitEnv, HOME: home, CODEX_HOME: '', GSTACK_DIR: path.join(home, '.claude', 'skills', 'gstack'), GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`${install}/.gstack/ holds its own git repository`);
+    expect(git(['log', '--format=%s'], own)).toBe('unpushed notes\n');
+    expect(fs.existsSync(path.join(install, 'SKILL.md'))).toBe(true);
+  });
+
+  test('a failing git worktree list stops --force --force-worktrees and keeps the checkouts', () => {
+    addWorktree(true);
+    const realGit = spawnSync('bash', ['-c', 'command -v git'], { encoding: 'utf-8', timeout: 30_000 }).stdout.trim();
+    const shim = path.join(tmp, 'shim');
+    fs.mkdirSync(shim);
+    fs.writeFileSync(path.join(shim, 'git'), `#!/bin/sh\ncase " $* " in *" worktree list "*) echo "fatal: broken" >&2; exit 128 ;; esac\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+    const r = spawnSync('bash', [UNINSTALL, '--force', '--force-worktrees'], {
+      cwd: repo, encoding: 'utf-8', timeout: 30_000,
+      env: { ...gitEnv, PATH: `${shim}:${process.env.PATH}`, HOME: home, CODEX_HOME: '', GSTACK_DIR: path.join(home, '.claude', 'skills', 'gstack'),
+        GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain("git cannot list this repository's worktrees");
+    expect(fs.readFileSync(path.join(repo, worktree, 'wip.txt'), 'utf-8')).toBe('unsaved work\n');
+    expect(fs.existsSync(path.join(home, '.claude', 'skills', 'gstack'))).toBe(true);
+  });
+
+  test('the manual cleanup in docs/uninstall.md never touches a worktree outside the project whose path contains it', () => {
+    const doc = fs.readFileSync(path.join(ROOT, 'docs', 'uninstall.md'), 'utf-8');
+    const start = doc.indexOf('# 7. Per-project cleanup');
+    const block = doc.slice(start, doc.indexOf('\n```', start));
+    const external = path.join(tmp, 'mirror') + path.join(repo, '.gstack-worktrees', 'run-1', 'lane');
+    git(['worktree', 'add', '-q', '--detach', external, 'HEAD']);
+    fs.appendFileSync(path.join(repo, '.git', 'info', 'exclude'), 'personal.txt\n');
+    fs.writeFileSync(path.join(external, 'personal.txt'), 'mine\n');
+    const r = spawnSync('bash', ['-c', block], { cwd: repo, encoding: 'utf-8', timeout: 30_000, env: gitEnv });
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(path.join(external, 'personal.txt'), 'utf-8')).toBe('mine\n');
+    expect(git(['worktree', 'list', '--porcelain'])).toContain(`worktree ${external}\n`);
+  });
+
+  test('the manual per-project cleanup in docs/uninstall.md keeps dirty and nested worktrees and tracked policy', () => {
+    const doc = fs.readFileSync(path.join(ROOT, 'docs', 'uninstall.md'), 'utf-8');
+    const start = doc.indexOf('# 7. Per-project cleanup');
+    expect(start).toBeGreaterThan(-1);
+    const block = doc.slice(start, doc.indexOf('\n```', start));
+    trackPolicyAndAddBrowseState();
+    addWorktree(true);
+    const lane = path.join(repo, '.gstack-worktrees', 'run-1', 'lane-2');
+    git(['worktree', 'add', '-q', '--detach', lane, 'HEAD']);
+    const inner = path.join(lane, '.gstack-worktrees', 'run-2', 'inner');
+    git(['worktree', 'add', '-q', '--detach', inner, 'HEAD'], lane);
+    fs.writeFileSync(path.join(inner, 'README.md'), 'unsaved edit\n');
+    const clean = path.join(repo, '.gstack-worktrees', 'run-3', 'lane');
+    git(['worktree', 'add', '-q', '--detach', clean, 'HEAD']);
+    const r = spawnSync('bash', ['-c', block], { cwd: repo, encoding: 'utf-8', timeout: 30_000, env: gitEnv });
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(path.join(repo, worktree, 'wip.txt'), 'utf-8')).toBe('unsaved work\n');
+    expect(fs.readFileSync(path.join(inner, 'README.md'), 'utf-8')).toBe('unsaved edit\n');
+    expect(fs.existsSync(clean)).toBe(false);
+    expect(fs.existsSync(path.join(repo, '.gstack', 'ship-policy.json'))).toBe(true);
+    expect(fs.existsSync(path.join(repo, '.gstack', 'browse.json'))).toBe(false);
+  });
+
+  test('hold: a plain uninstall still removes untracked .gstack state and clean worktrees entirely', () => {
+    fs.writeFileSync(path.join(repo, '.gstack', 'browse.json'), '{}\n');
+    fs.mkdirSync(path.join(repo, '.gstack', 'reports'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.gstack', 'reports', 'qa.md'), '# qa\n');
+    addWorktree(false);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(`${repo}/.gstack/`);
+    expect(r.stdout).toContain(`${repo}/.gstack-worktrees/`);
+    expect(fs.existsSync(path.join(repo, '.gstack'))).toBe(false);
+    expect(fs.existsSync(path.join(repo, '.gstack-worktrees'))).toBe(false);
+    expect(fs.existsSync(path.join(home, '.gstack'))).toBe(false);
+  });
+});
+
+// Value: protects=unpushed commits, uncommitted edits, locked worktrees and --keep-state state that sit inside a gstack
+//   install root, a project-local install, a Claude per-skill folder or ~/.gstack, whichever repository uninstall runs from;
+//   fails_when=uninstall deletes a target without checking every git repository beneath it (GST-2303).
+describe('every deletion target is checked for unsaved git work before anything is removed (GST-2303)', () => {
+  let tmp: string, home: string, proj: string, install: string, gitEnv: Record<string, string>;
+  const git = (args: string[], cwd = proj) => {
+    const r = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf-8', timeout: 30_000, env: gitEnv });
+    expect(r.status).toBe(0);
+    return r.stdout;
+  };
+  const uninstall = (args: string[], cwd = proj) => spawnSync('bash', [UNINSTALL, ...args], {
+    cwd, encoding: 'utf-8', timeout: 30_000,
+    env: { ...gitEnv, HOME: home, CODEX_HOME: '', GSTACK_DIR: install, GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+      GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+  });
+  // A repository with an origin it has pushed everything to, like a real git-clone install.
+  const pushedRepo = (dir: string, file = 'SKILL.md', body = 'test\n') => {
+    const origin = path.join(tmp, 'origins', path.relative(tmp, dir).replace(/[\\/]/g, '_') + '.git');
+    fs.mkdirSync(dir, { recursive: true });
+    git(['init', '-q', '--bare', origin], tmp);
+    git(['init', '-q', '-b', 'main'], dir);
+    fs.writeFileSync(path.join(dir, file), body);
+    git(['add', file], dir);
+    git(['commit', '-q', '-m', 'seed'], dir);
+    git(['remote', 'add', 'origin', origin], dir);
+    git(['push', '-q', 'origin', 'main'], dir);
+    return dir;
+  };
+  const unpushedCommit = (dir: string) => {
+    fs.writeFileSync(path.join(dir, 'notes.md'), 'mine\n');
+    git(['add', 'notes.md'], dir);
+    git(['commit', '-q', '-m', 'unpushed notes'], dir);
+  };
+
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninstall-targets-')));
+    home = path.join(tmp, 'home');
+    proj = path.join(tmp, 'proj');
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
+    gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' } as Record<string, string>;
+    install = pushedRepo(path.join(home, '.claude', 'skills', 'gstack'));
+    fs.writeFileSync(path.join(install, '.git', 'info', 'exclude'), '.gstack-worktrees/\n.gstack/\n');
+    fs.mkdirSync(path.join(home, '.gstack'), { recursive: true });
+    pushedRepo(proj, 'README.md', 'x\n');
+  });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  test('hold: a clean, pushed git-clone install is removed', () => {
+    const r = uninstall(['--force']);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(install)).toBe(false);
+  });
+
+  test('--keep-state run from inside the install refuses instead of deleting its kept .gstack-worktrees lane', () => {
+    const lane = path.join(install, '.gstack-worktrees', 'run', 'lane');
+    git(['worktree', 'add', '-q', '--detach', lane, 'HEAD'], install);
+    const r = uninstall(['--force', '--keep-state'], install);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${install}: it holds ${install}/.gstack-worktrees, which this uninstall keeps`);
+    expect(fs.existsSync(path.join(lane, 'SKILL.md'))).toBe(true);
+  });
+
+  test('--keep-state run from inside the install refuses instead of deleting its tracked .gstack policy', () => {
+    fs.writeFileSync(path.join(install, '.git', 'info', 'exclude'), '');
+    fs.mkdirSync(path.join(install, '.gstack'));
+    fs.writeFileSync(path.join(install, '.gstack', 'ship-policy.json'), '{}\n');
+    git(['add', '.gstack/ship-policy.json'], install);
+    git(['commit', '-q', '-m', 'policy'], install);
+    git(['push', '-q', 'origin', 'main'], install);
+    const r = uninstall(['--force', '--keep-state'], install);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`it holds ${install}/.gstack, which this uninstall keeps`);
+    expect(fs.existsSync(path.join(install, '.gstack', 'ship-policy.json'))).toBe(true);
+  });
+
+  test('run from an unrelated project, a .gstack repo with unpushed commits inside the global install stops the uninstall', () => {
+    const own = path.join(install, '.gstack');
+    pushedRepo(own, 'policy.md');
+    unpushedCommit(own);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${install}: ${own} has commits no remote-tracking branch contains`);
+    expect(git(['log', '-1', '--format=%s'], own)).toBe('unpushed notes\n');
+    expect(fs.existsSync(path.join(home, '.gstack'))).toBe(true);
+  });
+
+  test('the install clone\'s own unpushed commit stops the uninstall', () => {
+    unpushedCommit(install);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${install}: ${install} has commits no remote-tracking branch contains`);
+    expect(fs.existsSync(path.join(install, 'notes.md'))).toBe(true);
+  });
+
+  test('a project-local install clone with an uncommitted edit stops the uninstall', () => {
+    const local = pushedRepo(path.join(proj, '.claude', 'skills', 'gstack'));
+    fs.mkdirSync(path.join(local, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(local, 'bin', 'gstack-uninstall'), '#!/usr/bin/env bash\n');
+    git(['add', 'bin/gstack-uninstall'], local);
+    git(['commit', '-q', '-m', 'add gstack bin'], local);
+    git(['push', '-q', 'origin', 'main'], local);
+    fs.writeFileSync(path.join(local, 'SKILL.md'), 'my edit\n');
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${local}: ${local} has uncommitted changes`);
+    expect(fs.readFileSync(path.join(local, 'SKILL.md'), 'utf-8')).toBe('my edit\n');
+    expect(fs.existsSync(install)).toBe(true);
+  });
+
+  test('a gstack-managed repository with unpushed commits at .agents/skills/gstack-review stops the uninstall', () => {
+    const skill = pushedRepo(
+      path.join(proj, '.agents', 'skills', 'gstack-review'),
+      'SKILL.md',
+      '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n',
+    );
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\nlocal tweak\n');
+    git(['add', 'SKILL.md'], skill);
+    git(['commit', '-q', '-m', 'unpushed tweak'], skill);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${skill}: ${skill} has commits no remote-tracking branch contains`);
+    expect(fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf-8')).toContain('local tweak');
+  });
+
+  test('a gstack-generated Claude per-skill folder holding an uncommitted edit stops the uninstall', () => {
+    fs.mkdirSync(path.join(install, 'review'));
+    fs.writeFileSync(path.join(install, 'review', 'SKILL.md'), 'name: review\n');
+    const skill = pushedRepo(path.join(home, '.claude', 'skills', 'review'), 'SKILL.md', '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\n');
+    fs.writeFileSync(path.join(skill, 'SKILL.md'), '<!-- AUTO-GENERATED from SKILL.md.tmpl -->\nmy edit\n');
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${skill}: ${skill} has uncommitted changes`);
+    expect(fs.readFileSync(path.join(skill, 'SKILL.md'), 'utf-8')).toContain('my edit');
+  });
+
+  test('a repository with unpushed commits under ~/.gstack stops the uninstall', () => {
+    const notes = pushedRepo(path.join(home, '.gstack', 'projects', 'notes'), 'README.md');
+    unpushedCommit(notes);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(home, '.gstack')}: ${notes} has commits no remote-tracking branch contains`);
+    expect(fs.existsSync(path.join(notes, 'notes.md'))).toBe(true);
+    expect(fs.existsSync(install)).toBe(true);
+  });
+
+  test('a locked worktree of the install clone stops the uninstall, even outside the install', () => {
+    const lane = path.join(tmp, 'lane');
+    git(['worktree', 'add', '-q', '--detach', lane, 'HEAD'], install);
+    git(['worktree', 'lock', lane], install);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${install}: ${install} registers the locked worktree ${lane}`);
+    expect(fs.existsSync(path.join(install, '.git'))).toBe(true);
+  });
+
+  test('a dirty repo behind a .gstack-worktrees symlink into ~/.gstack stops the uninstall', () => {
+    const lane = pushedRepo(path.join(home, '.gstack', 'lanes', 'lane1'));
+    fs.writeFileSync(path.join(lane, 'SKILL.md'), 'my edit\n');
+    fs.symlinkSync(path.join(home, '.gstack', 'lanes'), path.join(proj, '.gstack-worktrees'));
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${path.join(home, '.gstack')}: ${lane} has uncommitted changes`);
+    expect(fs.readFileSync(path.join(lane, 'SKILL.md'), 'utf-8')).toBe('my edit\n');
+  });
+
+  test('a shallow stable-channel install advanced by git fetch origin stable is removed', () => {
+    fs.rmSync(install, { recursive: true, force: true });
+    const origin = path.join(tmp, 'channel-origin.git');
+    const seed = pushedRepo(path.join(tmp, 'channel-seed'));
+    git(['remote', 'set-url', 'origin', origin], seed);
+    git(['init', '-q', '--bare', '-b', 'main', origin], tmp);
+    git(['push', '-q', 'origin', 'main'], seed);
+    git(['clone', '-q', '--single-branch', '--depth', '1', `file://${origin}`, install], tmp);
+    fs.writeFileSync(path.join(seed, 'SKILL.md'), 'release\n');
+    git(['commit', '-q', '-am', 'release'], seed);
+    git(['push', '-q', 'origin', 'main', 'main:stable'], seed);
+    git(['fetch', '-q', 'origin', 'stable'], install);
+    git(['merge', '-q', '--ff-only', 'FETCH_HEAD'], install);
+    const r = uninstall(['--force']);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(install)).toBe(false);
+  });
+
+  test('a stable-channel install whose remote URL goes through url.insteadOf is removed', () => {
+    fs.rmSync(install, { recursive: true, force: true });
+    const origin = path.join(tmp, 'channel-origin.git');
+    const seed = pushedRepo(path.join(tmp, 'channel-seed'));
+    git(['remote', 'set-url', 'origin', origin], seed);
+    git(['init', '-q', '--bare', '-b', 'main', origin], tmp);
+    git(['push', '-q', 'origin', 'main'], seed);
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), `[url "file://${tmp}/"]\n\tinsteadOf = alias:\n`);
+    git(['clone', '-q', '--single-branch', '--depth', '1', 'alias:channel-origin.git', install], tmp);
+    fs.writeFileSync(path.join(seed, 'SKILL.md'), 'release\n');
+    git(['commit', '-q', '-am', 'release'], seed);
+    git(['push', '-q', 'origin', 'main', 'main:stable'], seed);
+    git(['fetch', '-q', 'origin', 'stable'], install);
+    git(['merge', '-q', '--ff-only', 'FETCH_HEAD'], install);
+    const r = uninstall(['--force']);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(install)).toBe(false);
+  });
+
+  test('a local-only commit that git fetch . HEAD wrote into FETCH_HEAD still stops the uninstall', () => {
+    unpushedCommit(install);
+    git(['fetch', '-q', '.', 'HEAD'], install);
+    const r = uninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${install}: ${install} has commits no remote-tracking branch contains`);
+    expect(fs.existsSync(path.join(install, 'notes.md'))).toBe(true);
+  });
+
+  test('on a git older than 2.36 (no worktree list -z) the uninstall refuses and keeps the install', () => {
+    const lane = path.join(tmp, 'lane');
+    git(['worktree', 'add', '-q', '--detach', lane, 'HEAD'], install);
+    git(['worktree', 'lock', lane], install);
+    const shim = path.join(tmp, 'oldgit');
+    fs.mkdirSync(shim);
+    fs.writeFileSync(path.join(shim, 'git'), `#!/bin/bash\ncase " $* " in *" worktree list "*" -z "*) echo "error: unknown switch z" >&2; exit 129 ;; esac\nexec ${JSON.stringify(Bun.which('git'))} "$@"\n`, { mode: 0o755 });
+    const r = spawnSync('bash', [UNINSTALL, '--force'], {
+      cwd: proj, encoding: 'utf-8', timeout: 30_000,
+      env: { ...gitEnv, PATH: `${shim}:${gitEnv.PATH}`, HOME: home, CODEX_HOME: '', GSTACK_DIR: install, GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain(`refusing to delete ${install}: ${install} has worktrees git cannot list (gstack-uninstall needs git 2.36 or later)`);
+    expect(fs.existsSync(path.join(install, '.git'))).toBe(true);
+  }, 30_000);
+});
+
+describe('locked worktrees are found by NUL-separated paths (GST-2303)', () => {
+  let tmp: string, home: string, repo: string, gitEnv: Record<string, string>;
+  const git = (args: string[], cwd = repo) => {
+    const r = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', '-c', 'protocol.file.allow=always', ...args], { cwd, encoding: 'utf-8', timeout: 30_000, env: gitEnv });
+    expect(r.status).toBe(0);
+    return r.stdout;
+  };
+  const uninstall = (args: string[]) => spawnSync('bash', [UNINSTALL, ...args], {
+    cwd: repo, encoding: 'utf-8', timeout: 30_000,
+    env: { ...gitEnv, HOME: home, CODEX_HOME: '', GSTACK_DIR: path.join(home, '.claude', 'skills', 'gstack'),
+      GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+      GSTACK_HOME: '', GSTACK_STATE_ROOT: path.join(home, '.gstack'), GSTACK_STATE_DIR: '', CLAUDE_PLUGIN_DATA: '' },
+  });
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninstall-lock-')));
+    home = path.join(tmp, 'home');
+    repo = path.join(tmp, 'proj');
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
+    gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' } as Record<string, string>;
+    fs.mkdirSync(path.join(home, '.claude', 'skills', 'gstack'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.claude', 'skills', 'gstack', 'SKILL.md'), 'test');
+    fs.mkdirSync(repo, { recursive: true });
+    git(['init', '-q', '-b', 'main']);
+    fs.writeFileSync(path.join(repo, '.git', 'info', 'exclude'), '.gstack-worktrees/\n');
+    fs.writeFileSync(path.join(repo, 'README.md'), 'x\n');
+    git(['add', 'README.md']);
+    git(['commit', '-q', '-m', 'seed']);
+  });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  test('a locked worktree whose path holds a newline survives --force --force-worktrees', () => {
+    const lane = path.join(repo, '.gstack-worktrees', 'run', 'lane\nx');
+    git(['worktree', 'add', '-q', '--detach', lane, 'HEAD']);
+    git(['worktree', 'lock', lane]);
+    const r = uninstall(['--force', '--force-worktrees']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('it is locked (git worktree lock)');
+    expect(fs.existsSync(path.join(lane, 'README.md'))).toBe(true);
+  });
+
+  test('a clean submodule nested inside a clean submodule of a clean lane does not stop the uninstall', () => {
+    const inner = path.join(tmp, 'inner');
+    fs.mkdirSync(inner);
+    git(['init', '-q', '-b', 'main'], inner);
+    fs.writeFileSync(path.join(inner, 'a.txt'), 'a\n');
+    git(['add', 'a.txt'], inner);
+    git(['commit', '-q', '-m', 'inner'], inner);
+    const lib = path.join(tmp, 'lib');
+    fs.mkdirSync(lib);
+    git(['init', '-q', '-b', 'main'], lib);
+    git(['submodule', 'add', '-q', inner, 'deps/inner'], lib);
+    git(['commit', '-q', '-m', 'lib'], lib);
+    git(['submodule', 'add', '-q', lib, 'vendor/lib']);
+    git(['commit', '-q', '-m', 'submodule']);
+    const lane = path.join(repo, '.gstack-worktrees', 'run', 'lane');
+    git(['worktree', 'add', '-q', '--detach', lane, 'HEAD']);
+    git(['submodule', 'update', '-q', '--init', '--recursive'], lane);
+    expect(fs.existsSync(path.join(lane, 'vendor', 'lib', 'deps', 'inner', 'a.txt'))).toBe(true);
+    const r = uninstall(['--force']);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(lane)).toBe(false);
+  });
+});
+
+describe('the manual removal in docs/uninstall.md checks each folder before deleting it (GST-2303)', () => {
+  let tmp: string, gitEnv: Record<string, string>;
+  const git = (args: string[], cwd: string) => {
+    const r = spawnSync('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf-8', timeout: 30_000, env: gitEnv });
+    expect(r.status).toBe(0);
+  };
+  const checkedDelete = (dirs: string[]) => {
+    const doc = fs.readFileSync(path.join(ROOT, 'docs', 'uninstall.md'), 'utf-8');
+    const start = doc.indexOf('# 0. A delete that stops for unsaved git work');
+    expect(start).toBeGreaterThan(-1);
+    const helper = doc.slice(start, doc.indexOf('# 1. Stop browse daemons', start));
+    return spawnSync('bash', ['-c', `${helper}\ngstack_rm_checked "$@"`, 'doc', ...dirs], { cwd: tmp, encoding: 'utf-8', timeout: 30_000, env: gitEnv });
+  };
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninstall-doc-')));
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
+    gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'), GIT_CONFIG_NOSYSTEM: '1' } as Record<string, string>;
+  });
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  test('a folder holding a repo with an unpushed commit is kept, and a plain folder goes', () => {
+    const install = path.join(tmp, 'install');
+    const notes = path.join(install, '.gstack');
+    fs.mkdirSync(notes, { recursive: true });
+    fs.writeFileSync(path.join(install, 'SKILL.md'), 'test\n');
+    git(['init', '-q', '-b', 'main'], notes);
+    fs.writeFileSync(path.join(notes, 'notes.md'), 'mine\n');
+    git(['add', 'notes.md'], notes);
+    git(['commit', '-q', '-m', 'unpushed notes'], notes);
+    const plain = path.join(tmp, 'plain');
+    fs.mkdirSync(plain);
+    fs.writeFileSync(path.join(plain, 'SKILL.md'), 'test\n');
+    const r = checkedDelete([install, plain]);
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain(`kept ${install}: ${notes} has uncommitted changes, unpushed commits or a locked worktree`);
+    expect(fs.existsSync(path.join(notes, 'notes.md'))).toBe(true);
+    expect(fs.existsSync(plain)).toBe(false);
+  });
+
+  test('a local-only commit that git fetch . HEAD wrote into FETCH_HEAD keeps its folder', () => {
+    const repo = path.join(tmp, 'repo');
+    fs.mkdirSync(repo);
+    git(['init', '-q', '-b', 'main'], repo);
+    fs.writeFileSync(path.join(repo, 'notes.md'), 'mine\n');
+    git(['add', 'notes.md'], repo);
+    git(['commit', '-q', '-m', 'local notes'], repo);
+    git(['fetch', '-q', '.', 'HEAD'], repo);
+    const r = checkedDelete([repo]);
+    expect(r.stderr).toContain(`kept ${repo}: ${repo} has uncommitted changes, unpushed commits or a locked worktree`);
+    expect(fs.existsSync(path.join(repo, 'notes.md'))).toBe(true);
+  });
+});
+
+describe('ownership-verified deletion plan, preview parity, local Claude cleanup, and CODEX_HOME', () => {
+  const BANNER = '<!-- AUTO-GENERATED from SKILL.md.tmpl - DO NOT EDIT DIRECTLY -->\n';
+  const genSkillMd = (name: string) => `---\nname: ${name}\ndescription: generated\n---\n${BANNER}# ${name}\n`;
+
+  let tmp: string;
+  let neutralTmp: string;
+  let home: string;
+  let proj: string;
+  let install: string;
+  let gitEnv: Record<string, string>;
+
+  const git = (args: string[], cwd = proj) => {
+    const r = spawnSync(
+      'git',
+      ['-c', 'user.name=fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf-8', timeout: 30_000, env: gitEnv },
+    );
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout;
+  };
+
+  const runUninstall = (
+    args: string[],
+    opts: { cwd?: string; env?: Record<string, string>; input?: string } = {},
+  ) =>
+    spawnSync('bash', [UNINSTALL, ...args], {
+      cwd: opts.cwd ?? proj,
+      input: opts.input,
+      encoding: 'utf-8',
+      timeout: 30_000,
+      env: {
+        ...gitEnv,
+        HOME: home,
+        CODEX_HOME: '',
+        GSTACK_DIR: install,
+        GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '',
+        GSTACK_STATE_ROOT: path.join(home, '.gstack'),
+        GSTACK_STATE_DIR: '',
+        CLAUDE_PLUGIN_DATA: '',
+        ...(opts.env ?? {}),
+      },
+    });
+
+  beforeEach(() => {
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-uninstall-plan-')));
+    let neutralBase = os.tmpdir();
+    if (neutralBase.includes('gstack')) neutralBase = fs.realpathSync('/tmp');
+    neutralTmp = fs.realpathSync(fs.mkdtempSync(path.join(neutralBase, 'user-outside-')));
+    expect(neutralTmp.includes('gstack')).toBe(false);
+
+    home = path.join(tmp, 'home');
+    proj = path.join(tmp, 'proj');
+    install = path.join(home, '.claude', 'skills', 'gstack');
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), '');
+    gitEnv = {
+      ...process.env,
+      GIT_CONFIG_GLOBAL: path.join(tmp, 'gitconfig'),
+      GIT_CONFIG_NOSYSTEM: '1',
+    } as Record<string, string>;
+
+    for (const skill of ['review', 'ship', 'qa']) {
+      fs.mkdirSync(path.join(install, skill), { recursive: true });
+      fs.writeFileSync(path.join(install, skill, 'SKILL.md'), genSkillMd(skill));
+    }
+    fs.writeFileSync(path.join(install, 'SKILL.md'), genSkillMd('gstack'));
+    fs.mkdirSync(path.join(home, '.gstack'), { recursive: true });
+
+    fs.mkdirSync(proj, { recursive: true });
+    git(['init', '-q', '-b', 'main'], proj);
+    fs.writeFileSync(path.join(proj, 'README.md'), 'seed\n');
+    git(['add', 'README.md'], proj);
+    git(['commit', '-q', '-m', 'seed'], proj);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(neutralTmp, { recursive: true, force: true });
+  });
+
+  test('staged-plus-unstaged user .factory/skills/gstack-notes/SKILL.md survives with preview parity and unchanged AM git status', () => {
+    // Genuine gstack-managed entry alongside user-authored gstack-notes
+    const managed = path.join(proj, '.factory', 'skills', 'gstack-review');
+    fs.mkdirSync(managed, { recursive: true });
+    fs.writeFileSync(path.join(managed, 'SKILL.md'), genSkillMd('gstack-review'));
+
+    const userNotes = path.join(proj, '.factory', 'skills', 'gstack-notes');
+    fs.mkdirSync(userNotes, { recursive: true });
+    fs.writeFileSync(path.join(userNotes, 'SKILL.md'), '# my staged factory notes\n');
+    git(['add', '.factory/skills/gstack-notes/SKILL.md'], proj);
+    fs.writeFileSync(path.join(userNotes, 'SKILL.md'), '# my staged factory notes\n# unstaged edit\n');
+    expect(git(['status', '--short', '--', '.factory/skills/gstack-notes'], proj)).toBe('AM .factory/skills/gstack-notes/SKILL.md\n');
+
+    const r = runUninstall([], { input: 'y\n' });
+    expect(r.status, r.stderr).toBe(0);
+
+    // Preview parity: preview must list managed removal and must not list user notes for removal.
+    const promptIdx = r.stdout.indexOf('Continue? [y/N]');
+    expect(promptIdx).toBeGreaterThan(-1);
+    const preview = r.stdout.slice(0, promptIdx);
+    const leftIdx = preview.indexOf('Left in place');
+    const removeSection = leftIdx >= 0 ? preview.slice(0, leftIdx) : preview;
+    expect(removeSection).toContain(managed);
+    expect(removeSection).not.toContain('gstack-notes');
+    expect(leftIdx).toBeGreaterThan(-1);
+    expect(preview.slice(leftIdx)).toContain(userNotes);
+
+    // Managed entry removed; user-authored entry completely untouched with AM status preserved.
+    expect(fs.existsSync(managed)).toBe(false);
+    expect(fs.readFileSync(path.join(userNotes, 'SKILL.md'), 'utf-8')).toBe(
+      '# my staged factory notes\n# unstaged edit\n',
+    );
+    expect(git(['status', '--short'], proj)).toBe('AM .factory/skills/gstack-notes/SKILL.md\n');
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(userNotes);
+  });
+
+  test('gstack-managed .factory/skills/gstack-review with staged+unstaged edits in the enclosing git repo is refused before removing anything', () => {
+    const managed = path.join(proj, '.factory', 'skills', 'gstack-review');
+    fs.mkdirSync(managed, { recursive: true });
+    fs.writeFileSync(path.join(managed, 'SKILL.md'), genSkillMd('gstack-review'));
+    git(['add', '.factory/skills/gstack-review/SKILL.md'], proj);
+    fs.appendFileSync(path.join(managed, 'SKILL.md'), '\nlocal custom note\n');
+    expect(git(['status', '--short'], proj)).toBe('AM .factory/skills/gstack-review/SKILL.md\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('refusing to delete');
+    expect(r.stderr).toContain(managed);
+    expect(fs.readFileSync(path.join(managed, 'SKILL.md'), 'utf-8')).toContain('local custom note');
+    expect(git(['status', '--short'], proj)).toBe('AM .factory/skills/gstack-review/SKILL.md\n');
+    expect(fs.existsSync(install)).toBe(true);
+    expect(fs.existsSync(path.join(home, '.gstack'))).toBe(true);
+  });
+
+  test('gstack-managed cleanly tracked skill in the enclosing git repo is refused before removing anything', () => {
+    const managed = path.join(proj, '.agents', 'skills', 'gstack-review');
+    fs.mkdirSync(managed, { recursive: true });
+    fs.writeFileSync(path.join(managed, 'SKILL.md'), genSkillMd('gstack-review'));
+    git(['add', '.agents/skills/gstack-review/SKILL.md'], proj);
+    git(['commit', '-q', '-m', 'track review skill'], proj);
+
+    const r = runUninstall(['--force']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('refusing to delete');
+    expect(r.stderr).toContain(managed);
+    expect(fs.existsSync(path.join(managed, 'SKILL.md'))).toBe(true);
+    expect(git(['status', '--short'], proj)).toBe('');
+    expect(fs.existsSync(install)).toBe(true);
+  });
+
+  test('untracked user gstack-notes, non-gstack symlinks, plain files, and mixed dirs survive across .agents, .factory, Codex, Factory, and Kiro while genuine gstack entries go', () => {
+    // External non-gstack target for user symlinks (neutral path, no banner)
+    const outsideNotes = path.join(neutralTmp, 'personal-notes');
+    fs.mkdirSync(outsideNotes, { recursive: true });
+    fs.writeFileSync(path.join(outsideNotes, 'SKILL.md'), '# personal notes\n');
+
+    // Rendered gstack target inside checkout for genuine host symlinks
+    const renderReview = path.join(install, '.agents', 'skills', 'gstack-review');
+    fs.mkdirSync(renderReview, { recursive: true });
+    fs.writeFileSync(path.join(renderReview, 'SKILL.md'), genSkillMd('gstack-review'));
+
+    const namespaces = [
+      { name: 'agents', dir: path.join(proj, '.agents', 'skills'), useSymlink: false },
+      { name: 'project-factory', dir: path.join(proj, '.factory', 'skills'), useSymlink: false },
+      { name: 'codex', dir: path.join(home, '.codex', 'skills'), useSymlink: true },
+      { name: 'factory', dir: path.join(home, '.factory', 'skills'), useSymlink: true },
+      { name: 'kiro', dir: path.join(home, '.kiro', 'skills'), useSymlink: false },
+    ];
+
+    for (const ns of namespaces) {
+      fs.mkdirSync(ns.dir, { recursive: true });
+
+      // Genuine gstack runtime root
+      const rootDir = path.join(ns.dir, 'gstack');
+      fs.mkdirSync(rootDir, { recursive: true });
+      fs.writeFileSync(path.join(rootDir, 'SKILL.md'), genSkillMd('gstack'));
+      fs.writeFileSync(path.join(rootDir, '.source-path'), install + '\n');
+
+      // Genuine gstack skill (symlink or bannered copy)
+      const managed = path.join(ns.dir, 'gstack-review');
+      if (ns.useSymlink) {
+        fs.symlinkSync(renderReview, managed);
+      } else {
+        fs.mkdirSync(managed, { recursive: true });
+        fs.writeFileSync(path.join(managed, 'SKILL.md'), genSkillMd('gstack-review'));
+      }
+
+      // User-authored gstack-notes dir (no banner)
+      const userNotes = path.join(ns.dir, 'gstack-notes');
+      fs.mkdirSync(userNotes, { recursive: true });
+      fs.writeFileSync(path.join(userNotes, 'SKILL.md'), '# user notes\n');
+
+      // User-owned symlink pointing outside gstack
+      fs.symlinkSync(outsideNotes, path.join(ns.dir, 'gstack-link'));
+
+      // User-authored plain file matching gstack*
+      fs.writeFileSync(path.join(ns.dir, 'gstack-todo.md'), '# my todo\n');
+
+      // Mixed directory: generated SKILL.md + user's own extra file
+      const mixed = path.join(ns.dir, 'gstack-mixed');
+      fs.mkdirSync(mixed, { recursive: true });
+      fs.writeFileSync(path.join(mixed, 'SKILL.md'), genSkillMd('gstack-mixed'));
+      fs.writeFileSync(path.join(mixed, 'my-custom-notes.md'), '# do not delete\n');
+    }
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+
+    for (const ns of namespaces) {
+      expect(fs.existsSync(path.join(ns.dir, 'gstack')), `${ns.name}: runtime root removed`).toBe(false);
+      expect(fs.existsSync(path.join(ns.dir, 'gstack-review')), `${ns.name}: managed skill removed`).toBe(false);
+      expect(fs.readFileSync(path.join(ns.dir, 'gstack-notes', 'SKILL.md'), 'utf-8'), `${ns.name}: user notes kept`).toBe('# user notes\n');
+      expect(fs.lstatSync(path.join(ns.dir, 'gstack-link')).isSymbolicLink(), `${ns.name}: user symlink kept`).toBe(true);
+      expect(fs.readFileSync(path.join(ns.dir, 'gstack-todo.md'), 'utf-8'), `${ns.name}: plain file kept`).toBe('# my todo\n');
+      expect(fs.readFileSync(path.join(ns.dir, 'gstack-mixed', 'my-custom-notes.md'), 'utf-8'), `${ns.name}: mixed dir kept`).toBe('# do not delete\n');
+
+      expect(r.stderr).toContain(path.join(ns.dir, 'gstack-notes'));
+      expect(r.stderr).toContain(path.join(ns.dir, 'gstack-link'));
+      expect(r.stderr).toContain(path.join(ns.dir, 'gstack-todo.md'));
+      expect(r.stderr).toContain(path.join(ns.dir, 'gstack-mixed'));
+    }
+    expect(fs.readFileSync(path.join(outsideNotes, 'SKILL.md'), 'utf-8')).toBe('# personal notes\n');
+    expect(r.stderr).toContain('left in place');
+  });
+
+  test('project-local .claude/skills removes inner SKILL.md links, copied _gstack-command, and top-level links while keeping unrelated siblings and mixed dirs', () => {
+    const localSkills = path.join(proj, '.claude', 'skills');
+    const localGstack = path.join(localSkills, 'gstack');
+    for (const skill of ['review', 'ship', 'qa']) {
+      fs.mkdirSync(path.join(localGstack, skill, 'sections'), { recursive: true });
+      fs.writeFileSync(path.join(localGstack, skill, 'SKILL.md'), genSkillMd(skill));
+      fs.writeFileSync(path.join(localGstack, skill, 'sections', 'part.md'), BANNER + '# part\n');
+    }
+    fs.writeFileSync(path.join(localGstack, 'SKILL.md'), genSkillMd('gstack'));
+
+    // Standard real-dir + inner SKILL.md symlink + runtime asset link + marker
+    const localReview = path.join(localSkills, 'review');
+    fs.mkdirSync(localReview, { recursive: true });
+    fs.symlinkSync(path.join(localGstack, 'review', 'SKILL.md'), path.join(localReview, 'SKILL.md'));
+    fs.symlinkSync(path.join(localGstack, 'review', 'sections'), path.join(localReview, 'sections'));
+    fs.writeFileSync(path.join(localReview, '.gstack-owned'), localGstack + '\n');
+
+    // Relative inner SKILL.md symlink (prefixed)
+    const localShip = path.join(localSkills, 'gstack-ship');
+    fs.mkdirSync(localShip, { recursive: true });
+    fs.symlinkSync('../gstack/ship/SKILL.md', path.join(localShip, 'SKILL.md'));
+
+    // Copied _gstack-command alias dir
+    const aliasDir = path.join(localSkills, '_gstack-command');
+    fs.mkdirSync(aliasDir, { recursive: true });
+    fs.writeFileSync(path.join(aliasDir, 'SKILL.md'), genSkillMd('_gstack-command'));
+    fs.writeFileSync(path.join(aliasDir, '.gstack-owned'), localGstack + '\n');
+
+    // Legacy top-level symlink
+    const legacyLink = path.join(localSkills, 'legacy-review');
+    fs.symlinkSync('gstack/review', legacyLink);
+
+    // Unrelated user sibling skill
+    const teamSkill = path.join(localSkills, 'my-team-skill');
+    fs.mkdirSync(teamSkill, { recursive: true });
+    fs.writeFileSync(path.join(teamSkill, 'SKILL.md'), '# our team skill\n');
+
+    // Mixed directory: gstack SKILL.md symlink + user file
+    const mixedQa = path.join(localSkills, 'qa');
+    fs.mkdirSync(mixedQa, { recursive: true });
+    fs.symlinkSync(path.join(localGstack, 'qa', 'SKILL.md'), path.join(mixedQa, 'SKILL.md'));
+    fs.writeFileSync(path.join(mixedQa, 'my-qa-notes.md'), '# keep me\n');
+
+    const r = runUninstall([], { input: 'y\n' });
+    expect(r.status, r.stderr).toBe(0);
+
+    const preview = r.stdout.slice(0, r.stdout.indexOf('Continue? [y/N]'));
+    expect(preview).toContain(localGstack);
+    expect(preview).toContain(localReview);
+    expect(preview).toContain(localShip);
+    expect(preview).toContain(aliasDir);
+    expect(preview).toContain(legacyLink);
+
+    expect(fs.existsSync(localGstack)).toBe(false);
+    expect(fs.existsSync(localReview)).toBe(false);
+    expect(fs.existsSync(localShip)).toBe(false);
+    expect(fs.existsSync(aliasDir)).toBe(false);
+    expect(() => fs.lstatSync(legacyLink)).toThrow();
+
+    expect(fs.readFileSync(path.join(teamSkill, 'SKILL.md'), 'utf-8')).toBe('# our team skill\n');
+    expect(fs.readFileSync(path.join(mixedQa, 'my-qa-notes.md'), 'utf-8')).toBe('# keep me\n');
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(mixedQa);
+  });
+
+  test('project-local .claude/skills cleans inner SKILL.md links and _gstack-command even without a local gstack directory', () => {
+    const localSkills = path.join(proj, '.claude', 'skills');
+    const localReview = path.join(localSkills, 'review');
+    fs.mkdirSync(localReview, { recursive: true });
+    fs.symlinkSync(path.join(install, 'review', 'SKILL.md'), path.join(localReview, 'SKILL.md'));
+
+    const aliasDir = path.join(localSkills, '_gstack-command');
+    fs.mkdirSync(aliasDir, { recursive: true });
+    fs.writeFileSync(path.join(aliasDir, 'SKILL.md'), genSkillMd('_gstack-command'));
+
+    const teamSkill = path.join(localSkills, 'team-helper');
+    fs.mkdirSync(teamSkill, { recursive: true });
+    fs.writeFileSync(path.join(teamSkill, 'SKILL.md'), '# team helper\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(localReview)).toBe(false);
+    expect(fs.existsSync(aliasDir)).toBe(false);
+    expect(fs.readFileSync(path.join(teamSkill, 'SKILL.md'), 'utf-8')).toBe('# team helper\n');
+  });
+
+  test('custom CODEX_HOME skills are previewed and cleaned without touching $HOME/.codex/skills', () => {
+    const customCodex = path.join(tmp, 'custom-codex');
+    const customSkills = path.join(customCodex, 'skills');
+    fs.mkdirSync(path.join(customSkills, 'gstack'), { recursive: true });
+    fs.writeFileSync(path.join(customSkills, 'gstack', 'SKILL.md'), genSkillMd('gstack'));
+    fs.writeFileSync(path.join(customSkills, 'gstack', '.source-path'), install + '\n');
+
+    const renderReview = path.join(install, '.agents', 'skills', 'gstack-review');
+    fs.mkdirSync(renderReview, { recursive: true });
+    fs.writeFileSync(path.join(renderReview, 'SKILL.md'), genSkillMd('gstack-review'));
+    fs.symlinkSync(renderReview, path.join(customSkills, 'gstack-review'));
+
+    const customNotes = path.join(customSkills, 'gstack-notes');
+    fs.mkdirSync(customNotes, { recursive: true });
+    fs.writeFileSync(path.join(customNotes, 'SKILL.md'), '# custom codex notes\n');
+
+    // Separate default ~/.codex/skills must stay untouched when CODEX_HOME points elsewhere
+    const defaultCodexReview = path.join(home, '.codex', 'skills', 'gstack-review');
+    fs.mkdirSync(defaultCodexReview, { recursive: true });
+    fs.writeFileSync(path.join(defaultCodexReview, 'SKILL.md'), genSkillMd('gstack-review'));
+
+    const r = runUninstall([], { env: { CODEX_HOME: customCodex }, input: 'y\n' });
+    expect(r.status, r.stderr).toBe(0);
+
+    const promptIdx = r.stdout.indexOf('Continue? [y/N]');
+    expect(promptIdx).toBeGreaterThan(-1);
+    const preview = r.stdout.slice(0, promptIdx);
+    const leftIdx = preview.indexOf('Left in place');
+    const removeSection = leftIdx >= 0 ? preview.slice(0, leftIdx) : preview;
+    expect(removeSection).toContain(path.join(customSkills, 'gstack'));
+    expect(removeSection).toContain(path.join(customSkills, 'gstack-review'));
+    expect(removeSection).not.toContain('gstack-notes');
+    expect(removeSection).not.toContain('.codex/skills');
+
+    expect(fs.existsSync(path.join(customSkills, 'gstack'))).toBe(false);
+    expect(() => fs.lstatSync(path.join(customSkills, 'gstack-review'))).toThrow();
+    expect(fs.readFileSync(path.join(customNotes, 'SKILL.md'), 'utf-8')).toBe('# custom codex notes\n');
+    expect(fs.readFileSync(path.join(defaultCodexReview, 'SKILL.md'), 'utf-8')).toContain('gstack-review');
+    expect(r.stderr).toContain(customNotes);
+  });
+
+  test('custom CODEX_HOME install participates in preflight git-repo safety checks', () => {
+    const customCodex = path.join(tmp, 'custom-codex-git');
+    const customGstack = path.join(customCodex, 'skills', 'gstack');
+    fs.mkdirSync(customGstack, { recursive: true });
+    git(['init', '-q', '-b', 'main'], customGstack);
+    fs.writeFileSync(path.join(customGstack, 'SKILL.md'), genSkillMd('gstack'));
+    git(['add', 'SKILL.md'], customGstack);
+    git(['commit', '-q', '-m', 'unpushed local commit'], customGstack);
+
+    const r = runUninstall(['--force'], { env: { CODEX_HOME: customCodex } });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('refusing to delete');
+    expect(r.stderr).toContain(customGstack);
+    expect(fs.existsSync(path.join(customGstack, 'SKILL.md'))).toBe(true);
+    expect(fs.existsSync(install)).toBe(true);
+  });
+
+  test('a mixed host runtime root containing a user file (README.md) survives even when the real source checkout also has README.md', () => {
+    // Give install realistic checkout markers + its own README.md so filename-only matching would fail
+    fs.mkdirSync(path.join(install, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(install, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(install, 'VERSION'), '1.0.0\n');
+    fs.writeFileSync(path.join(install, 'setup'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(install, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(install, 'README.md'), '# gstack upstream readme\n');
+    fs.writeFileSync(path.join(install, 'references', 'doc.md'), '# upstream reference\n');
+
+    const codexRoot = path.join(home, '.codex', 'skills', 'gstack');
+    fs.mkdirSync(codexRoot, { recursive: true });
+    fs.writeFileSync(path.join(codexRoot, 'SKILL.md'), genSkillMd('gstack'));
+    fs.writeFileSync(path.join(codexRoot, '.source-path'), install + '\n');
+    fs.writeFileSync(path.join(codexRoot, 'README.md'), '# my personal codex notes\n');
+
+    // A separate clean host root containing an identical copied reference file is removed cleanly
+    const factoryRoot = path.join(home, '.factory', 'skills', 'gstack');
+    fs.mkdirSync(path.join(factoryRoot, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(factoryRoot, 'SKILL.md'), genSkillMd('gstack'));
+    fs.writeFileSync(path.join(factoryRoot, '.source-path'), install + '\n');
+    fs.writeFileSync(path.join(factoryRoot, 'references', 'doc.md'), '# upstream reference\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(codexRoot, 'README.md'), 'utf-8')).toBe('# my personal codex notes\n');
+    expect(fs.existsSync(factoryRoot)).toBe(false);
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(codexRoot);
+  });
+
+  test('a global mixed Claude skill dir survives untouched while clean siblings are removed', () => {
+    const globalSkills = path.join(home, '.claude', 'skills');
+    const mixedReview = path.join(globalSkills, 'review');
+    fs.mkdirSync(mixedReview, { recursive: true });
+    fs.symlinkSync(path.join(install, 'review', 'SKILL.md'), path.join(mixedReview, 'SKILL.md'));
+    fs.writeFileSync(path.join(mixedReview, 'personal-notes.md'), '# keep me\n');
+
+    const cleanShip = path.join(globalSkills, 'gstack-ship');
+    fs.mkdirSync(cleanShip, { recursive: true });
+    fs.symlinkSync(path.join(install, 'ship', 'SKILL.md'), path.join(cleanShip, 'SKILL.md'));
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(cleanShip)).toBe(false);
+    expect(fs.readFileSync(path.join(mixedReview, 'personal-notes.md'), 'utf-8')).toBe('# keep me\n');
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(mixedReview);
+  });
+
+  test('a planned skill directory turned mixed while the interactive prompt waits is refused before removing anything', async () => {
+    const managed = path.join(proj, '.factory', 'skills', 'gstack-review');
+    fs.mkdirSync(managed, { recursive: true });
+    fs.writeFileSync(path.join(managed, 'SKILL.md'), genSkillMd('gstack-review'));
+
+    const child = spawn('bash', [UNINSTALL], {
+      cwd: proj,
+      timeout: 30_000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...gitEnv,
+        HOME: home,
+        CODEX_HOME: '',
+        GSTACK_DIR: install,
+        GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '',
+        GSTACK_STATE_ROOT: path.join(home, '.gstack'),
+        GSTACK_STATE_DIR: '',
+        CLAUDE_PLUGIN_DATA: '',
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      if (stdout.includes('Continue? [y/N]') && !child.stdin.writableEnded) {
+        fs.writeFileSync(path.join(managed, 'dropped-mid-prompt.md'), '# saved\n');
+        child.stdin.end('y\n');
+      }
+    });
+    const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    expect(status).toBe(2);
+    expect(stderr).toContain('no longer a gstack-only directory');
+    expect(stderr).toContain('nothing was removed');
+    expect(fs.readFileSync(path.join(managed, 'dropped-mid-prompt.md'), 'utf-8')).toBe('# saved\n');
+    expect(fs.existsSync(install)).toBe(true);
+  });
+
+  test('rendered project-local Claude skill dirs (.gstack-owned + render/installs + sections/) clean up even when GSTACK_DIR is absent', () => {
+    const customSrc = path.join(tmp, 'my-custom-checkout');
+    fs.mkdirSync(path.join(customSrc, 'bin'), { recursive: true });
+    fs.mkdirSync(path.join(customSrc, 'review', 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(customSrc, 'VERSION'), '1.0.0\n');
+    fs.writeFileSync(path.join(customSrc, 'setup'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(customSrc, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(customSrc, 'review', 'SKILL.md'), genSkillMd('review'));
+    fs.writeFileSync(path.join(customSrc, 'review', 'checklist.md'), '# checklist\n');
+    fs.writeFileSync(path.join(customSrc, 'review', 'sections', 'full-workflow.md'), '# workflow\n');
+
+    const renderDir = path.join(home, '.gstack', 'render', 'installs', 'claude-123456', 'review');
+    fs.mkdirSync(path.join(renderDir, 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(renderDir, 'SKILL.md'), genSkillMd('review'));
+    fs.writeFileSync(path.join(renderDir, 'sections', 'full-workflow.md'), '# rendered workflow\n');
+
+    const localReview = path.join(proj, '.claude', 'skills', 'review');
+    fs.mkdirSync(path.join(localReview, 'sections'), { recursive: true });
+    fs.writeFileSync(path.join(localReview, '.gstack-owned'), customSrc + '\n');
+    fs.symlinkSync(path.join(renderDir, 'SKILL.md'), path.join(localReview, 'SKILL.md'));
+    fs.symlinkSync(path.join(customSrc, 'review', 'checklist.md'), path.join(localReview, 'checklist.md'));
+    fs.symlinkSync(path.join(renderDir, 'sections', 'full-workflow.md'), path.join(localReview, 'sections', 'full-workflow.md'));
+
+    // Remove the global install so GSTACK_DIR points nowhere; inventory and
+    // ownership must still resolve through .gstack-owned and render/installs.
+    fs.rmSync(install, { recursive: true, force: true });
+
+    const r = runUninstall(['--force'], { env: { GSTACK_DIR: path.join(tmp, 'nonexistent-gstack') } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(localReview)).toBe(false);
+  });
+
+  test('unowned OpenCode gstack-*.md commands survive and are listed while gstack-managed commands are removed', () => {
+    const cmdDir = path.join(home, '.config', 'opencode', 'commands');
+    fs.mkdirSync(cmdDir, { recursive: true });
+    const managedCmd = path.join(cmdDir, 'gstack-review.md');
+    const userCmd = path.join(cmdDir, 'gstack-notes.md');
+    fs.writeFileSync(managedCmd, '<!-- gstack-managed command (./setup --host opencode): edits are overwritten -->\n# review\n');
+    fs.writeFileSync(userCmd, '# my own opencode slash command\n');
+
+    const r = runUninstall([], { input: 'y\n' });
+    expect(r.status, r.stderr).toBe(0);
+    const preview = r.stdout.slice(0, r.stdout.indexOf('Continue? [y/N]'));
+    const removeSection = preview.slice(0, preview.indexOf('Left in place'));
+    expect(removeSection).toContain(managedCmd);
+    expect(removeSection).not.toContain(userCmd);
+    expect(fs.existsSync(managedCmd)).toBe(false);
+    expect(fs.readFileSync(userCmd, 'utf-8')).toBe('# my own opencode slash command\n');
+    expect(r.stderr).toContain(userCmd);
+  });
+
+  test('a user file nested inside an allowlisted subdir of ~/.codex/skills/gstack survives and keeps the root listed', () => {
+    const codexRoot = path.join(home, '.codex', 'skills', 'gstack');
+    fs.mkdirSync(path.join(codexRoot, 'references'), { recursive: true });
+    fs.writeFileSync(path.join(codexRoot, 'SKILL.md'), genSkillMd('gstack'));
+    fs.writeFileSync(path.join(codexRoot, '.source-path'), install + '\n');
+    const nestedNote = path.join(codexRoot, 'references', 'my-notes.md');
+    fs.writeFileSync(nestedNote, '# personal nested notes\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(nestedNote, 'utf-8')).toBe('# personal nested notes\n');
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(codexRoot);
+  });
+
+  test('when $HOME itself is a git repo, ~/.gstack still runs state_dir preflight and removal instead of being shadowed by proj_state', () => {
+    // Initialize $HOME as a dotfiles git repo and place an unpushed git repo inside ~/.gstack
+    git(['init', '-q', '-b', 'main'], home);
+    const stateDir = path.join(home, '.gstack');
+    const nestedRepo = path.join(stateDir, 'repos', 'unpushed');
+    fs.mkdirSync(nestedRepo, { recursive: true });
+    fs.writeFileSync(path.join(stateDir, 'config.yaml'), 'auto_upgrade: true\n');
+    git(['init', '-q', '-b', 'main'], nestedRepo);
+    fs.writeFileSync(path.join(nestedRepo, 'work.txt'), 'unpushed\n');
+    git(['add', 'work.txt'], nestedRepo);
+    git(['commit', '-q', '-m', 'unpushed work'], nestedRepo);
+
+    // 1. Unpushed nested repo under ~/.gstack must refuse before deleting anything
+    const refused = runUninstall(['--force'], { cwd: home });
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain('refusing to delete');
+    expect(refused.stderr).toContain(stateDir);
+    expect(fs.existsSync(path.join(nestedRepo, 'work.txt'))).toBe(true);
+    expect(fs.existsSync(path.join(stateDir, 'config.yaml'))).toBe(true);
+
+    // 2. Once the nested repo is gone (clean ~/.gstack), ~/.gstack is removed as state_dir
+    fs.rmSync(nestedRepo, { recursive: true, force: true });
+    const removed = runUninstall(['--force'], { cwd: home });
+    expect(removed.status, removed.stderr).toBe(0);
+    expect(fs.existsSync(stateDir)).toBe(false);
+  });
+
+  test('a recursive deletion target containing a gitignored skipped entry refuses before deleting anything', () => {
+    // Turn the global install into a clean, pushed git repo that ignores .factory/skills/
+    const origin = path.join(tmp, 'install-origin.git');
+    git(['init', '-q', '--bare', origin], tmp);
+    git(['init', '-q', '-b', 'main'], install);
+    fs.writeFileSync(path.join(install, '.gitignore'), '.factory/\n');
+    git(['add', '.'], install);
+    git(['commit', '-q', '-m', 'seed install'], install);
+    git(['remote', 'add', 'origin', origin], install);
+    git(['push', '-q', 'origin', 'main'], install);
+
+    const personalNotes = path.join(install, '.factory', 'skills', 'gstack-notes', 'SKILL.md');
+    fs.mkdirSync(path.dirname(personalNotes), { recursive: true });
+    fs.writeFileSync(personalNotes, '# private notes inside checkout\n');
+
+    const r = runUninstall(['--force'], { cwd: install });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('refusing to delete');
+    expect(r.stderr).toContain('which is left in place');
+    expect(fs.readFileSync(personalNotes, 'utf-8')).toBe('# private notes inside checkout\n');
+  });
+
+  test('unrelated project-local .claude/skills/gstack and non-gstack AUTO-GENERATED banners survive untouched', () => {
+    const fakeLocalRoot = path.join(proj, '.claude', 'skills', 'gstack');
+    fs.mkdirSync(fakeLocalRoot, { recursive: true });
+    fs.writeFileSync(path.join(fakeLocalRoot, 'SKILL.md'), '# unrelated custom skill named gstack\n');
+    fs.writeFileSync(path.join(fakeLocalRoot, 'VERSION'), '0.1.0\n');
+
+    const foreignGen = path.join(proj, '.claude', 'skills', 'review');
+    fs.mkdirSync(foreignGen, { recursive: true });
+    fs.writeFileSync(path.join(foreignGen, 'SKILL.md'), '<!-- AUTO-GENERATED from team.yaml -->\n# team review\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(fakeLocalRoot, 'SKILL.md'), 'utf-8')).toBe('# unrelated custom skill named gstack\n');
+    expect(fs.readFileSync(path.join(foreignGen, 'SKILL.md'), 'utf-8')).toContain('team.yaml');
+    expect(r.stderr).toContain(fakeLocalRoot);
+    expect(r.stderr).toContain(foreignGen);
+  });
+
+  test('a global ~/.claude/skills/gstack symlink replaced by a real dir mid-prompt is refused and never rm -rf-ed', async () => {
+    const targetSrc = path.join(tmp, 'real-gstack-target');
+    fs.mkdirSync(path.join(targetSrc, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(targetSrc, 'VERSION'), '1.0.0\n');
+    fs.writeFileSync(path.join(targetSrc, 'setup'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(targetSrc, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(targetSrc, 'SKILL.md'), genSkillMd('gstack'));
+
+    fs.rmSync(install, { recursive: true, force: true });
+    fs.symlinkSync(targetSrc, install);
+
+    const child = spawn('bash', [UNINSTALL], {
+      cwd: proj,
+      timeout: 30_000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...gitEnv,
+        HOME: home,
+        CODEX_HOME: '',
+        GSTACK_DIR: targetSrc,
+        GSTACK_SETTINGS_FILE: path.join(home, 'settings.json'),
+        GSTACK_HOME: '',
+        GSTACK_STATE_ROOT: path.join(home, '.gstack'),
+        GSTACK_STATE_DIR: '',
+        CLAUDE_PLUGIN_DATA: '',
+      },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.stdout.on('data', (d) => {
+      stdout += d;
+      if (stdout.includes('Continue? [y/N]') && !child.stdin.writableEnded) {
+        fs.unlinkSync(install);
+        fs.mkdirSync(install, { recursive: true });
+        fs.writeFileSync(path.join(install, 'personal.txt'), 'do not delete\n');
+        child.stdin.end('y\n');
+      }
+    });
+    const status = await new Promise<number | null>((resolve) => child.on('close', resolve));
+    expect(status).toBe(2);
+    expect(stderr).toContain('no longer a gstack-managed symlink');
+    expect(fs.readFileSync(path.join(install, 'personal.txt'), 'utf-8')).toBe('do not delete\n');
+  });
+
+  test('proj_state deletion refuses when a skipped entry lives inside <repo>/.gstack', () => {
+    const nestedCodex = path.join(proj, '.gstack', 'codex');
+    const userSkill = path.join(nestedCodex, 'skills', 'gstack-notes', 'SKILL.md');
+    fs.mkdirSync(path.dirname(userSkill), { recursive: true });
+    fs.writeFileSync(userSkill, '# personal skill stored under project .gstack\n');
+
+    const r = runUninstall(['--force'], { env: { CODEX_HOME: nestedCodex } });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('refusing to delete');
+    expect(r.stderr).toContain('which is left in place');
+    expect(fs.readFileSync(userSkill, 'utf-8')).toBe('# personal skill stored under project .gstack\n');
+  });
+
+  test('nested .gstack directory inside a host runtime root is inspected and preserved when non-gstack', () => {
+    const codexRoot = path.join(home, '.codex', 'skills', 'gstack');
+    const nestedPersonal = path.join(codexRoot, 'references', '.gstack', 'private.md');
+    fs.mkdirSync(path.dirname(nestedPersonal), { recursive: true });
+    fs.writeFileSync(path.join(codexRoot, '.source-path'), install + '\n');
+    fs.writeFileSync(nestedPersonal, '# private notes under nested .gstack\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(nestedPersonal, 'utf-8')).toBe('# private notes under nested .gstack\n');
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(codexRoot);
+  });
+
+  test('foreign ~/.claude/skills/gstack symlink does not authorize unlinking sibling symlinks', () => {
+    const foreignTool = path.join(tmp, 'foreign-tool');
+    fs.mkdirSync(path.join(foreignTool, 'review'), { recursive: true });
+    fs.writeFileSync(path.join(foreignTool, 'review', 'SKILL.md'), '# foreign review skill\n');
+
+    fs.rmSync(install, { recursive: true, force: true });
+    fs.symlinkSync(foreignTool, install);
+    const siblingLink = path.join(home, '.claude', 'skills', 'review');
+    fs.symlinkSync('gstack/review', siblingLink);
+
+    const r = runUninstall(['--force'], { env: { GSTACK_DIR: path.join(tmp, 'real-other-gstack') } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.lstatSync(install).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(siblingLink).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(path.join(foreignTool, 'review', 'SKILL.md'), 'utf-8')).toBe('# foreign review skill\n');
+  });
+
+  test('non-git vendored project-local .claude/skills/gstack with extra personal files is left in place', () => {
+    const localRoot = path.join(proj, '.claude', 'skills', 'gstack');
+    fs.mkdirSync(path.join(localRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(localRoot, 'VERSION'), '1.0.0\n');
+    fs.writeFileSync(path.join(localRoot, 'setup'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(localRoot, 'bin', 'gstack-relink'), '#!/usr/bin/env bash\n');
+    fs.writeFileSync(path.join(localRoot, '.source-path'), install + '\n');
+    fs.writeFileSync(path.join(localRoot, 'notes.md'), '# personal notes in vendored dir\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(localRoot, 'notes.md'), 'utf-8')).toBe('# personal notes in vendored dir\n');
+    expect(r.stderr).toContain('left in place');
+    expect(r.stderr).toContain(localRoot);
+  });
+
+  test('OS metadata files (.DS_Store, Thumbs.db, desktop.ini) inside gstack skill dirs do not block cleanup', () => {
+    const claudeReview = path.join(home, '.claude', 'skills', 'review');
+    fs.mkdirSync(claudeReview, { recursive: true });
+    fs.writeFileSync(path.join(claudeReview, 'SKILL.md'), genSkillMd('review'));
+    fs.writeFileSync(path.join(claudeReview, '.DS_Store'), 'finder metadata');
+
+    const codexReview = path.join(home, '.codex', 'skills', 'gstack-review');
+    fs.mkdirSync(codexReview, { recursive: true });
+    fs.writeFileSync(path.join(codexReview, 'SKILL.md'), genSkillMd('gstack-review'));
+    fs.writeFileSync(path.join(codexReview, 'Thumbs.db'), 'explorer cache');
+
+    const codexRoot = path.join(home, '.codex', 'skills', 'gstack');
+    fs.mkdirSync(codexRoot, { recursive: true });
+    fs.writeFileSync(path.join(codexRoot, '.source-path'), install + '\n');
+    fs.writeFileSync(path.join(codexRoot, 'desktop.ini'), '[.ShellClassInfo]\n');
+
+    const r = runUninstall(['--force']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(claudeReview)).toBe(false);
+    expect(fs.existsSync(codexReview)).toBe(false);
+    expect(fs.existsSync(codexRoot)).toBe(false);
+  });
+});
+

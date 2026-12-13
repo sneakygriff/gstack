@@ -31,7 +31,7 @@ Agent (subagent_type: general-purpose | Explore for read-only search):
 ```
 
 Default to `run_in_background: false`: every sequential or gating dispatch (resolver, parse,
-scribe, step-e marker, /ship, gate seats) must return before the loop moves on. Use `true`
+scribe, step-e marker, /gstack-ship, gate seats) must return before the loop moves on. Use `true`
 only for ready tasks with DISJOINT `owns` sets and the two gate seats.
 
 **Envelope contract:** the fields in the dispatch template above; `STATUS` is DONE /

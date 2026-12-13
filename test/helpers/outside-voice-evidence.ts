@@ -184,7 +184,7 @@ export function codexExecutionTranscript(executions: OutsideExecution[]) {
 }
 
 function outsideInvocation(provider: 'codex' | 'claude-code'): RegExp {
-  return provider === 'codex' ? /\bcodex\s+(?:exec|review)\b/
+  return provider === 'codex' ? /\bcodex\s+(?:exec|review)\b|\bgstack-outside-voice(?:['"])?\s+run\s+--runner\s+codex-cli\b/
     : /\bgstack-claude-code(?:['"])?\s+--/;
 }
 
@@ -195,6 +195,17 @@ export function outsideExecutionTranscript(executions: OutsideExecution[], provi
       type: 'outside_execution' as const, provider, command, output, succeeded,
       ...(background ? { background } : {}),
     }));
+}
+
+/**
+ * Verdicts the shared validator (lib/outside-review-result.ts) printed for the
+ * /codex review command: the Bash execution that ran `codex review|exec` and
+ * piped it through the validator. A review that never ran prints none, or
+ * `unavailable`.
+ */
+export function codexReviewVerdicts(executions: OutsideExecution[]): string[] {
+  return executions.filter(({ command }) => outsideInvocation('codex').test(command) && command.includes('outside-review-result.ts'))
+    .flatMap(({ output }) => [...output.matchAll(/^VERDICT: ([a-z]+)\s*$/gm)].map(match => match[1]!));
 }
 
 export function foundInvoiceAuthorizationDefect(executions: OutsideExecution[], provider: 'codex' | 'claude-code'): boolean {

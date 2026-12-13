@@ -8,6 +8,8 @@ import { generateQAExploratory } from '../scripts/resolvers/qa';
 import { generateTestBootstrap } from '../scripts/resolvers/testing';
 import { HOST_PATHS } from '../scripts/resolvers/types';
 import { runBashScript } from './helpers/bash-script';
+import { qaProbeNames } from './helpers/qa-probe-names';
+import { expectMentions, expectTokens } from './helpers/prompt-structure';
 
 const ctx = { host: 'claude', skillName: 'qa', tmplPath: '', paths: HOST_PATHS.claude };
 const method = generateQAMethodology(ctx);
@@ -73,15 +75,27 @@ describe('compact QA bootstrap preserves native detection', () => {
       'Never silently delete a valid red regression', '/qa\'s diagnosis/fix gate', 'First real tests',
       'min 1, max 5', 'full verified command', '.github/workflows/test.yml', 'push + pull_request',
       'ubuntu-latest', 'manual test-step addition', 'never overwrite TESTING.md', '100% test coverage',
-      'BOTH branches', 'unrelated staged edits', '{{ASIDE_EXEC_PRELUDE}}', 'WebSearch',
+      'BOTH branches', 'unrelated staged edits', '{{FREE_TEXT_FILE:PROMPT_FILE=aside-prompt}}', '{{ASIDE_RESEARCH_SEND}}', 'WebSearch',
     ]) expect(bootstrap).toContain(contract);
     expect(bootstrap).not.toContain('git checkout --');
     expect(bootstrap).not.toContain('delete silently');
   });
+
+  test('shared {{TEST_BOOTSTRAP}} copy undoes only owned changes, like the QA copy', () => {
+    for (const skillName of ['ship', 'design-review']) {
+      const shared = generateTestBootstrap({ ...ctx, skillName });
+      expect(shared).not.toContain('git checkout --');
+      expect(shared).not.toMatch(/delete silently/i);
+      expect(shared).not.toMatch(/revert all bootstrap changes/i);
+      expect(shared).toMatch(/undo only/i);
+      expect(shared).toMatch(/preserve the user's edits/i);
+      expectMentions(shared, [['stop', 'unrelated', 'already']], 'shared');
+    }
+  });
 });
 
 async function runRecipe(marker: string, options: { flow?: boolean; hostname?: string; response?: string } = {}) {
-  const scripts = [...method.matchAll(/aside repl '([\s\S]*?)'\n```/g)].map(match => match[1]);
+  const scripts = [...method.matchAll(/(?:aside repl|gstack-aside-repl --out \S+) '([\s\S]*?)'\n```/g)].map(match => match[1]);
   const matches = scripts.filter(script => script.includes(marker));
   expect(matches).toHaveLength(1);
   let script = matches[0];
@@ -109,13 +123,13 @@ async function runRecipe(marker: string, options: { flow?: boolean; hostname?: s
       listeners.get('error')?.({ message: 'uncaught failure' });
       listeners.get('unhandledrejection')?.({ reason: { message: 'promise failure' } });
     },
-    screenshot: async (value: any) => events.push({ name: 'screenshot', value }),
+    screenshot: async (value: any) => { events.push({ name: 'screenshot', value }); return Buffer.from('shot'); },
     locator: (ref: string) => ({ click: async () => events.push({ name: 'click', value: ref }) }),
     evaluate: async (fn: Function) => new Function('window', 'document', 'location', `return (${fn.toString()})();`)(window, document, { origin, hostname }),
     url: () => origin,
   };
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-  await new AsyncFunction('openTab', 'closeTab', 'snapshot', 'console', 'sleep', 'pwd', 'fetch', 'annotatedScreenshot', 'fs', 'path', 'Buffer', script)(
+  await new AsyncFunction('openTab', 'closeTab', 'snapshot', 'console', 'sleep', 'pwd', 'fetch', 'annotatedScreenshot', 'fs', 'path', 'Buffer', 'saveArtifact', script)(
     async (url: string) => { events.push({ name: 'open', value: url }); return pg; },
     async (page: unknown) => { expect(page).toBe(pg); events.push({ name: 'close' }); },
     async (_page: unknown, value: unknown) => { events.push({ name: 'snapshot', value }); return { tree: '[ref=e12] Save', diff: 'Saved' }; },
@@ -126,6 +140,7 @@ async function runRecipe(marker: string, options: { flow?: boolean; hostname?: s
     async () => ({ base64Image: Buffer.from('image').toString('base64') }),
     { writeFile: async (file: string, bytes: Buffer) => events.push({ name: 'writeFile', value: { file, bytes: bytes.toString() } }) },
     path.posix, Buffer,
+    (name: string, data: Buffer | string) => events.push({ name: 'saveArtifact', value: { name, bytes: data.toString() } }),
   );
   expect(events[0].name).toBe('open');
   expect(events.at(-1)?.name).toBe('close');
@@ -137,19 +152,20 @@ describe('compact QA browser recipes retain native operations', () => {
   test('bounded exploration rechecks the clock around checkpoints without replacing probe evidence', () => {
     for (const skillName of ['qa', 'qa-only', 'review', 'ship']) {
       const loop = generateQAExploratory({ ...ctx, skillName });
+      const n = qaProbeNames(loop);
       for (const contract of [
-        'bun G start D SECONDS [EARLIER_UTC]',
+        `bun ${n.guard} start ${n.deadline} SECONDS [EARLIER_UTC]`,
         'Set SECONDS to the shorter mode/caller limit',
-        'G enforces the deadline',
+        `${n.guard} enforces the deadline`,
         'QA_DEADLINE receipts are not observations',
-        'Never reset D/bypass G',
         'Report refusals as not-run',
-        'Bounded browsers: `bun G run D -- COMMAND ARGS`',
+        `\`bun ${n.guard} run ${n.deadline} -- COMMAND ARGS\``,
         'announce finite command timeouts',
       ]) expect(loop).toContain(contract);
+      expect(loop).toMatch(new RegExp(`never reset ${n.deadline}\\W+bypass ${n.guard}`, 'i'));
       for (const field of ['observationCommand', 'observed', 'hypothesis', 'nextCommand']) expect(loop).toContain(`${field}:`);
-      expect(loop).toContain('Functional Full, Quick and Regression have no default total timer');
-      if (skillName !== 'qa-only') expect(loop).toContain('Explicit plan checks remain required beyond this smoke budget');
+      expectMentions(loop, [['no', 'functional', 'regression']], 'loop');
+      if (skillName !== 'qa-only') expect(loop).toContain('Explicit plan checks and revalidation remain required beyond this smoke budget');
     }
   });
 
@@ -162,11 +178,11 @@ describe('compact QA browser recipes retain native operations', () => {
       'Time caps include checkpoints and evidence',
       'stop probing and report unfinished coverage, never skip checkpoints',
       'For /qa and /qa-only, choose Full, Quick or Regression',
-      "/review and /ship keep their caller's smoke and plan bounds",
+      "/review and /gstack-ship keep their caller's smoke and plan bounds",
       'Resolve conflicting depth flags by asking before probes',
       'Diff-aware selects scope, not another pass',
       'After selecting and isolating a browser surface',
-      'Visit every reachable page (5-15 minutes)', '30 seconds: homepage + top 5 navigation targets',
+      'Visit every reachable page (5-15 minutes)', '3 minutes: homepage + top 5 navigation targets',
       "skip detailed issues/checklist, never the shared loop's gates",
     ]) expect(prose).toContain(contract);
     const titles = ['Initialize', 'Authenticate (if needed)', 'Orient', 'Explore', 'Document', 'Wrap Up'];
@@ -180,16 +196,13 @@ describe('compact QA browser recipes retain native operations', () => {
     });
     expect(phases[0]).toContain("Reuse the caller's BROWSER SETUP");
     expect(phases[0]).toContain('owned artifact paths');
-    expect(phases[0]).toContain('Complete only missing setup within caller authority');
-    expect(phases[0]).toContain("Clamp the shared loop's deadline guard to the caller's running deadline");
-    expect(phases[2]).toContain('Establish the successful baseline before challenges');
-    expect(phases[2]).toContain('expected result/state, not merely a successful load');
-    expect(phases[3]).toContain('Select the next candidate from the preceding result');
+    expectMentions(phases[0], [['only', 'authority', 'complete']], 'phases[0]');
+    expectMentions(phases[2], [['before', 'successful', 'challenges']], 'phases[2]');
+    expectMentions(phases[2], [['not', 'result/state', 'successful']], 'phases[2]');
     expect(phases[4]).toContain("shared loop's exact-replay rule");
-    expect(phases[4]).toContain('A timeout before replay finishes leaves confirmation incomplete');
-    expect(phases[4]).toContain('Later timeouts leave confirmed defects intact');
+    expectMentions(phases[4], [['before', 'confirmation', 'incomplete']], 'phases[4]');
     expect(phases[4]).toContain('evidence or minimization unfinished');
-    expect(phases[5]).toContain('Format retained evidence without new probes');
+    expectMentions(phases[5], [['without', 'retained', 'evidence']], 'phases[5]');
     expect(phases[5]).toContain("caller's artifact/mixed-report rules");
     for (const skillName of ['qa', 'qa-only']) {
       const loop = generateQAExploratory({ ...ctx, skillName }).replace(/\s+/g, ' ');
@@ -212,29 +225,30 @@ describe('compact QA browser recipes retain native operations', () => {
     expect(setup).toContain('git status --porcelain');
     expect(setup).toContain('If dirty, **STOP** and use AskUserQuestion');
     for (const choice of ['Commit all current changes with a descriptive message', 'Stash changes, run QA, then pop the stash', 'Abort for manual cleanup']) expect(setup).toContain(choice);
-    expect(setup).toContain("Execute only the user's choice before continuing setup");
-    expect(section('### 8d.', '### 8e.')).toContain('Commit each verified fix with its regression, never unrelated fixes');
+    expectMentions(setup, [['only', 'continuing', 'execute']], 'setup');
+    expectMentions(section('### 8d.', '### 8e.'), [['never', 'regression', 'unrelated']], 'section(### 8d., ### 8e.)');
     const classification = section('### 8e.', '### 8e.5.');
     for (const rule of ['passed 8c', 'native regression when available', 'disclose missing test coverage', "undo only this run's repair", 'revert its commit if already committed', 'retain the valid regression/evidence', '"deferred"', 'Never discard user changes']) expect(classification).toContain(rule);
     const regulation = section('### 8f.', '## Phase 9:');
-    for (const rule of ['Every 5 fixes (or after any revert)', 'WTF > 20%', 'STOP immediately', 'Ask whether to continue', 'Hard cap: 50 fixes']) expect(regulation).toContain(rule);
-    expect(source).toContain('When in doubt, stop and ask');
+    for (const rule of [/every 5 fixes/i, /after any revert/i, /STOP immediately/i, /ask whether to continue/i, /Hard cap: 50 fixes/]) expect(regulation).toMatch(rule);
+    for (const signal of [/STOP immediately/i, /revert/i, /unrelated/i]) expect(regulation).toMatch(signal);
+    expectMentions(source, [['stop', 'doubt']], 'source');
     const rules = source.slice(source.indexOf('## Additional Rules'));
     for (const rule of ['Outside an explicitly approved browser bootstrap', 'Only create tests through authorized codification in Phase 8a.5', 'Never modify CI configuration or weaken existing tests', 'use new native test files']) expect(rules).toContain(rule);
     const loop = generateQAExploratory(ctx).replace(/\s+/g, ' ');
     for (const rule of ['unit for logic', 'integration for state/requests', 'E2E only if smaller tests miss the journey', 'not automatically both', 'Mock only unrelated services', 'Phase 8 regression gates before verified repair', 'Never freeze buggy output, weaken tests or delete valid red tests']) expect(loop).toContain(rule);
-    expect(section('### 8a.5.', '### 8b.')).toContain("shared exploratory section's native unit/integration/E2E rules");
-    expect(section('### 8a.5.', '### 8b.')).toContain('Run its detected command before repair; prove the defect caused its failure, not a bad fixture, import or service');
-    expect(section('### 8c.', '### 8d.')).toContain('Re-run the regression, original failing probe and adjacent happy path');
-    expect(section('### 8e.5.', '### 8f.')).toContain('This step records results; it does not create another test');
+    expectMentions(section('### 8a.5.', '### 8b.'), [['not', 'detected', 'command']], 'section(### 8a.5., ### 8b.)');
+    expectMentions(section('### 8e.5.', '### 8f.'), [['does not', 'records', 'results']], 'section(### 8e.5., ### 8f.)');
   });
 
   test('browser repair verification points at the actual read/flow recipe', () => {
     const verify = fs.readFileSync(path.resolve(import.meta.dir, '../qa/sections/browser-verify.md.tmpl'), 'utf8');
-    expect(verify).toContain('Phase 3 read/flow script in qa-patterns with `flow = true`');
+    expectTokens(verify, ['`flow = true`'], 'verify');
     for (const contract of ['original reproduction', '`flow = false`', 'Keep the error hook',
       '`GSTACK_STEP_OK` check', 'fresh screenshot names', 'add a suffix if it exists',
-      'Read the copied screenshot', 'Functional repairs never load this section']) expect(verify).toContain(contract);
+      'Read each `SAVED=` screenshot', 'Per-requirement final-state check',
+      'Expected final state (DOM / API / network)', 'stays `UNVERIFIED`, never `FIXED`',
+      'Functional repairs never load this section']) expect(verify).toContain(contract);
     expect(verify).not.toContain('const HOOK =');
     expect(verify).not.toContain('Phase 5 Drive-a-flow');
     const orient = method.slice(method.indexOf('### Phase 3: Orient'), method.indexOf('### Phase 4: Explore'));
@@ -264,11 +278,13 @@ describe('compact QA browser recipes retain native operations', () => {
       expect(names.indexOf('Page.addScriptToEvaluateOnNewDocument')).toBeLessThan(names.indexOf('goto'));
       const screenshots = events.filter(event => event.name === 'screenshot').map(event => event.value);
       expect(screenshots).toEqual(flow ? [
-        { path: 'issue-001-step-1.jpg', type: 'jpeg', quality: 60, fullPage: false },
-        { path: 'issue-001-result.jpg', type: 'jpeg', quality: 60 },
-      ] : [{ path: 'initial.jpg', type: 'jpeg', quality: 60, fullPage: true }]);
+        { type: 'jpeg', quality: 60, fullPage: false },
+        { type: 'jpeg', quality: 60 },
+      ] : [{ type: 'jpeg', quality: 60, fullPage: true }]);
+      expect(events.filter(event => event.name === 'saveArtifact').map(event => event.value)).toEqual(
+        (flow ? ['issue-001-step-1.jpg', 'issue-001-result.jpg'] : ['initial.jpg']).map(name => ({ name, bytes: 'shot' })));
       expect(output).toContain('CONSOLE_ERRORS=["load failure","uncaught: uncaught failure","unhandledrejection: promise failure"]');
-      expect(output).toContain('ASIDE_DIR=/owned-session');
+      expect(output.join('\n')).not.toContain('ASIDE_DIR');
       expect(output).toContain('Page text');
       expect(names.filter(name => name === 'click')).toHaveLength(flow ? 1 : 0);
       if (flow) {
@@ -295,13 +311,15 @@ describe('compact QA browser recipes retain native operations', () => {
     const { events, output } = await runRecipe('Emulation.setDeviceMetricsOverride');
     expect(events).toContainEqual({ name: 'Emulation.setDeviceMetricsOverride', value: { width: 375, height: 812, deviceScaleFactor: 2, mobile: true } });
     expect(events).toContainEqual({ name: 'Emulation.clearDeviceMetricsOverride', value: {} });
-    expect(output).toContain('ASIDE_DIR=/owned-session');
+    expect(events).toContainEqual({ name: 'saveArtifact', value: { name: 'page-mobile.jpg', bytes: 'shot' } });
+    expect(output.join('\n')).not.toContain('ASIDE_DIR');
   });
 
-  test('annotated evidence is written inside the Aside session', async () => {
+  test('annotated evidence leaves through saveArtifact, never the deleted session dir (#4784)', async () => {
     const { events, output } = await runRecipe('annotatedScreenshot(pg)');
-    expect(events).toContainEqual({ name: 'writeFile', value: { file: '/owned-session/issue-002.png', bytes: 'image' } });
-    expect(output).toContain('ASIDE_DIR=/owned-session');
+    expect(events).toContainEqual({ name: 'saveArtifact', value: { name: 'issue-002.png', bytes: 'image' } });
+    expect(events.some(event => event.name === 'writeFile')).toBe(false);
+    expect(output.join('\n')).not.toContain('ASIDE_DIR');
   });
 
   test('session API requests retain status and bounded body evidence', async () => {

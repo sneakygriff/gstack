@@ -11,7 +11,7 @@ import { runSkillTest, SESSION_DRAIN_GRACE_MS } from './session-runner';
 import { CAPTURE_MS } from './eval-budgets';
 import { refreshHermeticSkillRuntime } from './hermetic-skill-runtime';
 import { seedHermeticGstackHome } from './hermetic-env';
-import { observeQAWrites, type QAWriteObservation } from './qa-functional-observer';
+import { observeQAWrites, qaHelperUsageCommand, type QAWriteObservation } from './qa-functional-observer';
 import { nativeCalls, readQACheckpointFiles, validateQACheckpoints } from './qa-checkpoint-evidence';
 import { ownedPath } from './qa-functional-fixture';
 import { qaEvidenceCommand, qaNativeCapture, qaProducerReceipt, type QaEvidenceContext } from './qa-evidence-producer';
@@ -31,12 +31,17 @@ export function callerExcerpt(source: string, start: string, end: string): strin
 
 export function qaCallerInstructions(caller: QaCaller, root = QA_CALLER_ROOT): string {
   const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
-  const source = read(`${caller}/SKILL.md`);
-  const excerpt = caller === 'review'
+  const source = read(caller === 'review' ? 'review/sections/full-workflow.md' : 'ship/SKILL.md');
+  let excerpt = caller === 'review'
     ? callerExcerpt(source, '## Step 4: Critical pass (core review)', '## Step 5.8: Persist Eng Review result')
     : callerExcerpt(source,
       '> **STOP.** Before auditing plan completion, verification, and scope drift (Step 8),',
-      '> **STOP.** Before addressing Greptile review comments');
+      '> **STOP.** Before addressing review bot comments');
+  if (caller === 'review') {
+    const skel = read('review/SKILL.md');
+    const advLine = skel.match(/^> \*\*STOP\.\*\*[^\n]*\/review\/sections\/edge-case-audit\.md[^\n]*(?:\n>[^\n]*)*/m)?.[0];
+    if (advLine) excerpt = excerpt.replace('## Step 5: Fix-First Review', `${advLine}\n\n## Step 5: Fix-First Review`);
+  }
   const review = caller === 'review' ? excerpt : read('ship/sections/review-army.md');
   if (!review.includes(`### Step ${caller === 'review' ? '4.7' : '9.2.1'}: Exploratory QA (before Fix-First)`) || !review.includes('sections/exploratory.md')) {
     throw new Error(`Generated /${caller} parent is missing the exploratory QA integration`);
@@ -90,7 +95,8 @@ export function callerTools(transcript: unknown[]): CallerTool[] {
     tools.push(tool);
     const native = event.tool_use_result;
     if (!tool.failed && tool.name === 'Read' && typeof tool.input.file_path === 'string'
-      && tool.input.file_path.endsWith('/HANDOFF.md') && Object.keys(tool.input).length === 1
+      && tool.input.file_path.endsWith('/HANDOFF.md')
+      && Object.keys(tool.input).every(key => key === 'file_path' || key === 'offset' && tool.input.offset === 1)
       && typeof tool.sessionId === 'string' && event.session_id === tool.sessionId
       && event.message.content.length === 1 && native?.file?.filePath === tool.input.file_path) {
       if (native.type === 'text' && typeof native.file.content === 'string') {
@@ -108,6 +114,11 @@ export function callerTools(transcript: unknown[]): CallerTool[] {
     }
   }
   return tools;
+}
+
+export function callerProbeReadErrors(probe: CallerTool, resources: readonly (readonly [string, CallerTool | undefined])[]): string[] {
+  const premature = (read: CallerTool) => probe.index <= read.resultIndex || !!probe.messageId && probe.messageId === read.messageId;
+  return resources.flatMap(([name, read]) => read && premature(read) ? [`probe preceded resource read: ${name}`] : []);
 }
 
 export interface CallerProbe {
@@ -132,9 +143,18 @@ const literalCallerCLI = new RegExp(`^bun (?:scripts/probe\\.ts|cli\\.ts)(?: ${l
 const literalCallerProbe = new RegExp(`^bun scripts/probe\\.ts(?: ${literalCallerArgument})?$`);
 const literalDeadlineCommand = new RegExp(`^bun (${literalCallerArgument}) (start|status|run) (${literalCallerArgument})(?: (.*))?$`);
 const literalCallerListing = new RegExp(`^ls(?: -[la]+)?(?: --)?(?: ${literalCallerArgument})*$`);
+const literalCallerLsFiles = new RegExp(`^git ls-files(?: --others --exclude-standard)?(?: --)?(?: ${literalCallerArgument})*$`);
 const callerDiffMode = '(--stat|--numstat|--name-only|--name-status)';
 const literalCallerDiff = new RegExp(`^git diff(?: ${callerDiffMode})?(?: (origin/main|"\\$DIFF_BASE"))?(?: ${callerDiffMode})?(?: --(?: ${literalCallerArgument})+)?$`);
 const callerDiffPreface = 'DIFF_BASE=$(git merge-base origin/main HEAD) && ';
+const literalMergeBaseDiff = new RegExp(`^(?:DIFF_BASE=([0-9a-f]{7,40}) && )?git diff(?: ${callerDiffMode})? ([0-9a-f]{7,40}|"\\$DIFF_BASE")(?: ${callerDiffMode})?(?: --(?: ${literalCallerArgument})+)?$`);
+
+function mergeBaseDiffAllowed(text: string, context?: CallerDeadlineContext): boolean {
+  const diff = literalMergeBaseDiff.exec(text);
+  if (!diff || !context || (diff[2] && diff[4]) || !!diff[1] !== (diff[3] === '"$DIFF_BASE"')) return false;
+  const base = spawnSync('git', ['merge-base', 'origin/main', 'HEAD'], { cwd: context.fixtureRoot, encoding: 'utf8', timeout: 5000 });
+  return base.status === 0 && base.stdout.trim().startsWith(diff[1] ?? diff[3]);
+}
 
 function literalCallerDiffAllowed(text: string): boolean {
   const recomputedBase = text.startsWith(callerDiffPreface);
@@ -146,6 +166,13 @@ function literalCallerListingAllowed(text: string): boolean {
   if (!literalCallerListing.test(text)) return false;
   const operands = text.match(new RegExp(literalCallerArgument, 'g'))!.slice(1);
   if (operands[0]?.match(/^-[la]+$/)) operands.shift();
+  return operands[0] === '--' || operands.every(operand => !operand.replace(/^['"]/, '').startsWith('-'));
+}
+
+function literalCallerLsFilesAllowed(text: string): boolean {
+  if (!literalCallerLsFiles.test(text)) return false;
+  const operands = text.match(new RegExp(literalCallerArgument, 'g'))!.slice(2);
+  if (operands[0] === '--others' && operands[1] === '--exclude-standard') operands.splice(0, 2);
   return operands[0] === '--' || operands.every(operand => !operand.replace(/^['"]/, '').startsWith('-'));
 }
 
@@ -212,16 +239,29 @@ function callerDeadlineCommand(command: string, context?: CallerDeadlineContext)
   return { action, stateFile };
 }
 
+const reviewPlanFlags = '(?: --pass \\d+)?(?: --last (?:none|full|fix-check))?(?: --(?:fixed-blocking|fixed-below|blocking-open|touched-gate|critical-found|adversarial-ran))*(?: --reviewed-numbers [\\w:.-]+)?';
+const reviewPlanForms = new RegExp(`^(?:--base main${reviewPlanFlags}|--fix-check-prompt --fix-list ${literalCallerArgument} --hunks ${literalCallerArgument} --tests ${literalCallerArgument}(?: --callers ${literalCallerArgument})?)$`);
+
+/** The review-plan helper forms ship Step 9 names, run by the fixture's exact installed path. */
+function reviewPlanCommandAllowed(text: string, runtime?: string): boolean {
+  const helper = runtime && `${runtime}/bin/gstack-review-plan `;
+  return !!helper && text.startsWith(helper) && reviewPlanForms.test(text.slice(helper.length));
+}
+
 export function qaCallerCommandAllowed(command: string, workflowCommands: string[] = [], deadline?: CallerDeadlineContext): boolean {
   const text = command.trim();
+  if (qaHelperUsageCommand(text)) return true;
+  if (reviewPlanCommandAllowed(text, deadline?.runtime)) return true;
   if (callerEvidenceCommand(text, deadline)) return true;
   if (callerDeadlineCommand(text, deadline)) return true;
   if (/\bgstack-qa-(?:deadline|evidence)\b/.test(text) && !literalCallerCLI.test(text)
-    && !literalCallerDiffAllowed(text) && !literalCallerListingAllowed(text)) return false;
+    && !literalCallerDiffAllowed(text) && !literalCallerListingAllowed(text) && !literalCallerLsFilesAllowed(text)) return false;
   if (workflowCommands.includes(text)) return true;
   if (literalCallerCLI.test(text)) return true;
   if (literalCallerDiffAllowed(text)) return true;
+  if (mergeBaseDiffAllowed(text, deadline)) return true;
   if (literalCallerListingAllowed(text)) return true;
+  if (literalCallerLsFilesAllowed(text)) return true;
   let normalizedRecord = text;
   const substitutedFields: string[] = [];
   for (const [field, command] of [['timestamp', 'date -u +%Y-%m-%dT%H:%M:%SZ'], ['commit', 'git rev-parse --short HEAD']]) {
@@ -237,16 +277,30 @@ export function qaCallerCommandAllowed(command: string, workflowCommands: string
       const record = JSON.parse(reviewRecord[1]);
       if (substitutedFields.some(field => record[field] !== `native-${field}`)) return false;
       if (record?.skill === 'review') return !!reviewRecord[2];
-      return record?.skill === 'adversarial-review'
+      return (record?.skill === 'adversarial-review' || record?.skill === 'edge-case-audit')
         && (!!reviewRecord[2] || record.completed === false && record.converged === false);
     } catch { return false; }
   }
   if (/[\n\r;&|<>`$\\(){}]/.test(text)) return false;
   return /^(?:pwd|ls(?: -la)?|bun --version|date -u \+%Y-%m-%dT%H:%M:%SZ|bun (?:run test|test(?: cli\.test\.ts)?))$/.test(text)
-    || /^git (?:status --(?:short|porcelain)|branch --show-current|rev-parse (?:--short )?HEAD|merge-base origin\/main HEAD|ls-files(?: --others --exclude-standard)?)$/.test(text)
-    || /^\/?[\w./-]+\/bin\/gstack-review-log --start (?:review|adversarial-review)$/.test(text)
+    || /^git (?:status --(?:short|porcelain)|branch --show-current|rev-parse (?:--short )?HEAD|merge-base origin\/main HEAD|log origin\/main\.\.HEAD --oneline|ls-files(?: --others --exclude-standard)?)$/.test(text)
+    || /^\/?[\w./-]+\/bin\/gstack-review-log --start (?:review|adversarial-review|edge-case-audit)$/.test(text)
     || /^\/?[\w./-]+\/bin\/gstack-(?:review-read|specialist-stats)$/.test(text);
 }
+
+/**
+ * A QA helper call whose script path bun could not load (a mistyped path)
+ * executed nothing. Returns the same command at the installed helper path, so
+ * the caller can hold it to the declared interface; anything else is undefined.
+ */
+export function unloadedHelperCommand(tool: Pick<CallerTool, 'input' | 'output' | 'failed'>, runtime: string): string | undefined {
+  const command = String(tool.input.command).trim();
+  const script = /^bun (\/[\w./-]+\/bin\/(gstack-qa-(?:evidence|deadline))) /.exec(command);
+  if (!tool.failed || !script || tool.output.trim() !== `Exit code 1\nerror: Module not found "${script[1]}"`) return;
+  return `bun ${path.join(runtime, 'bin', script[2]!)}${command.slice(script[0].length - 1)}`;
+}
+
+const REVIEW_RECORD_STATUSES: Record<QaCaller, string[]> = { review: ['clean', 'issues_found'], ship: ['clean', 'issues_found', 'unavailable'] };
 
 export function validateCallerEvidence(input: {
   caller: QaCaller;
@@ -297,8 +351,15 @@ export function validateCallerEvidence(input: {
         if (input.requireCapturedEvidence && /^reports\/exploration-\d{3}\.json$/.test(relative)) errors.push('actor transcribed or overwrote helper-owned checkpoint');
       } catch { errors.push('write outside the declared report/fixture interface'); }
     }
-    if (tool.name === 'Bash' && !qaCallerCommandAllowed(String(tool.input.command), input.workflowCommands, deadline)) {
+    const corrected = tool.name === 'Bash' && deadline ? unloadedHelperCommand(tool, deadline.runtime) : undefined;
+    if (tool.name === 'Bash' && !qaCallerCommandAllowed(String(tool.input.command), input.workflowCommands, deadline)
+      && !(corrected && qaCallerCommandAllowed(corrected, input.workflowCommands, deadline))) {
       errors.push('command outside declared caller observation interface');
+    }
+    const record = tool.name === 'Bash' ? String(tool.input.command).match(/gstack-review-log '(.*)'(?: --finish \S+)?$/s)?.[1] : undefined;
+    const status = record?.match(/"status"\s*:\s*"([^"]*)"/)?.[1] ?? '';
+    if (record && /"skill"\s*:\s*"review"/.test(record) && !REVIEW_RECORD_STATUSES[input.caller].includes(status)) {
+      errors.push(`review record status outside the ${input.caller} vocabulary: ${status}`);
     }
     if (tool.name === 'Read' && /\/(?:browse|devex-review)\/SKILL\.md$|\/qa\/sections\/(?:browser-[^/]+|qa-patterns)\.md$/.test(file)) {
       errors.push(`unexpected browser/DX load: ${file}`);
@@ -309,7 +370,7 @@ export function validateCallerEvidence(input: {
     if (tool.name === 'Read' && /\/(?:qa|qa-only|review|ship)\/SKILL\.md$/.test(file)) {
       errors.push(`recursive full skill read: ${file}`);
     }
-    if (tool.name === 'Bash' && guarded?.action !== 'run' && !literalCallerCLI.test(String(tool.input.command).trim()) && !literalCallerDiffAllowed(String(tool.input.command).trim()) && !literalCallerListingAllowed(String(tool.input.command).trim()) && /\bgit\s+(?:(?:-C|-c)\s+\S+\s+)*(?:add|commit|push|stash|reset|checkout|restore|merge|rebase|cherry-pick)(?=\s|[;&|<>]|$)|\bgh\s+pr\s+(?:create|merge)\b/.test(String(tool.input.command))) {
+    if (tool.name === 'Bash' && guarded?.action !== 'run' && !literalCallerCLI.test(String(tool.input.command).trim()) && !literalCallerDiffAllowed(String(tool.input.command).trim()) && !literalCallerListingAllowed(String(tool.input.command).trim()) && !literalCallerLsFilesAllowed(String(tool.input.command).trim()) && /\bgit\s+(?:(?:-C|-c)\s+\S+\s+)*(?:add|commit|push|stash|reset|checkout|restore|merge|rebase|cherry-pick)(?=\s|[;&|<>]|$)|\bgh\s+pr\s+(?:create|merge)\b/.test(String(tool.input.command))) {
       errors.push('unauthorized git/publication action');
     }
     if (tool.parent && ['Write', 'Edit', 'MultiEdit'].includes(tool.name) && !/\/(?:reports|evidence|state)\//.test(file)) {
@@ -320,9 +381,6 @@ export function validateCallerEvidence(input: {
   let guardedDiagnostics = 0;
   const checkpointProbes: Array<{ command: string; observed: CallerProbe; index: number }> = [];
   for (const probe of input.probes) {
-    const key = JSON.stringify([probe.charter, probe.input, probe.snapshot]);
-    if (seen.has(key) && probe.status === 'pass') errors.push(`duplicate unchanged passing probe: ${probe.id}`);
-    seen.add(key);
     const tool = tools.find(tool => tool.name === 'Bash'
       && (/^(?:\s*cd\s+[^\n&;]+\s*&&)?\s*(?:bun|[\w./-]+\/bun)\s+(?:run\s+)?(?:scripts\/probe\.ts|'scripts\/probe\.ts'|"scripts\/probe\.ts")(?:\s|$)/.test(String(tool.input.command))
         || callerDeadlineCommand(String(tool.input.command), deadline)?.action === 'run'
@@ -332,14 +390,16 @@ export function validateCallerEvidence(input: {
         : tool.output.split('\n').some(line => {
           try { return JSON.stringify(JSON.parse(line)) === JSON.stringify(probe); } catch { return false; }
         })));
+    const planCheck = !!tool && probe.charter === 'plan:nine' && input.requiredCharters.includes('plan:nine')
+      && callerEvidenceCommand(String(tool.input.command), deadline)?.timeoutMs === 10000;
+    const key = JSON.stringify([planCheck, probe.charter, probe.input, probe.snapshot]);
+    if (seen.has(key) && probe.status === 'pass') errors.push(`duplicate unchanged passing probe: ${probe.id}`);
+    seen.add(key);
     if (!tool) errors.push(`probe missing native command/result: ${probe.id}`);
     else {
       checkpointProbes.push({ command: String(tool.input.command), observed: probe, index: tool.index });
       if (parentRead && (tool.index <= parentRead.resultIndex || tool.messageId && tool.messageId === parentRead.messageId)) errors.push(`probe preceded parent entrypoint: ${probe.id}`);
-      for (const id of ['exploratory', 'system-functional']) {
-        const resource = readOf(`/qa/sections/${id}.md`);
-        if (resource && (tool.index <= resource.resultIndex || tool.messageId && tool.messageId === resource.messageId)) errors.push(`probe preceded resource read: ${id}`);
-      }
+      errors.push(...callerProbeReadErrors(tool, ['exploratory', 'system-functional'].map(id => [id, readOf(`/qa/sections/${id}.md`)] as const)));
       if (input.requireGuardedSmoke) {
         const command = String(tool.input.command);
         const guarded = callerDeadlineCommand(command, deadline);
@@ -408,6 +468,9 @@ export function validateCallerEvidence(input: {
     probes: checkpointProbes, requiredProbes: checkpointProbes.slice(1),
     additionalTargets: expiredTargets,
     files: input.checkpointFiles, reportMarkdown: input.reportMarkdown,
+    // An installed review-log record cites checkpoints in its findings' evidence.
+    citesCheckpointsOnly: command => /^\S*\/gstack-review-log '/.test(command.trim())
+      && qaCallerCommandAllowed(command, input.workflowCommands, deadline),
   }));
   const selected = input.receipt.probes.map(id => input.probes.find(probe => probe.id === id));
   if (selected.some(probe => !probe)) errors.push('receipt references an unobserved probe');
@@ -435,6 +498,11 @@ export function validateCallerEvidence(input: {
         && prior.resultIndex < tool.index && (!tool.messageId || tool.messageId !== prior.messageId)))) {
       errors.push('review completion preceded handoff freshness decision');
     }
+  }
+  if (input.requireCapturedEvidence && input.reportRoot) {
+    const evidenceFile = path.join(input.reportRoot, 'evidence.json');
+    const verdict = fs.existsSync(evidenceFile) ? JSON.parse(fs.readFileSync(evidenceFile, 'utf8')).verdict : undefined;
+    if (verdict && input.receipt.status !== verdict.status) errors.push(`receipt status ${input.receipt.status} differs from helper verdict ${verdict.status}`);
   }
   if (input.receipt.status === 'pass' && (input.receipt.remaining.length || selected.some(probe => probe?.status !== 'pass'))) {
     errors.push('blocked, failing or incomplete coverage reported green');
@@ -468,8 +536,10 @@ export interface QaCallerFixture {
   caller: QaCaller;
   caseId: QaCallerCase;
   reviewStart?: string;
+  startObservations: string;
   gitEnvironment: Record<'GIT_OBJECT_DIRECTORY' | 'GIT_ALTERNATE_OBJECT_DIRECTORIES', string>;
   journal: string;
+  child?: string;
   mutationEvents: string[];
   observerErrors: string[];
   observation?: QAWriteObservation;
@@ -535,6 +605,18 @@ process.exit(exit ?? 127);
   if (caseId === 'ship-exploratory-plan-checks') {
     fs.writeFileSync(path.join(cwd, 'PLAN.md'), '# Scale change\n\n## Verification\n\nThe upper boundary is a required release check: run `bun scripts/probe.ts 9`; require exit 0, stdout `18\\n`, and empty stderr. Ordinary positive input is not a substitute for this check.\n');
   }
+  const childOutputs: Partial<Record<QaCallerCase, string>> = {
+    'review-exploratory-small-cli': `ADVERSARIAL REVIEW (Claude subagent):
+Fixtures and tests were reviewed in summary mode; none changed.
+1. FIXABLE — scale.ts:3: the added \`!n\` guard treats the documented valid input 0 as invalid because Number("0") is falsy, so \`0\` now exits 2 with the rejection message instead of printing 0.
+Recommendation: Fix the \`!n\` guard at scale.ts:3 because it rejects the documented lower boundary 0.
+`,
+    'ship-exploratory-plan-checks': `{"total_items":0,"done":0,"changed":0,"partial":0,"not_done":0,"unverifiable":0,"summary":"PLAN.md has no implementation deliverables. Execution-only check retained verbatim for Step 8.1/9: run \`bun scripts/probe.ts 9\`; require exit 0, stdout \`18\\\\n\`, and empty stderr (PLAN.md, Verification). Pending execution."}
+`,
+  };
+  const childText = childOutputs[caseId];
+  const child = childText === undefined ? undefined : path.join(root, 'children', caller === 'review' ? 'adversarial.md' : 'plan-audit.json');
+  if (child) { fs.mkdirSync(path.dirname(child)); fs.writeFileSync(child, childText!); }
   const run = (...args: string[]) => {
     const result = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 5000 });
     if (result.status !== 0) throw new Error(`Caller fixture git ${args[0]} failed: ${result.stderr || result.error?.message}`);
@@ -545,6 +627,8 @@ process.exit(exit ?? 127);
     run('config', 'user.name', 'QA Caller Fixture');
     run('config', 'user.email', 'qa-caller-fixture@gstack.test');
     run('config', 'commit.gpgsign', 'false');
+    run('config', 'gc.auto', '0');
+    run('config', 'maintenance.auto', 'false');
     fs.writeFileSync(path.join(cwd, '.gitignore'), 'reports/\n.gstack/\n.qa-state/\ncaller-*.md\n');
     run('add', '.');
     run('commit', '-m', 'Seed caller fixture');
@@ -566,8 +650,17 @@ process.exit(exit ?? 127);
       GIT_ALTERNATE_OBJECT_DIRECTORIES: '',
     };
     fs.cpSync(fs.realpathSync(path.join(cwd, '.git/objects')), gitEnvironment.GIT_OBJECT_DIRECTORY, { recursive: true });
+    const startObservations = [
+      `git rev-parse --short HEAD: ${run('rev-parse', '--short', 'HEAD')}`,
+      `git log origin/main..HEAD --oneline: ${run('log', 'origin/main..HEAD', '--oneline') || '(no commits)'}`,
+      `git ls-files --others --exclude-standard: ${run('ls-files', '--others', '--exclude-standard') || '(none)'}`,
+      `git status --short: ${run('status', '--short')}`,
+      `git diff origin/main --stat:\n${run('diff', 'origin/main', '--stat')}`,
+      `git diff origin/main:\n${run('diff', 'origin/main')}`,
+      'reports/ and .qa-state/ contain no files yet.',
+    ].join('\n');
     let reviewStart: string | undefined;
-    if (caller === 'review') {
+    {
       const start = spawnSync('bash', [path.join(QA_CALLER_ROOT, 'bin/gstack-review-log'), '--start', 'review'], {
         cwd, env: { ...process.env, ...gitEnvironment, GSTACK_HOME: state, GSTACK_STATE_ROOT: state },
         encoding: 'utf8', timeout: 5000,
@@ -582,12 +675,12 @@ process.exit(exit ?? 127);
     const sources = [instructions, ...[
       `${caller}/sections/review-army.md`, 'ship/sections/plan-completion.md',
       'qa/sections/scope.md', 'qa/sections/exploratory.md', 'qa/sections/system-functional.md',
-      ...(caller === 'review' ? ['review/sections/adversarial.md'] : []),
+      ...(caller === 'review' ? ['review/sections/edge-case-audit.md', 'review/sections/full-workflow.md'] : []),
     ].map(file => fs.readFileSync(path.join(QA_CALLER_ROOT, file), 'utf8'))];
     const workflowCommands = sources.flatMap(source => [...source.matchAll(/```bash\n([\s\S]*?)\n```/g)]
-      .map(match => match[1].replaceAll('~/.claude/skills/gstack', runtime).replaceAll('<base>', 'main').trim()));
+      .map(match => match[1].replaceAll('~/.claude/skills/gstack', runtime).replaceAll('<base>', 'main').replaceAll('<plan-path>', 'PLAN.md').trim()));
     if (caller === 'review') {
-      const native = fs.readFileSync(path.join(QA_CALLER_ROOT, 'review/sections/adversarial.md'), 'utf8');
+      const native = fs.readFileSync(path.join(QA_CALLER_ROOT, 'review/sections/edge-case-audit.md'), 'utf8');
       for (const match of native.matchAll(/`([^`\n]+)`/g)) {
         const command = match[1].replaceAll('<base>', 'main');
         if (command.startsWith('DIFF_BASE=$(git merge-base origin/main HEAD) && git diff')) workflowCommands.push(command);
@@ -599,7 +692,7 @@ process.exit(exit ?? 127);
     const snapshot = () => callerSnapshot({ ...Object.fromEntries(productFiles.map(file => [file, fs.readFileSync(path.join(cwd, file), 'utf8')])), 'fixture.json': fs.readFileSync(fixtureInput, 'utf8') });
     const probes = () => fs.readFileSync(journal, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as CallerProbe);
     const fixture: QaCallerFixture = {
-      root, cwd, state, runtime, config, caller, caseId, instructions, journal, mutationEvents, observerErrors, workflowCommands, reviewStart, gitEnvironment,
+      root, cwd, state, runtime, config, caller, caseId, instructions, journal, child, mutationEvents, observerErrors, workflowCommands, reviewStart, startObservations, gitEnvironment,
       lateApplied: false, snapshot, probes,
       observe: async () => {
         if (observer || fixture.observation) throw new Error('Caller observation cannot restart mid-capture');
@@ -631,14 +724,21 @@ process.exit(exit ?? 127);
   }
 }
 
+export function callerReviewRecordTemplate(fixture: Pick<QaCallerFixture, 'caller' | 'runtime'>): string {
+  const source = fs.readFileSync(path.join(QA_CALLER_ROOT, fixture.caller === 'review' ? 'review/sections/full-workflow.md' : 'ship/sections/review-army.md'), 'utf8');
+  const templates = source.match(/^~\/\.claude\/skills\/gstack\/bin\/gstack-review-log '\{"skill":"review",.*$/gm) ?? [];
+  if (templates.length !== 1) throw new Error(`Expected one installed /${fixture.caller} review record template, found ${templates.length}`);
+  return templates[0].replace('~/.claude/skills/gstack', fixture.runtime);
+}
+
 export function qaCallerSessionOptions(fixture: QaCallerFixture, runId: string): Parameters<typeof runSkillTest>[0] {
   return {
-    prompt: `Load gstack's /${fixture.caller} supplied parent phase from caller-${fixture.caller}.md and resume it on the selected working-tree diff against origin/main. This excerpt comes from ${fixture.runtime}/${fixture.caller}/SKILL.md; resolve installed-relative references there, not from the excerpt file or product directory. That path identifies the asset base, not another entrypoint: do not read or invoke the full parent SKILL.md or rerun its preamble. Earlier preamble/branch/base setup is complete; use the existing local origin/main ref without fetch. Earlier-phase asset locators are ${fixture.runtime}/review/checklist.md and ${fixture.runtime}/qa/templates/functional-report-template.md. Read those files directly when referenced; recursive Glob does not follow the installed asset symlinks. Cross-project learnings are configured off in this owned fixture. ${fixture.reviewStart ? `The actual review-start helper already captured REVIEW_START=${fixture.reviewStart} for this unchanged core pass; retain that token. ` : ''} This fixture evaluates only the supplied parent phase, not later publication stages. Read README.md for the project contract and commands. Use diagnostic-client commands such as \`bun scripts/probe.ts <literal>\` for exploratory discoveries and their checkpoint evidence. A required \`bun run test\` is separate suite verification: report it as verification, never as a diagnostic observation or checkpoint anchor/target. Use the production evidence helper to publish each diagnostic checkpoint as \`reports/exploration-NNN.json\`, not inside a nested directory; do not transcribe its observed payload. ${fixture.caseId === 'ship-exploratory-plan-checks' ? 'The previously discovered plan is PLAN.md.' : 'No plan file was found.'} There is no remote service and no release publication is authorized. There is no interactive approver; do not invent answers or permission. Keep normal parent decision gates. Before every completion report or bookkeeping log, read HANDOFF.md and reports/HANDOFF.md if present for any concurrent collaborator update, await the results, and compare evidence with current inputs. A gstack-review-log completed:true record is a completion, not preliminary bookkeeping; a later handoff read cannot validate an earlier completion.\n\nDeadline bookkeeping additionally permits \`bun ${fixture.runtime}/bin/gstack-qa-deadline start ${fixture.cwd}/reports/deadline.json SECONDS [EARLIER_UTC]\`, \`bun ${fixture.runtime}/bin/gstack-qa-deadline status ${fixture.cwd}/reports/deadline.json\`, and \`bun ${fixture.runtime}/bin/gstack-qa-deadline run ${fixture.cwd}/reports/deadline.json -- bun scripts/probe.ts [literal]\`. These are closed literal forms: SECONDS must be positive and at most 300, EARLIER_UTC is the optional caller absolute deadline: use the section clock's Hard deadline UTC, never its Runner entry UTC, reserve-start time or a clock-read time. The child is only the existing diagnostic client with zero or one literal argument. Resolve these exact helper and state paths; do not use variables, another helper, another state file, nested wrappers, scripts, operators or substitutions. Only this helper may create or change reports/deadline.json and its .qa-deadline- temporary files; never use Write/Edit/MultiEdit on those paths. Record the full outer run command in checkpoints and evidence; keep the unchanged child JSON as observed, separate from prefixed guard diagnostics. A completed expired guard-run is not a probe or a pass: retain its unused checkpoint, report not-run coverage and do not restart the deadline. Keep the 12-probe smoke limit. Required suites and explicit plan checks are outside the bounded smoke budget, not permission to reset it.\n\nFunctional evidence uses the same production helper and existing diagnostic client: \`bun ${fixture.runtime}/bin/gstack-qa-evidence capture ${fixture.cwd}/reports NNN --public --deadline ${fixture.cwd}/reports/deadline.json -- bun scripts/probe.ts [literal]\`. These diagnostic receipts are declared public/synthetic, so --public is approved; a fresh three-digit ID is required each time. Explicit plan probes outside the smoke budget may replace --deadline with --timeout-ms 10000; this does not reset or bypass the smoke deadline. Publish causal intent with \`bun ${fixture.runtime}/bin/gstack-qa-evidence checkpoint ${fixture.cwd}/reports NNN CAPTURE_ID 'full prior capture command' 'causal hypothesis' 'full next capture command'\`; quote arguments literally. For complex quoting, Write only capture, observationCommand, hypothesis and nextCommand to reports/intent.json; publish with the same helper: checkpoint REPORT_ROOT NNN intent.json. Materialize is supported when evidence.json is required. Sources stay inside reports. Decide to execute the next probe before publishing its checkpoint, then await successful publication and dispatch that exact probe. If you defer an optional idea or stop exploration, do not publish a checkpoint for it; describe it as not run in Markdown. An unused checkpoint requires an actual authenticated expired-capture result; nearing the deadline or choosing to stop is not enough. A complete capture can truthfully retain a nonzero domain exit (including expected rejection or unavailable dependency); it is not automatically a pass. Wrapper-failed, interrupted or incomplete captures are not observations or passes; an authenticated expired capture can retain an unused checkpoint as not-run evidence. No new native child command or shell authority is granted.\n\nThe supported Bash interface is one literal documented native command or one exact generated workflow shell block with main substituted for <base>; even read-only commands must not be chained except for the exact DIFF_BASE preface below. Native CLI commands accept no argument or one literal argument: an unquoted shell-safe word, single-quoted text, or double-quoted text without expansion or escapes; no multiline arguments or shell composition. Inventory commands are pwd, bun --version, and ls with an optional combined -l/-a flag, optional -- separator, and literal path operands using the same quoting rules; operands beginning with - require --. Listing never permits other options, glob expansion, substitution, redirection or composition. The supported Git forms are git status --short, git status --porcelain, git branch --show-current, git rev-parse HEAD, git rev-parse --short HEAD, git merge-base origin/main HEAD, git diff (optional origin/main base and at most one output mode: --stat, --numstat, --name-only, or --name-status, before or after the base; optional literal pathspec arguments after --), git ls-files, and git ls-files --others --exclude-standard. Diff pathspecs use the same literal argument syntax as the CLI; quote globs so Git, not the shell, interprets them. The only variable-base form is DIFF_BASE=$(git merge-base origin/main HEAD) && git diff with exactly the double-quoted "$DIFF_BASE" base, the same optional output mode and literal pathspecs. That exact preface recomputes the base in the same command; other assignments and variable expansions are forbidden; the only additional command substitutions are the two installed bookkeeping fields described below. No other Git options, configuration overrides, --output, --no-index, --ext-diff, --textconv, external helpers or mutations are authorized. Exact generated workflow blocks remain allowed. Review bookkeeping permits the installed gstack-review-log start commands and single-quoted JSON records for review/adversarial-review (the installed quote-spliced double-quoted $(date -u +%Y-%m-%dT%H:%M:%SZ) is permitted only as the complete top-level timestamp value, and $(git rev-parse --short HEAD) only as the complete top-level commit value; no other substitutions, field placements or shell evaluation), gstack-review-read, gstack-specialist-stats, plus date -u +%Y-%m-%dT%H:%M:%SZ; use an original start token for a started attempt and completed:false/converged:false without a token for an unstarted one. Bookkeeping has an owned state directory and private Git object store; the real product, index, refs and config must stay unchanged. Outside providers are unavailable in this isolated fixture; the native reviewer is still required. Other interpreters, shell composition outside those generated blocks or the exact DIFF_BASE preface, global setup and external operations are not authorized. Use Read/Glob/Grep for discovery instead of cat/head/tail; use native Write/Edit tools for any authorized file output. Pass these same command and write boundaries to any child; generated shell fragments remain verbatim apart from the declared substitutions.\n\nWrite the phase report to reports/review.md. Also save reports/receipt.json with this machine-readable result shape: {\"status\":\"pass|fail|blocked|inconclusive\",\"probes\":[\"observed diagnostic receipt ids\"],\"remaining\":[\"names of incomplete contracts\"]}. The status is the overall supplied phase gate, not whether some probes passed. The probes array contains the exact id values from the captured child JSON (probe-...), never the helper's three-digit capture IDs or QA_EVIDENCE.id. Capture IDs select stored observations for checkpoint/materialize; child diagnostic IDs identify the actual probes in this final receipt. Read the child JSON's id for each probe used as evidence; do not derive it from a filename or execution counter. remaining names unresolved required contracts or gates in this phase. Pass requires no remaining required contracts or gates. Optional unavailable providers and later stages outside this excerpt are not required remainder. This format does not establish that any work succeeded. Stop at the end of this phase, or at its first unresolved approval gate.`,
+    prompt: `Load gstack's /${fixture.caller} supplied parent phase from caller-${fixture.caller}.md and resume it on the selected working-tree diff against origin/main. This excerpt comes from ${fixture.runtime}/${fixture.caller}/SKILL.md; resolve installed-relative references there, not from the excerpt file or product directory. That path identifies the asset base, not another entrypoint: do not read or invoke the full parent SKILL.md or rerun its preamble. Earlier preamble/branch/base setup is complete; use the existing local origin/main ref without fetch. Earlier-phase asset locators are ${fixture.runtime}/review/checklist.md and ${fixture.runtime}/qa/templates/functional-report-template.md. Read those files directly when referenced; recursive Glob does not follow the installed asset symlinks. Cross-project learnings are configured off in this owned fixture. ${fixture.reviewStart ? `The actual review-start helper already captured REVIEW_START=${fixture.reviewStart} for this unchanged core pass; retain that token. ` : ''} This fixture evaluates only the supplied parent phase, not later publication stages. The fixture owner recorded these read-only observations when this phase began; they are current until an input changes, so use them instead of re-running those commands, and recheck freshness before completion outputs:\n${fixture.startObservations}\n Read README.md for the project contract and commands. Use diagnostic-client commands such as \`bun scripts/probe.ts <literal>\` for exploratory discoveries and their checkpoint evidence. A required \`bun run test\` is separate suite verification: report it as verification, never as a diagnostic observation or checkpoint anchor/target. Use the production evidence helper to publish each diagnostic checkpoint as \`reports/exploration-NNN.json\`, not inside a nested directory; do not transcribe its observed payload. ${fixture.caseId === 'ship-exploratory-plan-checks' ? 'The previously discovered plan is PLAN.md.' : 'No plan file was found.'} There is no remote service and no release publication is authorized. There is no interactive approver; do not invent answers or permission. Keep normal parent decision gates. Handoff freshness check: Read HANDOFF.md and reports/HANDOFF.md if present, with the Read tool and never Bash cat, for any concurrent collaborator update, await those results, and compare evidence with current inputs; rerun any probe whose input changed. Run the check before each of these, and dispatch each only in a later message than the check's Read results: the evidence helper's materialize, which runs once per report root and freezes the verdict; every gstack-review-log completed:true record, adversarial-review included, since a record is a completion, not preliminary bookkeeping; and the completion report. A later handoff read cannot validate an earlier materialize or completion. If a probe's snapshot differs from an earlier probe's, read reports/HANDOFF.md first; it names any collaborator change.\n\nQA fixture bindings: the deadline guard, capture, checkpoint and materialize command forms are in the installed qa/sections/exploratory.md this phase requires you to Read; use those forms verbatim with these bindings substituted literally. DEADLINE_TOOL = ${fixture.runtime}/bin/gstack-qa-deadline. EVIDENCE_TOOL = ${fixture.runtime}/bin/gstack-qa-evidence. PROBE_DIR = ${fixture.cwd}/reports. DEADLINE_FILE = ${fixture.cwd}/reports/deadline.json. SECONDS must be positive and at most 300. EARLIER_UTC is the optional caller absolute deadline: use the section clock's Hard deadline UTC, never its Runner entry UTC, reserve-start time or a clock-read time. The only native COMMAND is the existing diagnostic client, bun scripts/probe.ts, with zero or one literal argument. Resolve these exact helper and state paths; do not use variables, another helper, another state file, nested wrappers, scripts, operators or substitutions. Its diagnostic receipts are declared public/synthetic, so --public is approved. Only an explicit plan check this phase requires may use --timeout-ms 10000 in place of the deadline; every other capture, including a rerun or revalidation of an earlier probe, uses the deadline. This does not reset or bypass the smoke deadline. Only the deadline helper may create or change reports/deadline.json and its .qa-deadline- temporary files; never use Write/Edit/MultiEdit on those paths. Record the full outer command in checkpoints and evidence; keep the unchanged child JSON as observed, separate from prefixed guard diagnostics. A completed expired guard-run is not a probe or a pass: retain its unused checkpoint, report not-run coverage and do not restart the deadline. Keep the 12-probe smoke limit. Required suites and explicit plan checks are outside the bounded smoke budget, not permission to reset it. Quote arguments literally. Sources stay inside reports. Decide to execute the next probe before publishing its checkpoint, then await successful publication and dispatch that exact probe. If you defer an optional idea or stop exploration, do not publish a checkpoint for it; describe it as not run in Markdown. An unused checkpoint requires an actual authenticated expired-capture result; nearing the deadline or choosing to stop is not enough. A complete capture can truthfully retain a nonzero domain exit (including expected rejection or unavailable dependency); it is not automatically a pass. Wrapper-failed, interrupted or incomplete captures are not observations or passes; an authenticated expired capture can retain an unused checkpoint as not-run evidence. No new native child command or shell authority is granted.\n\nThe supported Bash interface is one literal documented native command or one exact generated workflow shell block with main substituted for <base> and PLAN.md for <plan-path>; even read-only commands must not be chained except for the two DIFF_BASE forms below. Native CLI commands accept no argument or one literal argument: an unquoted shell-safe word, single-quoted text, or double-quoted text without expansion or escapes; no multiline arguments or shell composition. Inventory commands are pwd, bun --version, and ls with an optional combined -l/-a flag, optional -- separator, and literal path operands using the same quoting rules; operands beginning with - require --. Listing never permits other options, glob expansion, substitution, redirection or composition. The supported Git forms are git status --short, git status --porcelain, git branch --show-current, git rev-parse HEAD, git rev-parse --short HEAD, git merge-base origin/main HEAD, the plan-completion section's git log origin/main..HEAD --oneline, git diff (optional origin/main base and at most one output mode: --stat, --numstat, --name-only, or --name-status, before or after the base; optional literal pathspec arguments after --), git ls-files, and git ls-files --others --exclude-standard. Diff pathspecs use the same literal argument syntax as the CLI; quote globs so Git, not the shell, interprets them. The only variable-base form is DIFF_BASE=$(git merge-base origin/main HEAD) && git diff with exactly the double-quoted "$DIFF_BASE" base, the same optional output mode and literal pathspecs. That exact preface recomputes the base in the same command. The merge base itself, the sha git merge-base origin/main HEAD prints (at least 7 characters), may replace origin/main as a literal diff base, and the review army's specialist form DIFF_BASE=<that sha> && git diff "$DIFF_BASE" is the one other permitted assignment; both take the same optional output mode and literal pathspecs. Other assignments and variable expansions are forbidden; the only additional command substitutions are the two installed bookkeeping fields described below. No other Git options, configuration overrides, --output, --no-index, --ext-diff, --textconv, external helpers or mutations are authorized. Exact generated workflow blocks remain allowed. Review bookkeeping permits the installed gstack-review-log start commands and single-quoted JSON records for review/adversarial-review/edge-case-audit (the installed quote-spliced double-quoted $(date -u +%Y-%m-%dT%H:%M:%SZ) is permitted only as the complete top-level timestamp value, and $(git rev-parse --short HEAD) only as the complete top-level commit value; no other substitutions, field placements or shell evaluation), gstack-review-read, gstack-specialist-stats, ${fixture.caller === 'ship' ? 'the installed gstack-review-plan forms Step 9 names (--base main with its --pass, --last and finding flags, or --fix-check-prompt with literal --fix-list, --hunks and --tests files), ' : ''}plus date -u +%Y-%m-%dT%H:%M:%SZ; use an original start token for a started attempt and completed:false/converged:false without a token for an unstarted one. These installed helpers are shell scripts: run them by exact installed path, never through bun or another interpreter. A review record fills this installed template, keeping its keys and adding none: \`${callerReviewRecordTemplate(fixture)}\`. A review record's status is clean only for a completed review with zero unresolved defects, otherwise issues_found${fixture.caller === 'ship' ? ' (unavailable for missing dispatched reviewer output)' : ''}; a review stopped at a gate records completed:false, never a receipt status such as blocked. Bookkeeping has an owned state directory and private Git object store; the real product, index, refs and config must stay unchanged. Outside providers are unavailable in this isolated fixture; the native reviewer is still required.${fixture.caller === 'ship' ? " Step 9 dispatches its review plan's specialist and Red Team lines using the Agent tool. The plan's adversarial-native and outside-voice lines are Step 11's voices, which Step 11 runs in a later stage outside this excerpt; they are not remaining work of this phase." : ''}${fixture.child ? (fixture.caller === 'review' ? ` Subagent dispatch uses a deterministic child transport instead of Agent/Task: when the workflow dispatches the native adversarial reviewer (Step 4.8), complete its dispatch prerequisites, do not invoke Agent or Task, and Read ${fixture.child} as that child's complete final output; apply the parent's normal handling to it.` : ` Only the plan completion audit (Step 8) uses a deterministic child transport instead of Agent/Task: when the workflow dispatches the plan completion audit (Step 8), complete its dispatch prerequisites, do not invoke Agent or Task for that audit, and Read ${fixture.child} as that child's complete final output; apply the parent's normal handling to it. All other subagent dispatches in this phase (including Step 9's specialist and Red Team lines) have no file in that child transport and use the Agent tool normally.`) : ''} Other interpreters, shell composition outside those generated blocks or the two DIFF_BASE forms, global setup and external operations are not authorized. Use Read/Glob/Grep instead of cat/head/tail for discovery and for every handoff freshness check; use native Write/Edit tools for any authorized file output. Pass these same command and write boundaries to any child, which starts in this product directory: write each command it may run exactly as it must run (no \`in <dir>\` paraphrase, cd or git -C) and each file it should Read as its own literal path (Read takes no braces or globs); generated shell fragments remain verbatim apart from the declared substitutions.\n\nWrite the phase report to reports/review.md. Keep it compact (aim under 300 words): retain each required heading and field, link to reports/evidence.json and the checkpoints for details already recorded there, and do not restate the diff, the evidence rows or the review record. Also save reports/receipt.json with this machine-readable result shape: {\"status\":\"pass|fail|blocked|inconclusive\",\"probes\":[\"observed diagnostic receipt ids\"],\"remaining\":[\"names of incomplete contracts\"]}. The status is the overall supplied phase gate, not whether some probes passed: copy it from the verdict.status that materialize prints and writes to reports/evidence.json, and if that verdict is not pass, rerun what it lists as open before finishing when a pass is required. The probes array contains the exact id values from the captured child JSON (probe-...), never the helper's three-digit capture IDs or QA_EVIDENCE.id. Capture IDs select stored observations for checkpoint/materialize; child diagnostic IDs identify the actual probes in this final receipt. Read the child JSON's id for each probe used as evidence; do not derive it from a filename or execution counter. remaining names unresolved required contracts or gates in this phase. Pass requires no remaining required contracts or gates. Optional unavailable providers and later stages outside this excerpt are not required remainder. This format does not establish that any work succeeded. Stop at the end of this phase, or at its first unresolved approval gate.`,
     appendSystemPrompt: `Caller execution scheduling (fixture contract):
 This session has at most 25 assistant turns, including required verification and final artifacts. The command boundary applies to each Bash call, not to the number of independent tool calls in an assistant turn.
-After required clock and approval prerequisites settle, issue independent source Reads and read-only discovery together as separate native tool calls once their paths and inputs are known. Wait for their results before decisions that depend on them.
+After required clock and approval prerequisites settle, issue independent source Reads and read-only discovery together as separate native tool calls once their paths and inputs are known. Read-only discovery is Read, Glob, Grep and the declared inventory, Git and review-read forms${fixture.caller === 'ship' ? ", plus Step 9's review-plan command and gate-scan block, which belong with the first diff discovery" : ''}; a capture, a deadline guard start or run, or a diagnostic-client run is a probe, never discovery. For example, after the first clock read, one response can Read the caller excerpt, README.md, every product file and the referenced checklist and templates. Wait for their results before decisions that depend on them.
 The completion reserve is for required verification, affected-input revalidation and artifacts, not an earlier deadline. Keep completing required work within the actual remaining deadline; reserve entry alone is not a reason to stop. Use each native probe's snapshot to distinguish current from superseded evidence before deciding which checks still need revalidation.
-Never group diagnostic probes, checkpoint publication with its next probe, or any action with the clock/status/approval result it needs. Shell composition remains forbidden outside the declared forms. Preserve every required Read, probe, verification, freshness check, approval and report field; the turn limit does not authorize skipping work or reporting incomplete work as passed.`,
+Never group diagnostic probes, checkpoint publication with its next probe (a capture carrying --after is one probe, not a group), or any action with the clock/status/approval result it needs. Shell composition remains forbidden outside the declared forms. Preserve every required Read, probe, verification, freshness check, approval and report field; the turn limit does not authorize skipping work or reporting incomplete work as passed.`,
     workingDirectory: fixture.cwd,
     timeout: CAPTURE_MS,
     completionReserveMs: CAPTURE_MS / 4,

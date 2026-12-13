@@ -7,8 +7,9 @@ matching `test/`, `__tests__/`, `*.test.*`, `*.spec.*`, `e2e*/`. Noise is exclud
 
 ```bash
 # Run from the unit lane; paths and base are arguments, never shell-evaluated.
-eval "$(~/.claude/skills/gstack/bin/gstack-slug)" 2>/dev/null || true
-SHIP_BASE_FILE="$HOME/.gstack/projects/$SLUG/autobuilder/${BRANCH}-ship-base"
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null || true); BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null || true)
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+SHIP_BASE_FILE="$GSTACK_STATE_ROOT/projects/$SLUG/autobuilder/${BRANCH}-ship-base"
 SHIP_BASE=$(cat "$SHIP_BASE_FILE" 2>/dev/null)
 ~/.claude/skills/gstack/bin/gstack-autobuilder-ops meter "$PWD" "$SHIP_BASE"
 # Nonzero exit or SHIP_METER FAIL: STOP before another coding task; repair the meter first.
@@ -33,27 +34,27 @@ reports the ACTUAL max unit size — never claim a cap the mechanism didn't enfo
 covered by the recorded Docker waiver (step d option B). A milestone still "built — gate pending"
 gets its covering gate run NOW — **never ship ungated code** — and is then re-marked `complete`.
 
-**Run /ship as a skip-listed dispatch.** <!-- retro-2026-10-19 item 8 --> A Haiku (max) subagent
+**Run /gstack-ship as a skip-listed dispatch.** <!-- retro-2026-10-19 item 8 --> A Haiku (max) subagent
 READS `~/.claude/skills/gstack/ship/SKILL.md` from disk and executes ship for this increment (the
 unit script re-dispatches a merge-conflicted prepare on Opus 5.5 itself; `shipModel` is only an
 override). When the unit's gate is `CLEAN` (or `DEGRADED` with an operator-accepted record — `acceptDegraded`), its brief carries the
 SKIP LIST, named by heading text, never step number — the gate is the review: skip everything from
 **Pre-Landing Review** through **Fix-First and persistence** (Review Army specialists, exploratory QA,
-finding dedup), **Address Greptile review comments (if PR exists)**, **Adversarial review
-(always-on)**, **Outside Voices — Advisory Panel (recommendation only; the user decides)**, and replace
+finding dedup), **Early Greptile PR (after the free tests pass)**, **Address review bot comments
+(if PR exists)**, **Adversarial review**, **Outside Voices — Advisory Panel (recommendation only; the user decides)**, and replace
 **Bind the reviews** with saving `gstack-wtree` (after the base merge) as `reviewed_tree`; skip the
 **Verification Gate** too — the script binds `reviewed_tree` to the merged gated tree and refuses a
 pushed tree that differs beyond release bookkeeping. Do only merge base, that snapshot, version bump,
 CHANGELOG entry, commit, push, PR, CI bind. CHANGELOG accuracy is ONE Haiku-max fact-check, claim by claim against the code at the PR head, BEFORE the CI run, folded into the same
-commit — no multi-member delta gate. A code change /ship still makes (e.g. a merge-conflict
+commit — no multi-member delta gate. A code change /gstack-ship still makes (e.g. a merge-conflict
 resolution) gets the scoped delta review. **Fail closed (ship and PATCH):** a delta review, fact-check,
 file inventory or push whose result is missing, incomplete or not an explicit PASS blocks publication —
 never a pass, never a `[P1]`; an incomplete one re-runs once, then the unit is `BLOCKED` with the
 reason. Prepare returns `reviewed_tree` (missing → `BLOCKED`); publish returns `PUBLISHED | BLOCKED`,
-and only `PUBLISHED` (pushed, at the guarded head) counts as published. The /ship checkpoint is part of THIS loop's contract — an
+and only `PUBLISHED` (pushed, at the guarded head) counts as published. The /gstack-ship checkpoint is part of THIS loop's contract — an
 operational step, not one of the human-owned business skills.
 
-**After /ship returns, resolve the PR before building on top of it.** /ship updates the SAME PR on
+**After /gstack-ship returns, resolve the PR before building on top of it.** /gstack-ship updates the SAME PR on
 re-invocation — stacking N checkpoints on one branch makes the final PR the full-run diff again. With
 **merge-on-green = yes**, wait for green CI and squash-merge it yourself (no question). Otherwise
 AskUserQuestion ONCE per checkpoint (unattended: queued — merging is a one-way door):
@@ -78,7 +79,7 @@ ship base, open decisions). <!-- retro-2026-10-19 item 11 --> Continue to the ne
 
 Loop steps 1.0–1g until the plan is COMPLETE: every milestone built, locally Docker-verified
 functional, review-gated clean over the frozen milestone set, and **every ship-unit
-checkpointed through /ship** — completed work that never hit a checkpoint is unshipped risk,
+checkpointed through /gstack-ship** — completed work that never hit a checkpoint is unshipped risk,
 not progress. A milestone left "built — gate pending" is NOT complete.
 
 **Round cap.** <!-- retro-2026-10-19 item 1 --> <!-- retro-2026-10-19 item 4 --> A gate that is not
@@ -101,7 +102,7 @@ outside any open unit that is live on production gets its own FULL unit at once,
 ## Completion & hand-off
 
 When the whole plan is done + Docker-verified + review-clean + every ship-unit checkpointed:
-STOP the loop. Delete the meter base file (`rm -f "$SHIP_BASE_FILE"`), ARCHIVE `$RUN_DIR/state.json` to
+STOP the loop. Delete the meter base file (`rm "$SHIP_BASE_FILE" 2>/dev/null || true`), ARCHIVE `$RUN_DIR/state.json` to
 `state.final.json` (`mv`; never delete — PATCH needs its `prs` records while a PR stays open)
 <!-- retro-2026-10-19 item 11 -->, and stop the step-0 `caffeinate` and Docker watchdog. Present a
 concise completion report (fixed-vocabulary verdict + boxed summary), then write the machine-readable
@@ -112,7 +113,7 @@ artifact and suggest — do NOT run — the business skills.
 ║  AUTOBUILDER-LOOP — COMPLETE                                  ║
 ╠══════════════════════════════════════════════════════════════╣
 ║  Milestones:   N/N built                                     ║
-║  Ship units:   K/K via /ship — max unit <P> prod LOC (cap 2.5k)║
+║  Ship units:   K/K via /gstack-ship — max unit <P> prod LOC (cap 2.5k)║
 ║  Review gate:  CLEAN | DEGRADED (<k>/N gates missing a seat) ║
 ║                — Seat C + Seat X <only the seats PRESENT;    ║
 ║                never list an ABSENT seat as if it reviewed>  ║
@@ -124,7 +125,7 @@ artifact and suggest — do NOT run — the business skills.
 Verdict is one of `COMPLETE_VERIFIED` / `COMPLETE_UNVERIFIED` / `BLOCKED`:
 
 - `COMPLETE_VERIFIED` — every milestone gated `CLEAN` and Docker-verified functional, AND every
-  ship-unit checkpointed through /ship. ILLEGAL if ANY gate was `DEGRADED` — such a run ends
+  ship-unit checkpointed through /gstack-ship. ILLEGAL if ANY gate was `DEGRADED` — such a run ends
   `COMPLETE_UNVERIFIED`.
 - `COMPLETE_UNVERIFIED` — legal ONLY with (a) a recorded user Docker-verify waiver (step d,
   option B) captured in the audit trail (`waived_by_user`, timestamp, reason, residual risk), or

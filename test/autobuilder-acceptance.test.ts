@@ -24,7 +24,9 @@ function fixture(source = "import {test,expect} from 'bun:test';import {answer} 
   return { root, plan, planPath, save };
 }
 function run(...args: string[]) {
-  const child = Bun.spawnSync([process.execPath, command, ...args], { stdout: 'pipe', stderr: 'pipe', timeout: 20_000 });
+  // Same env as the driver children: test-setup points TMPDIR at a per-process fixture root, and an
+  // env-less spawn would keep the startup TMPDIR, which the binding fingerprints as an environment change.
+  const child = Bun.spawnSync([process.execPath, command, ...args], { stdout: 'pipe', stderr: 'pipe', timeout: 20_000, env: { ...process.env } });
   return { code: child.exitCode, stderr: child.stderr.toString(), json: child.stdout.length ? JSON.parse(child.stdout.toString()) : null };
 }
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -329,7 +331,7 @@ test('failed, skipped and unexecuted checks remain separate from historical tota
 
 test('cancelled execution preserves its partial evidence without acceptance credit', async () => {
   const f = fixture("import {test} from 'bun:test';test('waiting',async()=>{console.error('READY_TO_CANCEL');await new Promise(()=>{});});");
-  const child = Bun.spawn([process.execPath, command, 'capture', f.planPath, 'focused'], { stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn([process.execPath, command, 'capture', f.planPath, 'focused'], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env } });
   let ready = false;
   for (let i = 0; i < 100; i++) {
     const logs = path.join(f.root, '.context/free-test-logs');

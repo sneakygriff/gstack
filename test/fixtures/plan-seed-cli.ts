@@ -15,17 +15,19 @@ if(scenario==='wrong-start')status.procStart+='0';
 if(scenario==='wrong-domain')status.pidDomain+='-different';
 if(scenario==='startup-waiting')status.waitingFor='permission prompt';
 fs.writeFileSync(statusFile,JSON.stringify(status));
-fs.writeFileSync(path.join(dir,'launch.json'),JSON.stringify({argv:process.argv.slice(2),planModeHint:process.env.GSTACK_PLAN_MODE??null,planModeForce:process.env.GSTACK_PLAN_MODE_FORCE??null,term:process.env.TERM??null,forceColor:process.env.FORCE_COLOR??null,
+const launchPath=path.join(dir,'launch.json'),launchTmp=launchPath+'.'+process.pid+'.tmp';
+fs.writeFileSync(launchTmp,JSON.stringify({argv:process.argv.slice(2),planModeHint:process.env.GSTACK_PLAN_MODE??null,planModeForce:process.env.GSTACK_PLAN_MODE_FORCE??null,term:process.env.TERM??null,forceColor:process.env.FORCE_COLOR??null,
  terminalEnv:Object.fromEntries(['CI','TERM','COLORTERM','FORCE_COLOR','NO_COLOR'].map(key=>[key,process.env[key]??null]))}));
+fs.renameSync(launchTmp,launchPath);
 const event=(kind,value)=>fs.appendFileSync(events,JSON.stringify({kind,value,at:Date.now()})+'\n');
 const row=(type,content,stop)=>JSON.stringify({type,sessionId:sid,cwd,message:{role:type,content,stop_reason:stop}})+'\n';
 const text=s=>[{type:'text',text:s}];
 const append=(type,content,stop)=>fs.appendFileSync(file,row(type,content,stop));
 const rule='─'.repeat(120);
-const frame=(s,history='',top=rule,bottom=rule)=>{
+const frame=(s,history='',top=rule,bottom=rule,tail='')=>{
  const inputRows=1+(s.match(/\r\n/g)||[]).length;
  const topRow=(process.stdout.rows||40)-inputRows-2;
- process.stdout.write('\x1b[2J\x1b[H'+history+'\x1b['+topRow+';1H'+top+'\r\n❯ '+s+'\r\n'+bottom+'\r\npaste again to expand');
+ process.stdout.write('\x1b[2J\x1b[H'+history+'\x1b['+topRow+';1H'+top+'\r\n❯ '+s+'\r\n'+bottom+'\r\npaste again to expand'+tail);
 };
 let input='',seed='',submitted=false;
 process.stdin.setRawMode(true);process.stdin.resume();
@@ -40,12 +42,12 @@ else if(scenario==='startup-ci-placeholder')frame(process.env.CI==='true'&&proce
 else if(scenario==='startup-ci-typed-hint')frame(hint);
 else if(scenario==='startup-placeholder-cursor')frame('\x1b[7mT\x1b[27m\x1b[2m'+hint.slice(1)+'\x1b[22m');
 else if(scenario==='startup-placeholder-unicode')frame('\x1b[2mTry "refactor src/設定.ts"\x1b[22m');
-else if(['startup-placeholder','startup-prior-conversation','startup-missing-styles','startup-waiting','startup-prose-question','startup-permission','startup-fresh-waiting'].includes(scenario))frame('\x1b[2m'+hint+'\x1b[22m');
+else if(['startup-placeholder','startup-prior-conversation','startup-missing-styles','startup-waiting','startup-prose-question','startup-permission','startup-fresh-waiting'].includes(scenario))frame('\x1b[2m'+hint+'\x1b[22m','',rule,rule,
+ scenario==='startup-prose-question'?'Which option do you prefer?\r\nA) Full review (recommended)\r\nB) Skip review\r\n'
+ :scenario==='startup-permission'?'Bash command run checks requires permission\r\n':'');
 else if(scenario==='startup-typed-hint')frame(hint);
 else if(scenario==='startup-partial-dim')frame('\x1b[2mTry \x1b[22m"refactor <filepath>"');
 else frame('');
-if(scenario==='startup-prose-question')process.stdout.write('Which option do you prefer?\r\nA) Full review (recommended)\r\nB) Skip review\r\n');
-if(scenario==='startup-permission')process.stdout.write('Bash command run checks requires permission\r\n');
 process.stdin.on('data',chunk=>{
  input+=chunk.toString();
  if(input.startsWith('\x1b[200~')&&input.endsWith('\x1b[201~')){
@@ -85,8 +87,10 @@ process.stdin.on('data',chunk=>{
    const current=scenario==='prose-question'?'\r\nWhich option do you prefer?\r\nA) Full review (recommended)\r\nB) Skip review\r\n❯ '
     :scenario.endsWith('multiline-current')?'\r\n  keep this draft'
     :scenario.endsWith('typed-current')?'keep this draft':'';
-   frame(current,history,scenario.endsWith('missing-current-top')||scenario==='unframed-current'?'':rule,
+   // The native CLI can write end_turn before it repaints; the stale empty box must not count.
+   const paint=()=>frame(current,history,scenario.endsWith('missing-current-top')||scenario==='unframed-current'?'':rule,
     scenario.endsWith('missing-current-bottom')||scenario==='unframed-current'?'':scenario==='mismatched-current-rules'?rule.slice(1):rule);
+   if(scenario==='late-repaint-typed-current')setTimeout(paint,60);else paint();
    if(scenario==='stray-prompt-after-current')process.stdout.write('\r❯ keep this later draft');
   },180);return;
  }

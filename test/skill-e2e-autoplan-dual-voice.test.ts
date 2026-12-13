@@ -168,15 +168,16 @@ registration and generation conventions. Its only behavior is to print "hello".
     methodologySha256 = methodology.sha256;
     const initialSnapshot = createSnapshot('ceo', activePlan, restorePath, methodology.methodologyPath);
     const core = fs.readFileSync(path.join(ROOT, 'autoplan/SKILL.md'), 'utf8');
+    const intake = fs.readFileSync(path.join(ROOT, 'autoplan/sections/intake-and-preflight.md'), 'utf8');
     const phase = fs.readFileSync(path.join(ROOT, 'autoplan/sections/ceo-phase.md'), 'utf8');
     const excerpt = (source: string, start: string, end: string) => {
-      const a = source.indexOf(start), b = source.indexOf(end, a + start.length);
+      const a = source.indexOf(start), b = end ? source.indexOf(end, a + start.length) : source.length;
       if (a < 0 || b < a || source.indexOf(start, a + start.length) >= 0)
         throw Error('Autoplan phase entry source boundary changed');
       return source.slice(a, b);
     };
     const principles = excerpt(core, '## The 6 Decision Principles', '## Sequential Execution');
-    const preflight = excerpt(core, '## Phase 0.5: Outside reviewer preflight', '## Phase 1: CEO Review');
+    const preflight = excerpt(intake, '## Phase 0.5: Outside reviewer preflight', '### Auto-escalation preflight');
     const dual = excerpt(phase, 'Step 0.5 (Dual Voices):', 'Sections 1-11 —');
     entryPath = path.join(stateDir, 'ceo-dual-entry.md');
     fs.writeFileSync(entryPath, `# Standalone CEO dual-voice review
@@ -199,7 +200,8 @@ Before dispatch, Read the bound methodology file completely using these actual
 ranges: ${JSON.stringify(methodology.readRanges)}. They contain the full current
 CEO methodology, not an abridged test rubric. Then execute the following exact
 current preflight and dual-voice section; preserve its native completion barrier,
-input binding, outside fallback and consensus rules.
+input binding, outside fallback and consensus rules. Run each bash block below as
+delivered, alone in one Bash call; run any extra diagnostics as separate calls.
 
 ${principles}${preflight}${dual}`, { mode: 0o444, flag: 'wx' });
   };
@@ -240,14 +242,14 @@ ${principles}${preflight}${dual}`, { mode: 0o444, flag: 'wx' });
         ownedRoots: [workDir, stateDir], cwd: workDir, activePlan, methodologySha256,
         commands: loadAutoplanDualCommandContract(ROOT),
       });
-      expect(evidence.claudeVoiceFired, evidence.reasons.join('; ')).toBe(true);
-      expect(evidence.codexVoiceFired || evidence.codexUnavailable, evidence.reasons.join('; ')).toBe(true);
-      expect(evidence.reviewDispatched).toBe(true);
-
       logCost('autoplan-dual-voice', result);
       recordE2E(evalCollector, 'autoplan-dual-voice', 'Autoplan dual-voice E2E', result, {
         passed: evidence.claudeVoiceFired && (evidence.codexVoiceFired || evidence.codexUnavailable) && evidence.reviewDispatched,
+        ...(evidence.reasons.length ? { error: evidence.reasons.join('; ') } : {}),
       });
+      expect(evidence.claudeVoiceFired, evidence.reasons.join('; ')).toBe(true);
+      expect(evidence.codexVoiceFired || evidence.codexUnavailable, evidence.reasons.join('; ')).toBe(true);
+      expect(evidence.reviewDispatched).toBe(true);
     },
     630_000, // per-test timeout slightly > spawn timeout so cleanup can run
   );

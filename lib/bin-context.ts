@@ -6,12 +6,13 @@
  */
 
 import { spawnSync } from "child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
-import { homedir } from "os";
-import { basename, dirname, join } from "path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "fs";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "path";
+import { resolveStateRoot } from "./state-root";
+import { legacyRemoteSlug, remoteSlug } from "./remote-identity";
 
 /** Keep the slug inside the [a-zA-Z0-9._-] alphabet gstack-slug promises (`tr -cd`). */
-function sanitizeSlug(s: string): string {
+export function sanitizeSlug(s: string): string {
   return s.replace(/[^a-zA-Z0-9._-]/g, "");
 }
 
@@ -122,10 +123,17 @@ export function outermostRemoteRepo(startDir: string): { root: string; url: stri
  * test/bin-context-windows-slug.test.ts against test/gstack-slug-cwd-walk-up.test.ts
  * and test/gstack-slug-parity.test.ts):
  *   0. $GSTACK_PROJECT_SLUG env override — wins over everything, never cached.
+ *   0m. A counted .gstack-project marker (see projectMarkerRoot): the marked
+ *      folder's own remote slug, else its basename, cached in its own entry so
+ *      removing the marker leaves the repo's entry as it was. Scope
+ *      "repository" ignores every marker.
  *   1. Walk UP to the OUTERMOST project root (see outermostProjectRoot). Without
  *      the walk, a nested/vendored repo derived its slug from the INNERMOST
  *      `git remote get-url origin`, splitting the store the bash side keeps whole.
- *   2. Cached slug is sticky (#2212) — EXCEPT two provable bug shapes:
+ *   2. Cached slug is sticky (#2212) — EXCEPT two provable bug shapes. Entries
+ *      are versioned ("v2:<slug>"); an unversioned entry is recomputed once and
+ *      moves only when it equals the pre-#3003 last-two slug of a 3+-segment
+ *      remote:
  *      - old-bug shape (#1125): cached value equals basename(cwd) while the
  *        walk-up says cwd is NOT the project root; that cache came from the
  *        pre-walk-up resolver, so recompute and heal.
@@ -141,21 +149,287 @@ export function outermostRemoteRepo(startDir: string): { root: string; url: stri
  *        project root), so the heal never fires.
  *   3. Canonical remote-derived slug from the OUTERMOST remote-bearing repo
  *      (see outermostRemoteRepo — never PROJECT_ROOT, which may be a
- *      marker-only ancestor with no remote): [:/]<owner>/<repo>[.git] →
- *      owner-repo, byte-parity with browse/bin/remote-slug. Degenerate slugs
+ *      marker-only ancestor with no remote): remoteSlug() from
+ *      lib/remote-identity.ts — owner-repo for 2-segment and local remotes,
+ *      "<last-two>-<16 hex>" for 3+-segment hosted remotes (#3003) —
+ *      byte-parity with browse/bin/remote-slug. Degenerate slugs
  *      ("", ".", "..", anything with "/") are rejected — a hostile origin
  *      like `url = ..` must never escape ~/.gstack/projects/<slug>.
  *   4. Project root's basename; else basename(cwd) for plain non-project folders.
  */
-export function slugFromEnvironment(gstackHome?: string, cwd: string = process.cwd()): string {
-  const home = gstackHome || process.env.GSTACK_HOME || join(homedir(), ".gstack");
+/** gstack-slug's per-path cache file: the cwd in MSYS form with "/" → "_". */
+export function slugCacheFile(stateRoot: string, cwd: string): string {
+  return join(stateRoot, "slug-cache", toMsysPath(cwd).replace(/\//g, "_"));
+}
+
+/**
+ * Twin of gstack-slug's `_git_common_dir` (#2767): the physical git common dir
+ * of the repository holding `cwd` (nearest `.git` entry), read from `.git`
+ * files without spawning git; "" outside git. A linked worktree's `.git` file
+ * names its gitdir, whose `commondir` file points at the shared dir.
+ */
+export function gitCommonDir(cwd: string): string {
+  let dir = cwd;
+  for (let depth = 0; dir && depth < 64; depth++) {
+    const dotGit = join(dir, ".git");
+    try {
+      const st = statSync(dotGit);
+      if (st.isDirectory()) return realpathSync(dotGit);
+      if (st.isFile()) {
+        const m = readFileSync(dotGit, "utf-8").match(/^gitdir: *(.+)$/m);
+        if (!m) return "";
+        const gitdir = isAbsolute(m[1].trim()) ? m[1].trim() : resolve(dir, m[1].trim());
+        let common = gitdir;
+        try {
+          const rel = readFileSync(join(gitdir, "commondir"), "utf-8").split("\n")[0].trim();
+          if (rel) common = isAbsolute(rel) ? rel : resolve(gitdir, rel);
+        } catch {
+          // no commondir file: a submodule or plain gitdir is its own common dir
+        }
+        return realpathSync(common);
+      }
+    } catch {
+      // no .git here (or unreadable) — keep walking
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return "";
+}
+
+/**
+ * The cache entries gstack-slug consults, in its deterministic read order:
+ * the repository-scoped entry (keyed on the git common dir), then the main
+ * checkout's pre-#2767 per-path entry, then this directory's own per-path
+ * entry. Outside git all three collapse to the per-path entry.
+ */
+export function slugCacheReadOrder(stateRoot: string, cwd: string): string[] {
+  const legacy = slugCacheFile(stateRoot, cwd);
+  const common = gitCommonDir(cwd);
+  if (!common) return [legacy];
+  const files = [slugCacheFile(stateRoot, common)];
+  if (basename(common) === ".git") files.push(slugCacheFile(stateRoot, dirname(common)));
+  files.push(legacy);
+  return [...new Set(files)];
+}
+
+/** Cache entries written since #3003 carry this version prefix ("v2:<slug>"). */
+export const SLUG_CACHE_VERSION_PREFIX = "v2:";
+
+/**
+ * Project marker (#2649, #1923), twin of bin/gstack-slug's step 0m: the innermost
+ * counted `.gstack-project` on the cwd chain makes its folder the project root.
+ * A marker counts when it is a regular file (not a link or a directory) owned by
+ * this user, below $HOME when the cwd is under $HOME, and its folder is a git
+ * toplevel or not inside any git work tree. Stat-only: never spawns git.
+ */
+export const PROJECT_MARKER_FILE = ".gstack-project";
+
+function homeForms(): string[] {
+  const home = process.env.HOME || process.env.USERPROFILE || "";
+  if (!home) return [];
+  let phys = home;
+  try {
+    phys = realpathSync(home);
+  } catch {
+    // keep the logical form only
+  }
+  return [...new Set([home, phys])].filter((h) => h !== "/");
+}
+
+function isUnder(child: string, dir: string): boolean {
+  return child.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+}
+
+function isHomeOrAbove(dir: string, homes: string[]): boolean {
+  return dirname(dir) === dir || homes.some((h) => h === dir || isUnder(h, dir));
+}
+
+/** Why the marker in `dir` does not count, or "" when it counts. */
+export function markerIgnoredReason(dir: string, underHome: boolean, homes: string[] = homeForms()): string {
+  const marker = join(dir, PROJECT_MARKER_FILE);
+  let st;
+  try {
+    st = lstatSync(marker);
+  } catch {
+    return "not a regular file";
+  }
+  if (st.isSymbolicLink()) return "a symbolic link";
+  if (st.isDirectory()) return `a directory, not a file: rmdir '${marker}' && touch '${marker}'`;
+  if (!st.isFile()) return "not a regular file";
+  if (process.platform !== "win32" && typeof process.geteuid === "function" && st.uid !== process.geteuid()) {
+    return "owned by another user";
+  }
+  if (["", ".", ".."].includes(sanitizeSlug(basename(dir)))) {
+    return "its folder name has no letter or digit gstack can use in a project name; rename the folder or set GSTACK_PROJECT_SLUG";
+  }
+  if (underHome && isHomeOrAbove(dir, homes)) return "at or above $HOME";
+  if (existsSync(join(dir, ".git"))) return "";
+  let d = dirname(dir);
+  for (let depth = 0; depth < 64; depth++) {
+    if (underHome && isHomeOrAbove(d, homes)) break;
+    if (existsSync(join(d, ".git"))) {
+      return `inside the git work tree at ${d}; a marker counts only at a repository's top folder`;
+    }
+    const parent = dirname(d);
+    if (parent === d) break;
+    d = parent;
+  }
+  return "";
+}
+
+/** The innermost counted marker's folder (physical) on the cwd chain, plus every marker ignored on the way. */
+export function findProjectMarker(cwd: string): { root: string; ignored: string[] } {
+  const homes = homeForms();
+  const underHome = homes.some((h) => isUnder(cwd, h));
+  const ignored: string[] = [];
+  let dir = cwd;
+  for (let depth = 0; dir && depth < 64; depth++) {
+    const marker = join(dir, PROJECT_MARKER_FILE);
+    let present = false;
+    try {
+      lstatSync(marker);
+      present = true;
+    } catch {
+      // no marker here
+    }
+    if (present) {
+      const why = markerIgnoredReason(dir, underHome, homes);
+      if (!why) {
+        try {
+          return { root: realpathSync(dir), ignored };
+        } catch {
+          ignored.push(`${marker} (unreadable folder)`);
+        }
+      } else {
+        ignored.push(`${marker} (${why})`);
+      }
+    }
+    if (underHome && isHomeOrAbove(dir, homes)) break;
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return { root: "", ignored };
+}
+
+function markerCacheFile(stateRoot: string, root: string): string {
+  return join(stateRoot, "slug-cache", "marker", toMsysPath(root).replace(/%/g, "%25").replace(/_/g, "%5f").replace(/\//g, "_"));
+}
+
+/**
+ * The marked folder that sets this cwd's identity, or "". A linked worktree
+ * outside the marked folder follows its main checkout: on a miss the walk
+ * repeats from there, as bin/gstack-slug does.
+ */
+export function projectMarkerRoot(cwd: string): string {
+  let root = findProjectMarker(cwd).root;
+  if (!root) {
+    const common = gitCommonDir(cwd);
+    const main = common && basename(common) === ".git" ? dirname(common) : "";
+    root = main && main !== cwd && !isUnder(cwd, main) ? findProjectMarker(main).root : "";
+  }
+  if (root && isFile(join(root, ".git"))) {
+    const common = gitCommonDir(root);
+    if (common && basename(common) === ".git") return dirname(common);
+  }
+  return root;
+}
+
+function writeCacheEntry(file: string, content: string): void {
+  try {
+    let current: string | undefined;
+    try {
+      current = readFileSync(file, "utf-8");
+    } catch {
+      // no entry yet
+    }
+    if (current === content) return;
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.tmp.${process.pid}`;
+    writeFileSync(tmp, content, "utf-8");
+    renameSync(tmp, file);
+  } catch {
+    // best-effort cache; a miss only costs a re-derive on the next call
+  }
+}
+
+/** The marked folder's slug: its own canonical remote, else its basename; cached in its own entry. */
+function markerSlug(stateRoot: string, cwd: string, root: string): string {
+  const file = markerCacheFile(stateRoot, root);
+  let slug = "";
+  try {
+    const raw = readFileSync(file, "utf-8");
+    if (raw.startsWith(SLUG_CACHE_VERSION_PREFIX)) slug = sanitizeSlug(raw.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
+  } catch {
+    // miss
+  }
+  if (slug === "." || slug === "..") slug = "";
+  if (!slug) {
+    if (existsSync(join(root, ".git"))) {
+      const r = spawnSync("git", ["-C", root, "remote", "get-url", "origin"], { encoding: "utf-8" });
+      const url = r.status === 0 ? (r.stdout || "").trim() : "";
+      const candidate = url ? remoteSlug(url) : "";
+      if (candidate && candidate !== "." && candidate !== ".." && !candidate.includes("/")) slug = candidate;
+    }
+    if (!slug) slug = sanitizeSlug(basename(root));
+    if (!slug || slug === "." || slug === "..") return "";
+    writeCacheEntry(file, `${SLUG_CACHE_VERSION_PREFIX}${slug}`);
+  }
+  return slug;
+}
+
+
+/**
+ * The slug a versioned cache entry records for `cwd`, or undefined when there is
+ * no entry, the entry predates the versioned format, or its value is unusable
+ * (empty, "." or ".." after sanitizing). Never spawns git: hot-path readers
+ * (the AskUserQuestion preference hook) rely on gstack-slug, which every skill
+ * preamble runs, having already written the entry. Scope "repository" skips the
+ * project marker's entry, as slugFromEnvironment's does, so approvals readers and
+ * writers agree on the slug.
+ */
+export function readVersionedSlugCache(stateRoot: string, cwd: string, opts: { scope?: "memory" | "repository" } = {}): string | undefined {
+  const marker = opts.scope === "repository" ? "" : projectMarkerRoot(cwd);
+  const file = marker ? markerCacheFile(stateRoot, marker) : slugCacheReadOrder(stateRoot, cwd).find((f) => existsSync(f));
+  if (!file) return undefined;
+  let raw: string;
+  try {
+    raw = readFileSync(file, "utf-8");
+  } catch {
+    return undefined;
+  }
+  if (!raw.startsWith(SLUG_CACHE_VERSION_PREFIX)) return undefined;
+  const slug = sanitizeSlug(raw.slice(SLUG_CACHE_VERSION_PREFIX.length).trim());
+  return slug && slug !== "." && slug !== ".." ? slug : undefined;
+}
+
+export function slugFromEnvironment(
+  gstackHome?: string,
+  cwd: string = process.cwd(),
+  opts: { scope?: "memory" | "repository" } = {},
+): string {
+  const home = gstackHome || resolveStateRoot();
   const cacheDir = join(home, "slug-cache");
-  const cacheFile = join(cacheDir, toMsysPath(cwd).replace(/\//g, "_"));
+  const readOrder = slugCacheReadOrder(home, cwd);
+  const cacheFile = readOrder.find((f) => existsSync(f));
+  const writeTargets = [readOrder[0], slugCacheFile(home, cwd)];
 
   // 0. explicit env override — per-invocation escape hatch, never persisted
   //    (caching it would rebind THIS cwd's slug for every later env-less run).
   const envSlug = sanitizeSlug((process.env.GSTACK_PROJECT_SLUG || "").trim());
-  if (envSlug) return envSlug;
+  if (envSlug && envSlug !== "." && envSlug !== "..") return envSlug;
+
+  // 0m. project marker (#2649) — its own cache entry; the repo's entry below is never touched.
+  //     Scope "repository" (pregate policy and scratch, approvals, /build-check) ignores
+  //     every marker, so a branch that commits one can't move those records
+  //     (twin of gstack-slug --get REPO_SLUG).
+  const markerRoot = opts.scope === "repository" ? "" : projectMarkerRoot(cwd);
+  if (markerRoot) {
+    const slug = markerSlug(home, cwd, markerRoot);
+    if (slug) return slug;
+  }
 
   // 1. outermost project root along the cwd ancestor chain (may be "").
   const projectRoot = outermostProjectRoot(cwd);
@@ -169,9 +443,11 @@ export function slugFromEnvironment(gstackHome?: string, cwd: string = process.c
   let slug = "";
   // 2. cached slug is sticky (#2212), except the two provable bug shapes
   //    (old-bug #1125 and degraded-ancestor 2026-08-17 — see the doc above).
-  if (existsSync(cacheFile)) {
+  if (cacheFile) {
     try {
-      const cached = sanitizeSlug(readFileSync(cacheFile, "utf-8").trim());
+      const raw = readFileSync(cacheFile, "utf-8");
+      const versioned = raw.startsWith(SLUG_CACHE_VERSION_PREFIX);
+      const cached = sanitizeSlug((versioned ? raw.slice(SLUG_CACHE_VERSION_PREFIX.length) : raw).trim());
       if (cached) {
         const pwdBase = sanitizeSlug(basename(cwd));
         const rootBase = projectRoot ? sanitizeSlug(basename(projectRoot)) : "";
@@ -193,24 +469,33 @@ export function slugFromEnvironment(gstackHome?: string, cwd: string = process.c
             const r = resolveRemote();
             return r.url !== "" && r.root !== projectRoot;
           })();
-        if (!oldBugShape && !degradedAncestorShape) slug = cached;
+        if (!oldBugShape && !degradedAncestorShape) {
+          slug = cached;
+          // Unversioned (pre-#3003) entry: recompute once. Keep the sticky
+          // value unless it is exactly the old last-two slug of a 3+-segment
+          // remote (mirrors bin/gstack-slug).
+          if (!versioned) {
+            const { url } = resolveRemote();
+            if (url) {
+              const upgraded = remoteSlug(url);
+              const legacy = legacyRemoteSlug(url);
+              if (upgraded && upgraded !== legacy && cached === legacy) slug = upgraded;
+            }
+          }
+        }
       }
     } catch {
       slug = "";
     }
   }
-  // 3. canonical remote-derived slug from the outermost remote-bearing repo.
-  //    Parse mirrors bin/gstack-slug step 2 exactly (byte-parity with
-  //    browse/bin/remote-slug): `${REMOTE_URL%.git}` strips ONE trailing
-  //    ".git" (case-sensitive), then sed extracts the LAST two path segments
-  //    — and sed's no-match passthrough means the stripped URL itself is the
-  //    raw slug when no [:/]owner/repo tail exists.
+  // 3. canonical remote-derived slug from the outermost remote-bearing repo,
+  //    via the shared rule in lib/remote-identity.ts (twin of
+  //    bin/gstack-remote-identity.sh): legacy last-two parse for 2-segment and
+  //    local remotes, "<last-two>-<16 hex>" for 3+-segment hosted remotes.
   if (!slug) {
     const { url } = resolveRemote();
     if (url) {
-      const stripped = url.endsWith(".git") ? url.slice(0, -4) : url;
-      const m = stripped.match(/[:/]([^/]+)\/([^/]+)$/);
-      const candidate = sanitizeSlug(m ? `${m[1]}-${m[2]}` : stripped);
+      const candidate = remoteSlug(url);
       // Dot-only / degenerate guard (mirrors bin/gstack-slug): a hostile
       // origin like `url = ..` yields "." or ".." here, which would file
       // state OUTSIDE ~/.gstack/projects/. Reject and let the basename
@@ -227,21 +512,24 @@ export function slugFromEnvironment(gstackHome?: string, cwd: string = process.c
 
   // 5. cache it, as gstack-slug does — atomic, self-healing (only rewrites when
   //    the value changed — single-shot, key-local), and failures stay silent.
-  try {
-    let current = "";
+  //    Both the repository-scoped entry and this path's entry (#2767).
+  for (const target of new Set(writeTargets)) {
     try {
-      current = readFileSync(cacheFile, "utf-8");
+      let current = "";
+      try {
+        current = readFileSync(target, "utf-8");
+      } catch {
+        // no cache yet — write below
+      }
+      if (current !== `${SLUG_CACHE_VERSION_PREFIX}${slug}`) {
+        mkdirSync(cacheDir, { recursive: true });
+        const tmp = `${target}.tmp.${process.pid}`;
+        writeFileSync(tmp, `${SLUG_CACHE_VERSION_PREFIX}${slug}`, "utf-8");
+        renameSync(tmp, target);
+      }
     } catch {
-      // no cache yet — write below
+      // best-effort cache; a miss only costs a re-derive on the next call
     }
-    if (current !== slug) {
-      mkdirSync(cacheDir, { recursive: true });
-      const tmp = `${cacheFile}.tmp.${process.pid}`;
-      writeFileSync(tmp, slug, "utf-8");
-      renameSync(tmp, cacheFile);
-    }
-  } catch {
-    // best-effort cache; a miss only costs a re-derive on the next call
   }
   return slug;
 }

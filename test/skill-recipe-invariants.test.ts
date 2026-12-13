@@ -55,7 +55,8 @@ const CONFIG_BIN = path.join(ROOT, 'bin', 'gstack-config');
 // property below is specifically about what autoplan's skip-list string matches
 // against what the loaded review skills actually render, so a template-level
 // comparison would miss a drift introduced anywhere in the render pipeline.
-const AUTOPLAN_SKILL_MD = fs.readFileSync(path.join(ROOT, 'autoplan', 'SKILL.md'), 'utf-8');
+// The skip-list moved into autoplan's intake section upstream (v1.110.3 carve).
+const AUTOPLAN_SKILL_MD = fs.readFileSync(path.join(ROOT, 'autoplan', 'sections', 'intake-and-preflight.md'), 'utf-8');
 
 /**
  * Extract one top-level bash function's source (`name() { ... }`,
@@ -630,7 +631,7 @@ describe('renderFullRecipe / renderProcedure — SECURITY mechanics stay in sync
     'egress-consent explicit-grant persistence':
       '`~/.claude/skills/gstack/bin/gstack-config set <voice>_reviews_consent enabled` (only an explicit positive\ngrant — `enabled` or `granted:<date>` — satisfies the gate).',
     'gstack-vote nonce enforcement (CODE-ENFORCEs the anti-injection nonce on every ready verdict)':
-      '--nonce "<literal $PANEL_NONCE>" \\\n  --budget-usd "$(~/.claude/skills/gstack/bin/gstack-config has panel_budget_usd 2>/dev/null || echo 1.50)"',
+      '--nonce "<literal $PANEL_NONCE>" \\\n  --budget-usd "$(~/.claude/skills/gstack/bin/gstack-config get-raw panel_budget_usd 2>/dev/null || echo 1.50)"',
   };
 
   for (const [label, fragment] of Object.entries(SHARED_SECURITY_FRAGMENTS)) {
@@ -681,8 +682,9 @@ describe('Outside Voices — review/ship surface is FAIL-CLOSED/NON-BLOCKING on 
     expect(interactiveCeoRecipe).not.toContain('FAIL-CLOSED and NON-BLOCKING on this surface');
   });
 
-  test('generated review/sections/adversarial.md (the AUTOMATED /review delegation) carries no mandatory consent wait', () => {
-    const content = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'adversarial.md'), 'utf-8');
+  // Upstream renamed /review's adversarial section to edge-case-audit (v1.110.3).
+  test('generated review/sections/edge-case-audit.md (the AUTOMATED /review delegation) carries no mandatory consent wait', () => {
+    const content = fs.readFileSync(path.join(ROOT, 'review', 'sections', 'edge-case-audit.md'), 'utf-8');
     expect(content).not.toContain('Ask ONCE per such vendor with AskUserQuestion');
     expect(content).not.toContain("Wait for the user's response");
     expect(content).toContain('FAIL-CLOSED and NON-BLOCKING on this surface');
@@ -1049,14 +1051,15 @@ describe('Outside Voices — F2: the post-panel bash fences are MECHANICALLY gat
 
   // The tracked generated outputs (what agents actually read) carry the same gates.
   const GENERATED = [
-    'design-review/SKILL.md',
+    'design-review/sections/outside-voices.md',
     'plan-design-review/SKILL.md',
     'plan-ceo-review/sections/review-sections.md',
     'plan-eng-review/sections/review-sections.md',
     'plan-devex-review/sections/review-sections.md',
-    'review/sections/adversarial.md',
+    'review/sections/edge-case-audit.md',
     'ship/sections/adversarial.md',
-    'test/fixtures/golden/factory-ship-SKILL.md',
+    // test/fixtures/golden/factory-ship-SKILL.md dropped: upstream's /gstack-ship carries the panel only in
+    // ship/sections/adversarial.md (pinned above), so the factory golden SKILL.md has no panel fences.
   ];
   for (const rel of GENERATED) {
     test(`generated ${rel}: every post-panel --collect / gstack-vote / rm -rf fence line is <T>-gated`, () => {
@@ -1281,7 +1284,7 @@ describe('Outside Voices — under-grok / under-gemini nested-self-invocation gu
       '    *) : ;;\n' +
       '  esac\n' +
       'fi\n' +
-      'if [ "$1" = "has" ]; then exit 1; fi\n' +
+      'if [ "$1" = "get-raw" ]; then exit 1; fi\n' +
       'exit 0\n'
     );
   }
@@ -1391,7 +1394,7 @@ describe('Outside Voices — under-grok / under-gemini nested-self-invocation gu
         '    *) : ;;\n' +
         '  esac\n' +
         'fi\n' +
-        'if [ "$1" = "has" ]; then exit 1; fi\n' +
+        'if [ "$1" = "get-raw" ]; then exit 1; fi\n' +
         'exit 0\n',
     });
     try {
@@ -1716,7 +1719,7 @@ describe('Outside Voices — garbage config never re-enables a default-off voice
       '    *) : ;;\n' +
       '  esac\n' +
       'fi\n' +
-      'if [ "$1" = "has" ]; then exit 1; fi\n' +
+      'if [ "$1" = "get-raw" ]; then exit 1; fi\n' +
       'exit 0\n';
     // grok/gemini stubs on PATH so `command -v` succeeds and the config value is
     // NOT overridden to "absent(not installed)" — the garbage value reaches the
@@ -1768,8 +1771,8 @@ describe('Outside Voices — budget unset vs explicitly-empty (round-4)', () => 
       'fi\n' +
       // has: no config file in this stub scenario — every key is ABSENT, matching
       // a fresh install (round-5 FIX5: gstack-panel's budget resolution now calls
-      // `has panel_budget_usd` instead of `get`, so this must behave realistically).
-      'if [ "$1" = "has" ]; then exit 1; fi\n' +
+      // `get-raw panel_budget_usd` instead of `get`, so this must behave realistically).
+      'if [ "$1" = "get-raw" ]; then exit 1; fi\n' +
       'exit 0\n';
     const h = makePanelHarness({ 'gstack-config': configStub });
     try {
@@ -1798,8 +1801,8 @@ describe('Outside Voices — budget unset vs explicitly-empty (round-4)', () => 
       'fi\n' +
       // has: no config file in this stub scenario — every key is ABSENT, matching
       // a fresh install (round-5 FIX5: gstack-panel's budget resolution now calls
-      // `has panel_budget_usd` instead of `get`, so this must behave realistically).
-      'if [ "$1" = "has" ]; then exit 1; fi\n' +
+      // `get-raw panel_budget_usd` instead of `get`, so this must behave realistically).
+      'if [ "$1" = "get-raw" ]; then exit 1; fi\n' +
       'exit 0\n';
     const h = makePanelHarness({ 'gstack-config': configStub });
     try {
@@ -1821,7 +1824,7 @@ describe('Outside Voices — budget unset vs explicitly-empty (round-4)', () => 
 // bad sync) into the SAME $1.50 default it returns for an ABSENT key, so the
 // paid-voice budget silently opened to the full default cap instead of
 // failing closed. gstack-panel's config-derived-defaults block now calls
-// `gstack-config has panel_budget_usd` instead, which distinguishes presence
+// `gstack-config get-raw panel_budget_usd` instead, which distinguishes presence
 // from value. These three tests execute the REAL bash budget-resolution path
 // end to end (spawn the actual bin/gstack-panel, as the round-4 tests above
 // do) for all three provenance states.
@@ -1829,7 +1832,7 @@ describe('Outside Voices — budget config present-but-empty fails closed (round
   test('config panel_budget_usd PRESENT but EMPTY fails closed to a $0 cap — codex is budget-capped, never invoked', () => {
     // codex_reviews enabled (grok/gemini disabled to keep the assertion to one
     // voice) + a codex CLI stub on PATH so the kill-switch passes and the run
-    // reaches the budget gate. `has panel_budget_usd` reports PRESENT (exit 0)
+    // reaches the budget gate. `get-raw panel_budget_usd` reports PRESENT (exit 0)
     // with an EMPTY raw value — a bare `panel_budget_usd:` line in config.yaml.
     const configStub =
       '#!/bin/sh\n' +
@@ -1841,7 +1844,7 @@ describe('Outside Voices — budget config present-but-empty fails closed (round
       '    *) : ;;\n' +
       '  esac\n' +
       'fi\n' +
-      'if [ "$1" = "has" ]; then\n' +
+      'if [ "$1" = "get-raw" ]; then\n' +
       '  case "$2" in\n' +
       '    panel_budget_usd) exit 0 ;;\n' +  // present, prints nothing (empty raw value)
       '    *) exit 1 ;;\n' +
@@ -1878,7 +1881,7 @@ describe('Outside Voices — budget config present-but-empty fails closed (round
   });
 
   test('config panel_budget_usd ABSENT (key not in config.yaml at all) legitimately uses the $1.50 default', () => {
-    // `has panel_budget_usd` reports ABSENT (exit 1) — no such key in the file.
+    // `get-raw panel_budget_usd` reports ABSENT (exit 1) — no such key in the file.
     const configStub =
       '#!/bin/sh\n' +
       'if [ "$1" = "get" ]; then\n' +
@@ -1888,7 +1891,7 @@ describe('Outside Voices — budget config present-but-empty fails closed (round
       '    *) : ;;\n' +
       '  esac\n' +
       'fi\n' +
-      'if [ "$1" = "has" ]; then exit 1; fi\n' +
+      'if [ "$1" = "get-raw" ]; then exit 1; fi\n' +
       'exit 0\n';
     const h = makePanelHarness({ 'gstack-config': configStub });
     try {
@@ -1903,7 +1906,7 @@ describe('Outside Voices — budget config present-but-empty fails closed (round
   });
 
   test('config panel_budget_usd present with a VALID number is used verbatim (not the default, not $0)', () => {
-    // `has panel_budget_usd` reports PRESENT (exit 0) with raw value "2.25".
+    // `get-raw panel_budget_usd` reports PRESENT (exit 0) with raw value "2.25".
     const configStub =
       '#!/bin/sh\n' +
       'if [ "$1" = "get" ]; then\n' +
@@ -1913,7 +1916,7 @@ describe('Outside Voices — budget config present-but-empty fails closed (round
       '    *) : ;;\n' +
       '  esac\n' +
       'fi\n' +
-      'if [ "$1" = "has" ]; then\n' +
+      'if [ "$1" = "get-raw" ]; then\n' +
       '  case "$2" in\n' +
       '    panel_budget_usd) echo "2.25"; exit 0 ;;\n' +
       '    *) exit 1 ;;\n' +
@@ -1956,8 +1959,8 @@ describe('Outside Voices — panel refuses an un-nonced authenticated run (round
       'fi\n' +
       // has: no config file in this stub scenario — every key is ABSENT, matching
       // a fresh install (round-5 FIX5: gstack-panel's budget resolution now calls
-      // `has panel_budget_usd` instead of `get`, so this must behave realistically).
-      'if [ "$1" = "has" ]; then exit 1; fi\n' +
+      // `get-raw panel_budget_usd` instead of `get`, so this must behave realistically).
+      'if [ "$1" = "get-raw" ]; then exit 1; fi\n' +
       'exit 0\n';
     // Refused: no --datamark, no --untrusted-file → nothing to authenticate against.
     const h1 = makePanelHarness({ 'gstack-config': configStub });

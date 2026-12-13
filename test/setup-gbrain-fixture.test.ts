@@ -33,6 +33,11 @@ describe('setup-gbrain documented lock acquisition', () => {
         fs.mkdirSync(parent);
         fs.writeFileSync(lock, 'preserve lock file');
       }
+      // The block resolves the state root through the installed gstack-paths.
+      const installBin = path.join(home, '.claude', 'skills', 'gstack', 'bin');
+      fs.mkdirSync(installBin, { recursive: true });
+      for (const b of ['gstack-paths', 'gstack-state-root.sh', 'gstack-lock.sh']) fs.copyFileSync(path.join(import.meta.dir, '..', 'bin', b), path.join(installBin, b));
+      fs.chmodSync(path.join(installBin, 'gstack-paths'), 0o755);
       const source = fs.readFileSync(path.join(import.meta.dir, '..', 'setup-gbrain', 'SKILL.md.tmpl'), 'utf8');
       const script = source.match(/\*\*Concurrent-run lock\.\*\*[\s\S]*?```bash\n([\s\S]*?)\n  ```/)?.[1];
       expect(script).toBeDefined();
@@ -41,8 +46,10 @@ describe('setup-gbrain documented lock acquisition', () => {
       if (scenario === 'fresh-home') {
         expect(fs.statSync(lock).isDirectory()).toBe(true);
         expect(result.stderr).toBe('');
+        expect(fs.readFileSync(path.join(lock, 'pid'), 'utf8')).toMatch(/^\d+\n$/);
       } else {
-        expect(result.stderr).toContain('mkdir:');
+        // gstack_lock_take never runs mkdir on an existing path, so only the parent's mkdir -p error reaches stderr.
+        if (scenario === 'parent-file') expect(result.stderr).toContain('mkdir:');
         expect(result.stderr.includes('Another /setup-gbrain instance')).toBe(scenario === 'existing-lock');
         if (scenario === 'existing-lock') expect(fs.readFileSync(path.join(lock, 'owner'), 'utf8')).toBe('preserve owner');
         if (scenario === 'parent-file') {
@@ -165,11 +172,11 @@ describe('setup-gbrain owned Path 4 fixture', () => {
       let failure = '';
       try {
         await runSetupGbrainAttempt(fixture, {
-          systemPrompt: '', userPrompt: 'free deadline probe', queryProvider,
+          systemPrompt: { type: 'sdk-default', reason: 'stub queryProvider: no model reads the prompt' }, userPrompt: 'free deadline probe', queryProvider,
           pathToClaudeCodeExecutable: '/nonexistent/free-test-never-spawn-claude',
           signal: controller.signal,
         }, () => { validated = true; }, mode === 'deadline' ? 250 : 1000, {
-          collector: { addTest: (row: EvalTestEntry) => rows.push(row) } as EvalCollector,
+          collector: { addTest: (row: EvalTestEntry) => rows.push(row) } as unknown as EvalCollector,
           name: 'setup-gbrain-path4-local-pglite', suite: 'setup-gbrain',
         });
       } catch (error) { failure = String(error); }
@@ -208,13 +215,13 @@ describe('setup-gbrain owned Path 4 fixture', () => {
     })() as ReturnType<QueryProvider>;
     try {
       await expect(runSetupGbrainAttempt(fixture, {
-        systemPrompt: '', userPrompt: 'free validation cancellation probe', queryProvider,
+        systemPrompt: { type: 'sdk-default', reason: 'stub queryProvider: no model reads the prompt' }, userPrompt: 'free validation cancellation probe', queryProvider,
         pathToClaudeCodeExecutable: '/nonexistent/free-test-never-spawn-claude', signal: controller.signal,
       }, async () => {
         await Promise.resolve();
         controller.abort(new Error('caller cancelled during validation'));
       }, 1000, {
-        collector: { addTest: (row: EvalTestEntry) => rows.push(row) } as EvalCollector,
+        collector: { addTest: (row: EvalTestEntry) => rows.push(row) } as unknown as EvalCollector,
         name: 'setup-gbrain-path4-local-pglite', suite: 'setup-gbrain',
       })).rejects.toThrow('caller cancelled during validation');
       expect(rows).toHaveLength(1);
@@ -271,7 +278,7 @@ describe('setup-gbrain owned Path 4 fixture', () => {
         let thrown = '';
         try {
           await runSetupGbrainAttempt(fixture, {
-            systemPrompt: '', userPrompt: 'free fixture probe', queryProvider,
+            systemPrompt: { type: 'sdk-default', reason: 'stub queryProvider: no model reads the prompt' }, userPrompt: 'free fixture probe', queryProvider,
             canUseTool: async (_tool, input) => ({ behavior: 'allow', updatedInput: {
               ...input, answers: { 'Want symbol-aware code search?': 'Yes, local PGLite' },
             } }),
@@ -288,7 +295,7 @@ describe('setup-gbrain owned Path 4 fixture', () => {
               throw new Error(`assertion diagnostic ${fixture.token} ${credentialUrl}`);
             }
           }, undefined, {
-            collector: { addTest: (row: EvalTestEntry) => rows.push(row) } as EvalCollector,
+            collector: { addTest: (row: EvalTestEntry) => rows.push(row) } as unknown as EvalCollector,
             name: 'setup-gbrain-path4-local-pglite', suite: 'setup-gbrain',
           });
         } catch (error) { thrown = String(error); }

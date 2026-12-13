@@ -37,7 +37,8 @@ test('review method extracts every canonical source block and retains canonical 
   }
   expect(result).toContain('review/checklist.md');
   expect(result).toContain('If any failure mode has no test AND no error handling AND would be silent');
-  expect(result).toContain('Apply both checklist passes in order: CRITICAL, then INFORMATIONAL. Respect its suppressions.');
+  expect(result).toContain('Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.');
+  expect(result).toContain('### Shared-code opportunities (core pass)\n\nRun this check on every diff');
   expect(result).not.toContain('{{SECTION_INDEX');
   const generated = fs.readFileSync(path.join(root, 'autobuilder-loop/sections/seat-c-review.md'), 'utf8');
   expect(generated).not.toMatch(/\{\{[A-Z_]+/);

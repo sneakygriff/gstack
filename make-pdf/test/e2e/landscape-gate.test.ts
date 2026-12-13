@@ -10,10 +10,10 @@
  *   - wide mermaid sequence diagram          → promotes (provenance automatic)
  *   - wide mermaid with page=portrait fence  → MUST stay portrait (veto)
  *
- * Also runs the --toc combo: Paged.js isn't shipped in v1 (TOC renders
- * without page numbers, the print falls through after 3s), so named-page
- * landscape must survive a --toc run unchanged. If Paged.js ever lands and
- * re-paginates, this is the test that catches the interaction.
+ * Also runs the --toc combo: --toc prints until the TOC's page numbers match
+ * the layout (make-pdf/src/toc-pages.ts), so named-page landscape must
+ * survive those repeated prints unchanged. toc-gate.test.ts owns the page
+ * numbers themselves.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -22,7 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { resolvePopplerTool } from "../../src/pdftotext";
-import { browserAvailable, NO_BROWSER_REASON } from "./browser-available";
+import { browserAvailable, NO_BROWSER_REASON } from "../../../test/helpers/browser-available";
 
 const FIXTURE = path.resolve(__dirname, "../fixtures/landscape-gate.md");
 const ROOT = path.resolve(__dirname, "../../..");
@@ -75,12 +75,13 @@ function generate(args: string[], outputPdf: string): void {
 describe("landscape promotion gate", () => {
   const avail = prerequisitesAvailable();
 
-  test.skipIf(!avail.ok)("exactly the promoted blocks get landscape pages", () => {
+  for (const style of ["swiss", "plain"]) {
+  test.skipIf(!avail.ok)(`${style}: exactly the promoted blocks get landscape pages`, () => {
     if (!avail.ok) return;
     const workDir = fs.mkdtempSync("/tmp/make-pdf-landscape-gate-");
     const outputPdf = path.join(workDir, "out.pdf");
     try {
-      generate([], outputPdf);
+      generate(["--style", style], outputPdf);
       const boxes = pageBoxes(outputPdf);
       const landscape = boxes.filter(isLandscape);
       const portrait = boxes.filter((b) => !isLandscape(b));
@@ -113,6 +114,7 @@ describe("landscape promotion gate", () => {
       try { fs.rmSync(workDir, { recursive: true, force: true }); } catch { /* ignore */ }
     }
   }, 120000);
+  }
 
   test.skipIf(!avail.ok)("--toc combo: TOC renders and landscape promotion survives", () => {
     if (!avail.ok) return;

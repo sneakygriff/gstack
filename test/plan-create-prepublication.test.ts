@@ -5,9 +5,12 @@ import * as path from 'node:path';
 import {createHash} from 'node:crypto';
 import {createFilePermissionRecorder,recordFilePermission,currentFilePermissionEpoch,readPendingWriteInput} from './helpers/plan-count-file-permission';
 import {readPlanCountTranscript} from './helpers/plan-count-transcript';
-import {createPlanCountPermissionGuard} from './helpers/claude-pty-runner';
+import {createPlanCountPermissionGuard,countingCapture,type CountingRun} from './helpers/claude-pty-runner';
 import {createPlanCountSnapshotWriter} from './helpers/plan-count-artifacts';
 import captured from './fixtures/plan-create-prepublication-491.json';
+import toolOnlyCreate from './fixtures/plan-ceo-floor-toolonly-create.json';
+import quoteWrapCreate from './fixtures/plan-ceo-floor-create-quote-wrap.json';
+import ruleCropCreate from './fixtures/plan-design-floor-create-rule-crop.json';
 
 function fixture(){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'gstack-prewrite-'));const cwd=path.join(root,'owned'),config=path.join(root,'config');fs.mkdirSync(cwd);
@@ -137,22 +140,18 @@ test('legacy published Write metadata remains sufficient without a sidecar',()=>
 });
 
 // Execute only the actual count capture assembly with its real reader/writer.
-// This is not a full counting-loop execution; existing count throw/timeout tests
+// This calls the counting runner's capture step directly, not a full loop; existing count throw/timeout tests
 // separately prove that the lifecycle invokes capture before fixture disposal.
 test('count capture assembly retains exact prepublication input through refresh, throw and fixture cleanup',()=>{
  const f=fixture(),evalDir=fs.mkdtempSync(path.join(os.tmpdir(),'count-write-retention-'));
  try {
   f.hook();const expected=readPendingWriteInput(f.recorder.file,f.expected,f.cwd,f.config,f.startedAt);
   expect(expected).toBeDefined();
-  const source=fs.readFileSync(path.join(import.meta.dir,'helpers/claude-pty-runner.ts'),'utf8');
-  const start=source.indexOf('  const capture = (observation: object) => {',source.indexOf('export async function runPlanSkillCounting('));
-  const end=source.indexOf('\n  function snapshot(',start);
-  expect(start).toBeGreaterThan(0);expect(end).toBeGreaterThan(start);
-  const code=new Bun.Transpiler({loader:'ts'}).transformSync(source.slice(start,end)+'\nreturn capture;');
-  const capture=new Function('saveSnapshot','opts','ownedFilePermissions','readPendingWriteInput','readPlanCountTranscript','fixture','session','startedAt','viewport',code)(
-   createPlanCountSnapshotWriter({EVALS_RUN_ID:'count-prepublication-free',GSTACK_EVAL_DIR:evalDir}),
-   {skillName:'plan-eng-review'},[{file:f.recorder.file,expected:f.expected}],readPendingWriteInput,readPlanCountTranscript,
-   {cwd:f.cwd},{hermeticConfigDir:f.config,rawOutput:()=>f.screen,visibleText:()=>f.screen},f.startedAt,f.screen);
+  // The runner's own capture step, called with the state it builds for an attempt.
+  const run={opts:{skillName:'plan-eng-review'},fixture:{cwd:f.cwd},startedAt:f.startedAt,viewport:f.screen,
+   ownedFilePermissions:[{file:f.recorder.file,expected:f.expected}],
+   saveSnapshot:createPlanCountSnapshotWriter({EVALS_RUN_ID:'count-prepublication-free',GSTACK_EVAL_DIR:evalDir})} as unknown as CountingRun;
+  const capture=(observation:object)=>countingCapture(run,{hermeticConfigDir:f.config,rawOutput:()=>f.screen,visibleText:()=>f.screen},observation);
   const progress=capture({state:'in_progress'});
   expect(progress.artifactError).toBeUndefined();expect(progress.artifactDir).toBeDefined();
   const initial=JSON.parse(fs.readFileSync(path.join(progress.artifactDir,'observation.json'),'utf8'));
@@ -169,4 +168,117 @@ test('count capture assembly retains exact prepublication input through refresh,
   expect(fs.readFileSync(path.join(thrown.artifactDir,'terminal.screen.log'),'utf8')).toBe(f.screen);
   expect(fs.statSync(path.join(thrown.artifactDir,'observation.json')).mode&0o777).toBe(0o600);
  }finally{f.close();fs.rmSync(evalDir,{recursive:true,force:true});}
+});
+
+// CI 39161502626 slice 6: the parent ran four tools, then its first Write asked to
+// create the owned working plan before any assistant text or question existed.
+function toolOnlyFixture(){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'gstack-toolonly-'));const cwd=path.join(root,'owned'),config=path.join(root,'config');fs.mkdirSync(cwd);
+ const expected=path.join(cwd,toolOnlyCreate.basename),sid=toolOnlyCreate.sessionId,id=toolOnlyCreate.pendingId.slice(sid.length+1);
+ const journal=path.join(config,'projects','owned',sid+'.jsonl');fs.mkdirSync(path.dirname(journal),{recursive:true});
+ const startedAt=Date.now()-1000;const recorder=createFilePermissionRecorder(cwd,config,expected)!;
+ const native=(role:string,content:any[],session=sid)=>({cwd,sessionId:session,isSidechain:false,timestamp:new Date().toISOString(),message:{role,content}});
+ const tools=(session=sid)=>toolOnlyCreate.publicTools.map(event=>event.kind==='use'
+  ? native('assistant',[{type:'tool_use',id:event.toolUseId,name:event.name,input:event.name==='Read'?{file_path:path.join(cwd,'PLAN.md')}:{command:'true'}}],session)
+  : native('user',[{type:'tool_result',tool_use_id:event.toolUseId,content:'ok'}],session));
+ const write=(rows:any[],file=journal)=>{fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,rows.map(r=>JSON.stringify(r)).join('\n')+'\n');};
+ write(tools());
+ recordFilePermission(JSON.stringify({hook_event_name:'PreToolUse',tool_name:'Write',session_id:sid,tool_use_id:id,cwd,transcript_path:journal,
+  tool_input:{file_path:expected,content:toolOnlyCreate.writeContent}}),recorder.file,cwd,config,expected);
+ const read=(screen=toolOnlyCreate.screen)=>currentFilePermissionEpoch(recorder.file,expected,cwd,config,startedAt,readPlanCountTranscript(config,cwd),screen);
+ return {root,cwd,config,sid,id,journal,native,tools,write,read,close(){recorder.dispose();fs.rmSync(root,{recursive:true,force:true});}};
+}
+
+test('a tool-only parent session authenticates its captured owned Create once',()=>{
+ const f=toolOnlyFixture();try{
+  expect(toolOnlyCreate.recorded).toMatchObject({outcome:'timeout',transcriptCalls:0,transcriptAssistantMessages:0});
+  const transcript=readPlanCountTranscript(f.config,f.cwd);
+  expect(transcript).toMatchObject({status:'ready',calls:[],assistantMessages:[]});
+  expect(f.read()?.pendingId).toBe(toolOnlyCreate.pendingId);
+  const guard=createPlanCountPermissionGuard();
+  expect(guard(toolOnlyCreate.screen,'',f.read())).toBe('grant');
+  expect(guard(toolOnlyCreate.screen,'',f.read())).toBe('handled');
+ }finally{f.close();}
+});
+
+test('tool-only identity still requires exactly one parent session that owns the pending Write',()=>{
+ const f=toolOnlyFixture();try{
+  const foreign='11111111-2222-4333-8444-555555555555',foreignJournal=path.join(f.config,'projects','owned',foreign+'.jsonl');
+  f.write(f.tools(foreign),foreignJournal);
+  expect(f.read()).toBeNull();
+  f.write([]);
+  expect(f.read()).toBeNull();
+  fs.rmSync(foreignJournal);
+  expect(f.read()).toBeNull();
+  f.write([...f.tools(),f.native('assistant',[{type:'tool_use',id:'other-write',name:'Write',input:{file_path:path.join(f.cwd,'other.md'),content:'x'}}])]);
+  expect(f.read()).toBeNull();
+ }finally{f.close();}
+});
+
+test('a tool-only session gets no credit for a changed preview or a foreign create prompt',()=>{
+ const f=toolOnlyFixture();try{
+  expect(f.read(toolOnlyCreate.screen.replace('Validate first (recommended)','Validate later (recommended)'))).toBeNull();
+  expect(f.read(toolOnlyCreate.screen.replaceAll(toolOnlyCreate.basename,'foreign-plan.md'))).toBeUndefined();
+ }finally{f.close();}
+});
+
+// Focused trial t3 (2026-10-20): a soft-wrapped table row continued with '>activation->paid)' and the
+// blockquote guard refused the owned Create menu until permission_unanswered.
+type CapturedCreate={basename:string;sessionId:string;toolUseId:string;writeContent:string;screen:string};
+function quoteWrap(capture:CapturedCreate=quoteWrapCreate){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'gstack-quote-wrap-')),cwd=path.join(root,'owned'),config=path.join(root,'config');fs.mkdirSync(cwd);
+ const expected=path.join(cwd,capture.basename),sid=capture.sessionId,id=capture.toolUseId;
+ const journal=path.join(config,'projects','owned',sid+'.jsonl');fs.mkdirSync(path.dirname(journal),{recursive:true});
+ const startedAt=Date.now()-1000,recorder=createFilePermissionRecorder(cwd,config,expected)!,input={file_path:expected,content:capture.writeContent};
+ fs.writeFileSync(journal,JSON.stringify({cwd,sessionId:sid,isSidechain:false,timestamp:new Date().toISOString(),message:{role:'assistant',content:[{type:'text',text:'Writing the working plan.'}]}})+'\n');
+ recordFilePermission(JSON.stringify({hook_event_name:'PreToolUse',tool_name:'Write',session_id:sid,tool_use_id:id,cwd,transcript_path:journal,tool_input:input}),recorder.file,cwd,config,expected);
+ const read=(screen=capture.screen)=>currentFilePermissionEpoch(recorder.file,expected,cwd,config,startedAt,readPlanCountTranscript(config,cwd),screen);
+ return {sid,id,read,close(){recorder.dispose();fs.rmSync(root,{recursive:true,force:true});}};
+}
+
+test('t3: a wrapped preview row that continues with ">" still binds the owned Create once',()=>{
+ const f=quoteWrap();try{
+  expect(createHash('sha256').update(quoteWrapCreate.screen).digest('hex')).toBe(quoteWrapCreate.screenSha256);
+  expect(quoteWrapCreate.screen).toContain('\n     >activation->paid) | yes\n');
+  expect(f.read()?.pendingId).toBe(`${f.sid}:${f.id}`);
+  const guard=createPlanCountPermissionGuard();expect(guard(quoteWrapCreate.screen,'',f.read())).toBe('grant');expect(guard(quoteWrapCreate.screen,'',f.read())).toBe('handled');
+ }finally{f.close();}
+});
+
+test.each(['quoted-row','fenced-row','checkbox','changed-continuation'])('t3 negative control: %s above the Create menu is refused',mode=>{
+ const f=quoteWrap();try{
+  const row='  54 Success metric',screen=quoteWrapCreate.screen;
+  const changed=mode==='quoted-row'?screen.replace(row,'  > Question: D1 approve the tier?\n'+row)
+   :mode==='fenced-row'?screen.replace(row,'    ```\n'+row)
+   :mode==='checkbox'?screen.replace(row,'  ☐ Premise\n'+row)
+   :screen.replace('     >activation->paid) | yes','     >activation->retained) | yes');
+  expect(changed).not.toBe(screen);
+  expect(f.read(changed)).toBeNull();
+  expect(createPlanCountPermissionGuard()(changed,'',f.read(changed))).not.toBe('grant');
+ }finally{f.close();}
+});
+
+// Periodic run 39209106033 (plan-design-finding-floor, issue #2756): the owned Create menu's title and file row
+// scrolled away, so the crop starts on the native rule above the preview. The menu sat until the 610 s timeout.
+test('39209106033: a Create crop that starts on the rule above the preview binds the owned Write once',()=>{
+ const f=quoteWrap(ruleCropCreate);try{
+  expect(createHash('sha256').update(ruleCropCreate.screen).digest('hex')).toBe(ruleCropCreate.screenSha256);
+  expect(ruleCropCreate.screen).toMatch(/^╌{3,}\n   1 # Plan: Marketing landing page\n/);
+  expect(f.read()?.pendingId).toBe(`${f.sid}:${f.id}`);
+  const guard=createPlanCountPermissionGuard();expect(guard(ruleCropCreate.screen,'',f.read())).toBe('grant');expect(guard(ruleCropCreate.screen,'',f.read())).toBe('handled');
+ }finally{f.close();}
+});
+
+test.each(['two-rules','text-above-rule','quoted-row','changed-row','foreign-basename'])('39209106033 negative control: %s is refused',mode=>{
+ const f=quoteWrap(ruleCropCreate);try{
+  const screen=ruleCropCreate.screen,rule=screen.slice(0,screen.indexOf('\n')+1),row='  12 No DESIGN.md exists in this repo';
+  const changed=mode==='two-rules'?rule+screen
+   :mode==='text-above-rule'?'Writing the plan now\n'+screen
+   :mode==='quoted-row'?screen.replace(row,'  > Question: D1 approve the layout?\n'+row)
+   :mode==='changed-row'?screen.replace(row,'  12 A DESIGN.md exists in this repo')
+   :screen.replace('Do you want to create gstack-test-plan-design-floor.md?','Do you want to create other-plan.md?');
+  expect(changed).not.toBe(screen);
+  // No owned epoch, so the floor and count runners never reach the guard's grant.
+  expect(f.read(changed) ?? null).toBeNull();
+ }finally{f.close();}
 });

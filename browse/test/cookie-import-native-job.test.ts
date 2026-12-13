@@ -10,34 +10,47 @@ import { Database } from 'bun:sqlite';
 import { dlopen, FFIType, ptr } from 'bun:ffi';
 import { nativeBrowserPaths } from '../src/cookie-import-native';
 import { NATIVE_BROWSER_VERSION_COMMAND } from '../src/cookie-import-native-integrity';
-import { createNativeCookieJob, joinNativeCookieJob, NativeCookieJobError, nativeCookieDiagnostic, parseNativeCookieDiagnostic, type NativeCookieJob } from '../src/cookie-import-native-job';
+import { createNativeCookieJob, joinNativeCookieJob, NATIVE_CLEANUP_MS, NativeCookieJobError, nativeCookieDiagnostic, parseNativeCookieDiagnostic, type NativeCookieJob } from '../src/cookie-import-native-job';
 import { nativeCookieEnvironment, NATIVE_COOKIE_NODE_SCRIPT, superviseNativeCookieImport, type NativeCookieMember, type NativeCookieReply, type NativeCookieRequest } from '../src/cookie-import-native-worker';
 import { decodeNativeCommandLine } from './fixtures/native-cookie-process-observer';
-import { createFixtureDeleteLease, FixtureDeleteError } from './fixtures/native-cookie-delete-lease';
+import { createFixtureDeleteLease, FixtureDeleteError, readFixtureIdentity, type FixtureIdentity } from './fixtures/native-cookie-delete-lease';
 
 const root = mkdtempSync(path.join(tmpdir(), 'cookie-job-'));
 const resolvedRoot = realpathSync(root);
-const initialRootState = lstatSync(root, { bigint: true });
+const initialRootState = readFixtureIdentity(root);
 const fixtureChildren = new Set<ChildProcess>();
 const fixturePrimitiveFailures = new WeakMap<object, object>();
 
-function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint; ino: bigint }, operations = {
-  lstat: (file: string) => lstatSync(file, { bigint: true }),
+function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint; ino: bigint; fileId128?: string }, operations = {
+  lstat: (file: string): ReturnType<typeof readFixtureIdentity> => lstatSync(file, { bigint: true }),
   enumerate: (file: string) => readdirSync(file),
-  unlink: (file: string, _identity: { dev: bigint; ino: bigint; mode: bigint }, _verify: () => void) => unlinkSync(file),
+  unlink: (file: string, _identity: FixtureIdentity, _verify: () => void) => unlinkSync(file),
   rmdir: (file: string) => rmdirSync(file),
-}): void {
+}, requireFileId128 = false): void {
   let primitive = 'identity';
   let object = directory;
   let objectIdentityMatched = false;
   let rootIdentityMatched = false;
   let objectIdentity: { dev: bigint; ino: bigint; mode: bigint } | undefined;
-  const ancestors: { file: string; dev: bigint; ino: bigint }[] = [{ file: root, dev: initialRootState.dev, ino: initialRootState.ino }];
+  const requireId = requireFileId128 || identity.fileId128 !== undefined;
+  if (requireFileId128 && (!initialRootState.fileId128 || !identity.fileId128)) {
+    throw new Error('Native fixture 128-bit file ID unavailable');
+  }
+  const ancestors: { file: string; dev: bigint; ino: bigint; fileId128?: string }[] = [{
+    file: root,
+    dev: initialRootState.dev,
+    ino: initialRootState.ino,
+    fileId128: requireId ? initialRootState.fileId128 : undefined,
+  }];
   const inspect = (file: string) => {
     primitive = 'lstat'; object = file; objectIdentityMatched = false;
     objectIdentity = undefined;
     const state = operations.lstat(file);
     objectIdentity = { dev: state.dev, ino: state.ino, mode: state.mode };
+    if (requireId && !state.fileId128) {
+      primitive = 'identity';
+      throw new Error('Native fixture 128-bit file ID unavailable');
+    }
     return state;
   };
   const verifyAncestors = (stopBefore?: string) => {
@@ -45,22 +58,23 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
       if (ancestor.file === stopBefore) break;
       if (ancestor.file === root) rootIdentityMatched = false;
       const state = inspect(ancestor.file);
-      const matches = state.isDirectory() && !state.isSymbolicLink() && state.dev === ancestor.dev && state.ino === ancestor.ino;
+      const matches = state.isDirectory() && !state.isSymbolicLink() && state.dev === ancestor.dev && state.ino === ancestor.ino
+        && (ancestor.fileId128 === undefined || state.fileId128 === ancestor.fileId128);
       if (ancestor.file === root) rootIdentityMatched = matches;
       if (!matches) { primitive = 'identity'; throw new Error('Native fixture ancestor identity changed'); }
       objectIdentityMatched = true;
     }
   };
-  const remove = (file: string, expected?: { dev: bigint; ino: bigint }) => {
+  const remove = (file: string, expected?: { dev: bigint; ino: bigint; fileId128?: string }) => {
     const ancestorCount = ancestors.length;
     try {
       verifyAncestors();
       const state = inspect(file);
-      if (expected && (state.dev !== expected.dev || state.ino !== expected.ino || !state.isDirectory() || state.isSymbolicLink())) {
+      if (expected && (state.dev !== expected.dev || state.ino !== expected.ino || (expected.fileId128 !== undefined && state.fileId128 !== expected.fileId128) || !state.isDirectory() || state.isSymbolicLink())) {
         primitive = 'identity'; throw new Error('Native fixture directory identity changed');
       }
       if (state.isDirectory() && !state.isSymbolicLink()) {
-        ancestors.push({ file, dev: state.dev, ino: state.ino });
+        ancestors.push({ file, dev: state.dev, ino: state.ino, fileId128: state.fileId128 });
         verifyAncestors();
         primitive = 'enumerate'; object = file; objectIdentityMatched = true;
         const entries = operations.enumerate(file);
@@ -78,7 +92,7 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
           verifyAncestors();
           if (realpathSync(root) !== resolvedRoot) { primitive = 'identity'; throw new Error('Native fixture root path changed'); }
           const current = inspect(file);
-          if (current.dev !== state.dev || current.ino !== state.ino || current.mode !== state.mode) {
+          if (current.dev !== state.dev || current.ino !== state.ino || current.mode !== state.mode || (state.fileId128 && current.fileId128 !== state.fileId128)) {
             primitive = 'identity'; throw new Error('Native fixture entry identity changed');
           }
           primitive = 'unlink'; object = file; objectIdentityMatched = true;
@@ -113,7 +127,7 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
       parent = path.join(parent, part);
       const state = inspect(parent);
       if (!state.isDirectory() || state.isSymbolicLink()) { primitive = 'identity'; throw new Error('Native fixture ancestor is not an owned directory'); }
-      ancestors.push({ file: parent, dev: state.dev, ino: state.ino });
+      ancestors.push({ file: parent, dev: state.dev, ino: state.ino, fileId128: state.fileId128 });
     }
     remove(directory, identity);
     verifyAncestors();
@@ -133,13 +147,13 @@ function removeOwnedFixtureDirectory(directory: string, identity: { dev: bigint;
   }
 }
 
-function resetOwnedProfileDirectory(directory: string, identity: { dev: bigint; ino: bigint }, supervisionDeadline: number): void {
+function resetOwnedProfileDirectory(directory: string, identity: { dev: bigint; ino: bigint; fileId128?: string }, supervisionDeadline: number): void {
   const lease = createFixtureDeleteLease(Math.min(supervisionDeadline, performance.now() + 5_000));
   try {
     removeOwnedFixtureDirectory(directory, identity, {
-      lstat: file => lstatSync(file, { bigint: true }), enumerate: file => readdirSync(file),
+      lstat: file => readFixtureIdentity(file), enumerate: file => readdirSync(file),
       unlink: lease.unlink, rmdir: file => rmdirSync(file),
-    });
+    }, process.platform === 'win32');
   } finally { lease.close(); }
 }
 
@@ -334,6 +348,8 @@ afterAll(() => {
   }
 }, 15_000);
 
+const NATIVE_SUPERVISOR_MS = 25_000 + NATIVE_CLEANUP_MS;
+
 const request: NativeCookieRequest = {
   nodeExecutable: 'C:\\fixture\\node.exe',
   nodeArchitecture: process.arch,
@@ -343,12 +359,14 @@ const request: NativeCookieRequest = {
   profile: 'Default',
   domains: ['example.test'],
   deadline: 25_000,
-  qualifiedBunVersions: ['1.4.0'],
+  qualifiedBunVersions: ['1.4.2'],
 };
 
 function kernelContract(mode: string) {
   const script = `
     const calls = [];
+    const polls = {};
+    let listings = 0;
     globalThis.__nativeCookieFfi = {
       FFIType: { ptr: 'ptr', u64: 'u64', u32: 'u32', i32: 'i32' },
       ptr: buffer => buffer,
@@ -358,8 +376,18 @@ function kernelContract(mode: string) {
           CreateJobObjectW: (security, name) => { calls.push(['create', security, name.toString('utf16le')]); return 42; },
           OpenJobObjectW: (access, inherit, name) => { calls.push(['open', access, inherit, name.toString('utf16le')]); return 42; },
           SetInformationJobObject: (handle, kind, buffer, length) => { calls.push(['limits', handle, kind, length, buffer.readUInt32LE(16)]); return 1; },
-          QueryInformationJobObject: (handle, kind, buffer, length) => { calls.push(['query', handle, kind, length]); buffer.writeUInt32LE(3, 40); return 1; },
-          OpenProcess: (access, inherit, pid) => { calls.push(['open-process', access, inherit, pid === process.pid]); return 999; },
+          QueryInformationJobObject: (handle, kind, buffer, length) => {
+            calls.push(['query', handle, kind, length]);
+            if (kind === 1) buffer.writeUInt32LE(${mode === 'exiting' ? 0 : 3}, 40);
+            if (kind === 3 && ${JSON.stringify(mode)} === 'exiting' && listings++ === 0) {
+              buffer.writeUInt32LE(3, 4);
+              [101, 102, 103].forEach((pid, index) => buffer.writeBigUInt64LE(BigInt(pid), 8 + 8 * index));
+            }
+            return 1;
+          },
+          OpenProcess: (access, inherit, pid) => { calls.push(['open-process', access, inherit, pid === process.pid]); return ${mode === 'exiting' ? '1000 + pid' : 999}; },
+          IsProcessInJob: (member, job, result) => { calls.push(['in-job', member, job]); result.writeInt32LE(member === 1103 ? 0 : 1, 0); return 1; },
+          WaitForSingleObject: (member, milliseconds) => { calls.push(['wait', member, milliseconds]); polls[member] ??= member - 1100; return polls[member]-- > 0 ? 0x102 : 0; },
           AssignProcessToJobObject: (job, process) => { calls.push(['assign', job, process]); return ${mode === 'join-fail' ? 0 : 1}; },
           TerminateJobObject: (job, code) => { calls.push(['terminate', job, code]); return 1; },
           CloseHandle: handle => { calls.push(['close', handle]); return 1; },
@@ -378,6 +406,11 @@ function kernelContract(mode: string) {
       const active = job.activeProcesses();
       job.terminate(); job.close(); job.close();
       console.log(JSON.stringify({ name: job.name, active, calls }));
+    } else if (${JSON.stringify(mode)} === 'exiting') {
+      const job = await createNativeCookieJob();
+      const active = [job.activeProcesses(), job.activeProcesses(), job.activeProcesses()];
+      job.close();
+      console.log(JSON.stringify({ active, calls }));
     } else {
       let error, diagnostic;
       try { await joinNativeCookieJob('Local\\\\gstack-cookie-12345678-1234-1234-1234-123456789abc'); } catch (caught) { error = caught.message; diagnostic = caught.diagnostic; }
@@ -414,6 +447,15 @@ describe('production Windows Job Object API contract', () => {
     expect(result.calls).toContainEqual(['query', 42, 1, 48]);
     expect(result.calls).toContainEqual(['terminate', 42, 1]);
     expect(result.calls.filter((call: unknown[]) => call[0] === 'close')).toEqual([['close', 42]]);
+  });
+
+  test('a member the Job no longer counts stays active until its process handle signals exit', () => {
+    const result = kernelContract('exiting');
+    expect(result.active).toEqual([2, 1, 0]);
+    expect(result.calls).toContainEqual(['query', 42, 3, 8 + 8 * 1024]);
+    expect(result.calls).toContainEqual(['open-process', 0x00101000, 0, false]);
+    expect(result.calls.filter((call: unknown[]) => call[0] === 'in-job')).toEqual([['in-job', 1101, 42], ['in-job', 1102, 42], ['in-job', 1103, 42]]);
+    expect(result.calls.filter((call: unknown[]) => call[0] === 'close')).toEqual([['close', 1103], ['close', 1101], ['close', 1102], ['close', 42]]);
   });
 
   test('member assigns its own handle, never a discovered PID', () => {
@@ -498,6 +540,38 @@ describe('owned native-cookie lifecycle', () => {
     expect(actions.filter(action => action.startsWith('rmdir:'))).toHaveLength(2);
     expect(actions.indexOf(`unlink:${path.join('nested', 'file')}`)).toBeLessThan(actions.indexOf('rmdir:nested'));
     expect(actions.at(-1)).toBe('rmdir:');
+  });
+
+  test('single-pass removal preserves 128-bit file IDs across ancestors and fails closed when unavailable or changed', () => {
+    const fixture = mkdtempSync(path.join(root, 'fileid128-'));
+    const parent = path.join(fixture, 'parent');
+    const target = path.join(parent, 'target');
+    mkdirSync(target, { recursive: true });
+    writeFileSync(path.join(target, 'keep'), 'fixture-only');
+    const rootId = initialRootState.fileId128 ?? 'a'.repeat(48);
+    const parentId = 'b'.repeat(48);
+    const targetId = 'c'.repeat(48);
+    const identity = Object.assign(lstatSync(target, { bigint: true }), { fileId128: targetId });
+    for (const mode of ['missing', 'changed'] as const) {
+      const actions: string[] = [];
+      let parentReads = 0;
+      expect(() => removeOwnedFixtureDirectory(target, identity, {
+        lstat: file => {
+          const st = lstatSync(file, { bigint: true }) as ReturnType<typeof readFixtureIdentity>;
+          if (file === root) st.fileId128 = rootId;
+          else if (file === fixture) st.fileId128 = 'd'.repeat(48);
+          else if (file === parent) st.fileId128 = ++parentReads === 1 ? parentId : (mode === 'missing' ? undefined : 'e'.repeat(48));
+          else st.fileId128 = targetId;
+          return st;
+        },
+        enumerate: file => { actions.push('enumerate:' + file); return readdirSync(file); },
+        unlink: file => { actions.push('unlink:' + file); unlinkSync(file); },
+        rmdir: file => { actions.push('rmdir:' + file); rmdirSync(file); },
+      })).toThrow(mode === 'missing' ? 'Native fixture 128-bit file ID unavailable' : 'Native fixture ancestor identity changed');
+      expect(parentReads).toBe(2);
+      expect(actions).toEqual([]);
+      expect(readFileSync(path.join(target, 'keep'), 'utf8')).toBe('fixture-only');
+    }
   });
 
   test('single-pass removal preserves the first original primitive error and stops', () => {
@@ -921,10 +995,36 @@ describe('owned native-cookie lifecycle', () => {
     expect(now).toBeLessThan(30_000);
   });
 
+  test('cleanup waits for a member that is still exiting after the Job count reads zero', async () => {
+    let now = 0;
+    let held = false;
+    let settleReply!: (reply: NativeCookieReply) => void;
+    let settleClose!: () => void;
+    const result = await superviseNativeCookieImport(request, {
+      now: () => now,
+      sleep: async milliseconds => {
+        now += milliseconds;
+        if (now >= 20) settleReply({ cookies: [] });
+        if (now >= 200) settleClose();
+      },
+      createJob: async () => ({
+        name: 'synthetic-owned-job', close() {}, terminate() {},
+        activeProcesses: () => {
+          if (now < 100) held = true;
+          return now < 100 || (held && now < 5_000) ? 1 : 0;
+        },
+      }),
+      startMember: () => ({ result: new Promise(resolve => { settleReply = resolve; }), closed: new Promise(resolve => { settleClose = resolve; }), stop() {} }),
+    });
+    expect(result).toEqual({ cookies: [] });
+    expect(now).toBeGreaterThanOrEqual(5_000);
+    expect(now).toBeLessThan(NATIVE_CLEANUP_MS);
+  });
+
   test('unconfirmed termination is reported as cleanup failure, never success', async () => {
     const run = simulation({ retainAfterTerminate: true });
     expect(await run.run).toEqual({ error: 'native_cleanup_failed' });
-    expect(run.state()).toMatchObject({ time: 30_000, terminated: 1, stopped: 1, jobClosed: 1 });
+    expect(run.state()).toMatchObject({ time: 25_000 + NATIVE_CLEANUP_MS, terminated: 1, stopped: 1, jobClosed: 1 });
   });
 
   test('a process crash cannot strand remaining members', async () => {
@@ -999,9 +1099,9 @@ function safeNativeEnvelope(output: string): object {
 
 function assertOwnerReceipt(receipt: { available: boolean; owners: { pid: number; creationMatched: boolean; isTestHost: boolean }[] }, pid: number) {
   const before = JSON.stringify(receipt);
-  expect(receipt.available).toBe(true);
-  expect(Array.isArray(receipt.owners)).toBe(true);
-  expect(receipt.owners.some(owner => owner.pid === pid && owner.creationMatched && owner.isTestHost)).toBe(true);
+  expect(receipt.available, before).toBe(true);
+  expect(Array.isArray(receipt.owners), before).toBe(true);
+  expect(receipt.owners.some(owner => owner.pid === pid && owner.creationMatched && owner.isTestHost), before).toBe(true);
   expect(JSON.stringify(receipt)).toBe(before);
 }
 
@@ -1029,11 +1129,11 @@ function safeLaunchEvidence(file: string): object {
 }
 
 function nativeSupervisor(input: NativeCookieRequest, env: NodeJS.ProcessEnv) {
-  const cleanupDeadline = performance.now() + 30_000;
+  const cleanupDeadline = performance.now() + NATIVE_SUPERVISOR_MS;
   const child = ownFixtureChild(spawn(process.execPath, ['--no-env-file', '--no-install', '--no-macros', '--config=NUL', path.resolve(import.meta.dir, '../src/cookie-import-native-worker.ts')], { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }));
   let output = '';
   child.stdout.on('data', chunk => { output += chunk; });
-  const timer = setTimeout(() => child.kill(), 30_000);
+  const timer = setTimeout(() => child.kill(), NATIVE_SUPERVISOR_MS);
   const done = new Promise<NativeCookieReply>((resolve, reject) => {
     child.once('error', reject);
     child.once('close', () => {
@@ -1131,7 +1231,7 @@ describe('native Windows process qualification', () => {
       }
       for (const parent of createdParents.reverse()) rmdirSync(parent);
     }
-  }, 65_000);
+  }, 2 * NATIVE_SUPERVISOR_MS + 5_000);
 
   test.skipIf(process.platform !== 'win32')('a locked real Edge profile leaves its existing owner alive', async () => {
     const node = Bun.which('node');
@@ -1166,7 +1266,7 @@ describe('native Windows process qualification', () => {
       await contender?.done.catch(() => {});
       await owner.done.catch(() => {});
     }
-  }, 65_000);
+  }, 2 * NATIVE_SUPERVISOR_MS + 5_000);
 
   for (const mode of ['normal-close', 'stalled-close']) {
     test.skipIf(process.platform !== 'win32')(`real Edge synthetic profile: ${mode} returns only after the owned browser exits`, async () => {
@@ -1184,7 +1284,7 @@ describe('native Windows process qualification', () => {
       let output = '';
       supervisor.stdout.on('data', chunk => { output += chunk; });
       const started = Date.now();
-      const deadline = setTimeout(() => supervisor.kill(), 30_000);
+      const deadline = setTimeout(() => supervisor.kill(), NATIVE_SUPERVISOR_MS);
       supervisor.stdin.write(JSON.stringify({ ...request, nodeExecutable: node, playwrightEntry, executablePath: edge, userDataDir: path.join(fixture, 'User Data'), deadline: started + 25_000, qualifiedBunVersions: [Bun.version] }) + '\n');
       try {
         await closed;
@@ -1198,13 +1298,13 @@ describe('native Windows process qualification', () => {
         expect(browser.args.some((arg: string) => arg.startsWith('--remote-debugging-port'))).toBe(false);
         expect(browser.args.some((arg: string) => /^--(?:no-sandbox|disable-setuid-sandbox)(?:=|$)/.test(arg))).toBe(false);
         expect(alive(browser.pid)).toBe(false);
-        expect(Date.now() - started).toBeLessThan(30_000);
+        expect(Date.now() - started).toBeLessThan(NATIVE_SUPERVISOR_MS);
       } finally {
         clearTimeout(deadline);
         supervisor.kill();
         await closed;
       }
-    }, 35_000);
+    }, NATIVE_SUPERVISOR_MS + 5_000);
   }
 
   for (const mode of ['timeout', 'owner-exit', 'worker-crash']) {
@@ -1548,7 +1648,7 @@ describe('native Windows launch diagnostics', () => {
       if ('error' in contained && contained.error === 'native_cleanup_failed') throw new Error('Contained cleanup was not confirmed; direct comparison refused');
       if (existsSync(userDataDir)) {
         if (realpathSync(userDataDir).toLowerCase() !== path.resolve(userDataDir).toLowerCase()) throw new Error('Synthetic profile ownership changed; comparison refused');
-        const identity = lstatSync(userDataDir, { bigint: true });
+        const identity = readFixtureIdentity(userDataDir);
         try { resetOwnedProfileDirectory(userDataDir, identity, supervisor.cleanupDeadline); }
         catch (error) {
           console.error(JSON.stringify({ nativeFixtureRemovalFailure: { stage: 'launch_reset', layout, ...fixtureRemovalEvidence(error, userDataDir, identity) } }));
@@ -1585,7 +1685,7 @@ describe('native Windows launch diagnostics', () => {
       expect(directObservation.observedCommandLine).toMatchObject({ available: true });
       expect(containedObservation.folderEvidence.directoriesAfterProbe).toEqual(containedObservation.folderEvidence.directoriesBefore);
       expect(directObservation.folderEvidence.directoriesAfterProbe).toEqual(directObservation.folderEvidence.directoriesBefore);
-    }, 65_000);
+    }, 2 * NATIVE_SUPERVISOR_MS + 5_000);
   }
 
   for (const state of ['preserved', 'fresh']) {
@@ -1616,7 +1716,7 @@ describe('native Windows launch diagnostics', () => {
         clearOwnedFixtureContents(fixture, rootIdentity);
       } else {
         if (existsSync(userDataDir) && realpathSync(userDataDir) !== path.join(ownedRoot, 'User Data')) throw new Error('Synthetic profile ownership changed');
-        const identity = existsSync(userDataDir) ? lstatSync(userDataDir, { bigint: true }) : undefined;
+        const identity = existsSync(userDataDir) ? readFixtureIdentity(userDataDir) : undefined;
         try { if (identity) resetOwnedProfileDirectory(userDataDir, identity, firstSupervisor.cleanupDeadline); }
         catch (error) {
           console.error(JSON.stringify({ nativeFixtureRemovalFailure: { stage: 'initialization_reset', state, ...(identity ? fixtureRemovalEvidence(error, userDataDir, identity) : { inspected: false, reason: 'no_pre_reset_identity' }) } }));
@@ -1640,6 +1740,6 @@ describe('native Windows launch diagnostics', () => {
       expect(secondObservation.observedCommandLine).toMatchObject({ available: true });
       expect('error' in second ? second.error : null).not.toBe('native_cleanup_failed');
       if (state === 'fresh') expect(firstObservation.folderEvidence.directoriesBefore).toEqual(secondObservation.folderEvidence.directoriesBefore);
-    }, 65_000);
+    }, 2 * NATIVE_SUPERVISOR_MS + 5_000);
   }
 });

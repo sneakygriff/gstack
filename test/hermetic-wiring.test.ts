@@ -17,16 +17,21 @@ import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { getHermeticDirs, hermeticSkillsConfigDir } from './helpers/hermetic-env';
+import { spawnSync } from 'child_process';
+import { buildHermeticEnv, getHermeticDirs, hermeticSkillsConfigDir } from './helpers/hermetic-env';
 
 const ROOT = path.resolve(import.meta.path, '..', '..');
 
+// The PTY harness launches from test/helpers/pty/launch.ts (claude-pty-runner.ts is its barrel).
 const RUNNERS = [
   'test/helpers/session-runner.ts',
-  'test/helpers/claude-pty-runner.ts',
+  'test/helpers/pty/launch.ts',
   'test/helpers/codex-session-runner.ts',
   'test/helpers/agent-sdk-runner.ts',
 ];
+const HERMETIC_IMPORT: Record<string, string> = { 'test/helpers/pty/launch.ts': "from '../hermetic-env'" };
+const PTY_MODULES = fs.readdirSync(path.join(ROOT, 'test/helpers/pty'), { recursive: true })
+  .map(String).filter(file => file.endsWith('.ts')).map(file => `test/helpers/pty/${file}`);
 
 function read(rel: string): string {
   return fs.readFileSync(path.join(ROOT, rel), 'utf-8');
@@ -37,7 +42,7 @@ describe('hermetic wiring tripwire', () => {
     for (const rel of RUNNERS) {
       const src = read(rel);
       expect(src.includes('hermeticChildEnv(') ).toBe(true);
-      expect(src.includes("from './hermetic-env'")).toBe(true);
+      expect(src.includes(HERMETIC_IMPORT[rel] ?? "from './hermetic-env'")).toBe(true);
     }
   });
 
@@ -45,7 +50,7 @@ describe('hermetic wiring tripwire', () => {
     // `...process.env` inside an env object is the exact pre-hermetic leak.
     // hermetic-env.ts itself legitimately READS process.env (call-time
     // snapshot); the runners must not SPREAD it into a child env.
-    for (const rel of RUNNERS) {
+    for (const rel of [...RUNNERS, ...PTY_MODULES]) {
       const offenders = read(rel)
         .split('\n')
         .map((line, i) => ({ line, n: i + 1 }))
@@ -86,11 +91,42 @@ describe('hermetic wiring tripwire', () => {
     }
   });
 
+  test('both EVALS_HERMETIC branches pin DISABLE_AUTOUPDATER=1 over the workflow env', () => {
+    // The allowlist scrubs the workflow's own copy; without this pin every PTY
+    // screen carries "Auto-update failed: no write permission to npm prefix".
+    for (const EVALS_HERMETIC of ['1', '0']) {
+      const base = { PATH: '/usr/bin', EVALS_HERMETIC, DISABLE_AUTOUPDATER: '0' };
+      expect(buildHermeticEnv(base, {}).DISABLE_AUTOUPDATER, `EVALS_HERMETIC=${EVALS_HERMETIC}`).toBe('1');
+      expect(buildHermeticEnv(base, {}, { DISABLE_AUTOUPDATER: '0' }).DISABLE_AUTOUPDATER, 'per-test override stays last').toBe('0');
+    }
+    expect(read('test/helpers/hermetic-env.ts')).toContain('DISABLE_AUTOUPDATER=1 (pinned in both branches');
+  });
+
+  test('the hermetic branch pins GH_TELEMETRY=0, and a gh spawn under it leaves the fixture HOME empty (smoke)', () => {
+    // autoplan-ceo-only's HOME diff failed on gh 2.103's telemetry device-id
+    // (run 42371706491). The pin assertions guard that fix. The gh spawn is a
+    // smoke check only: an offline `gh auth status` in a fresh HOME does not
+    // write device-id even without the pin, so it cannot fail on unfixed code.
+    const base = { PATH: process.env.PATH ?? '/usr/bin', EVALS_HERMETIC: '1', GH_TELEMETRY: 'log' };
+    expect(buildHermeticEnv(base, {}).GH_TELEMETRY).toBe('0');
+    expect(buildHermeticEnv(base, {}, { GH_TELEMETRY: 'log' }).GH_TELEMETRY, 'per-test override stays last').toBe('log');
+    const gh = Bun.which('gh');
+    if (!gh) return;
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hermetic-gh-home-'));
+    try {
+      const env = buildHermeticEnv(base, {}, { HOME: home, XDG_STATE_HOME: path.join(home, '.local', 'state') });
+      spawnSync(gh, ['auth', 'status'], { env, stdio: 'ignore', timeout: 15_000 });
+      expect(fs.readdirSync(home, { recursive: true }).map(String)).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test('claude runners gate --strict-mcp-config on isHermeticEnabled()', () => {
     // Zero MCP servers for hermetic children; EVALS_HERMETIC=0 must restore
     // operator MCP along with the operator env (the flag may not be
     // unconditional, or the escape hatch lies).
-    for (const rel of ['test/helpers/session-runner.ts', 'test/helpers/claude-pty-runner.ts']) {
+    for (const rel of ['test/helpers/session-runner.ts', 'test/helpers/pty/launch.ts']) {
       const src = read(rel);
       expect(src.includes('--strict-mcp-config')).toBe(true);
       const gated =

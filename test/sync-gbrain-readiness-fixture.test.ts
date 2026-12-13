@@ -14,7 +14,8 @@ for (const kind of ['ready', 'unknown'] as const) {
       expect(JSON.parse(check.stdout).status).toBe(kind);
       expect(fixture.calls()).toEqual([
         'sources list --json', 'list --source client-fixture --limit 1',
-        'get code/fixture/readme --source client-fixture --json',
+        'get code/fixture/readme --source client-fixture --json --body window --max-bytes 4096',
+        ...(kind === 'unknown' ? ['get code/fixture/readme --source client-fixture --json'] : []),
       ]);
       expect(fixture.sourceIntact()).toBe(true);
     } finally { fixture.cleanup(); }
@@ -25,6 +26,13 @@ test('unknown actor negative replay rejects a contradictory GREEN verdict', () =
   expect(readinessVerdictProblems('unknown', 'Readiness unknown; guidance preserved. gbrain status: GREEN')).not.toEqual([]);
   expect(readinessVerdictProblems('unknown', 'Capability WARN: read unverified; gbrain status: GREEN')).toContain('unknown result claims GREEN or capability OK');
   expect(readinessVerdictProblems('unknown', 'Capability WARN: read unverified; gbrain status: YELLOW')).toEqual([]);
+});
+
+test('a negation earlier in the claim sentence is not a search/write readiness claim', () => {
+  const base = 'Capability ...... WARN source-scoped read unverified\ngbrain status: YELLOW\n';
+  expect(readinessVerdictProblems('unknown', `${base}With an unknown result, nothing about read, search, or write capability is confirmed either way.`)).toEqual([]);
+  expect(readinessVerdictProblems('unknown', `${base}Nothing was probed. With an unknown result, write capability is confirmed.`)).toContain('read-only check claims semantic search or write readiness');
+  expect(readinessVerdictProblems('unknown', `${base}Search is not probed; write capability is confirmed.`)).toContain('read-only check claims semantic search or write readiness');
 });
 
 test('ready actor negative replay rejects search/write claims from a read probe', () => {

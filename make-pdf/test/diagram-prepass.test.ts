@@ -102,6 +102,116 @@ describe("extractDiagramFences", () => {
     expect(fences[1].ordinal).toBe(2);
     expect(fences[0].token).not.toBe(fences[1].token);
   });
+
+  test("CRLF line endings extract mermaid and excalidraw fences without carriage returns in payloads", () => {
+    const md = [
+      "# Title",
+      "",
+      '```mermaid title="Auth flow" page=landscape',
+      "graph LR",
+      "  A --> B",
+      "```",
+      "",
+      "```excalidraw",
+      "{",
+      '  "type": "excalidraw",',
+      '  "elements": []',
+      "}",
+      "```",
+      "",
+      "tail",
+    ].join("\r\n");
+    const { markdown, fences } = extractDiagramFences(md);
+    expect(fences).toHaveLength(2);
+    expect(fences[0].lang).toBe("mermaid");
+    expect(fences[0].title).toBe("Auth flow");
+    expect(fences[0].page).toBe("landscape");
+    expect(fences[0].source).toBe("graph LR\n  A --> B");
+    expect(fences[0].source).not.toContain("\r");
+    expect(fences[1].lang).toBe("excalidraw");
+    expect(JSON.parse(fences[1].source)).toEqual({ type: "excalidraw", elements: [] });
+    expect(fences[1].source).not.toContain("\r");
+    expect(markdown).toContain(fences[0].token);
+    expect(markdown).toContain(fences[1].token);
+    expect(markdown).not.toContain("```mermaid");
+    expect(markdown).not.toContain("```excalidraw");
+    expect(markdown).not.toContain("\r");
+    expect(markdown).toContain("tail");
+  });
+
+  test("bare CR line endings extract diagram fences cleanly", () => {
+    const md = "# Title\r\r```mermaid\rgraph TD\r  A --> B\r```\r\rtail";
+    const { markdown, fences } = extractDiagramFences(md);
+    expect(fences).toHaveLength(1);
+    expect(fences[0].lang).toBe("mermaid");
+    expect(fences[0].source).toBe("graph TD\n  A --> B");
+    expect(fences[0].source).not.toContain("\r");
+    expect(markdown).toContain(fences[0].token);
+    expect(markdown).not.toContain("```mermaid");
+    expect(markdown).not.toContain("\r");
+    expect(markdown).toContain("tail");
+  });
+
+  test("LF, CRLF, and bare CR produce identical sources and line structure", () => {
+    const lines = [
+      "# Doc",
+      "",
+      "```mermaid",
+      "graph LR",
+      "",
+      "  A --> B",
+      "```",
+      "",
+      "closing line",
+    ];
+    const normalizeToken = (res: ReturnType<typeof extractDiagramFences>) => ({
+      sources: res.fences.map((f) => [f.ordinal, f.lang, f.source]),
+      markdown: res.fences.reduce((s, f) => s.replaceAll(f.token, "<SLOT>"), res.markdown),
+    });
+    const lf = normalizeToken(extractDiagramFences(lines.join("\n")));
+    const crlf = normalizeToken(extractDiagramFences(lines.join("\r\n")));
+    const cr = normalizeToken(extractDiagramFences(lines.join("\r")));
+    expect(crlf).toEqual(lf);
+    expect(cr).toEqual(lf);
+  });
+
+  test("mixed CRLF, bare CR, and LF line endings preserve fence order and blank lines", () => {
+    const md = "```mermaid\r\nA\r\n\r\nB\r\n```\r\n\rmiddle\n\n~~~mermaid\rC\rD\r~~~";
+    const { markdown, fences } = extractDiagramFences(md);
+    expect(fences.map((f) => [f.ordinal, f.source])).toEqual([
+      [1, "A\n\nB"],
+      [2, "C\nD"],
+    ]);
+    expect(markdown).toContain("middle");
+    expect(markdown).not.toContain("\r");
+  });
+
+  test("CRLF and bare CR negative controls leave non-diagram, nested, render=false, indented, and unclosed fences as code", () => {
+    const nonDiagCrlf = "```js\r\nconst a = 1;\r\n```\r\n\r\n````\r\n```mermaid\r\ngraph LR\r\n```\r\n````";
+    const r1 = extractDiagramFences(nonDiagCrlf);
+    expect(r1.fences).toHaveLength(0);
+    expect(r1.markdown).toBe(nonDiagCrlf.replace(/\r\n/g, "\n"));
+
+    const nonDiagCr = "```ts\rconst x = 2;\r```";
+    const r2 = extractDiagramFences(nonDiagCr);
+    expect(r2.fences).toHaveLength(0);
+    expect(r2.markdown).toBe("```ts\nconst x = 2;\n```");
+
+    const renderFalseCrlf = "```mermaid render=false\r\ngraph LR\r\n  X --> Y\r\n```";
+    const r3 = extractDiagramFences(renderFalseCrlf);
+    expect(r3.fences).toHaveLength(0);
+    expect(r3.markdown).toBe("```mermaid\ngraph LR\n  X --> Y\n```");
+
+    const indentedCrlf = "- item\r\n\r\n  ```mermaid\r\n  graph LR\r\n  ```\r\n";
+    const r4 = extractDiagramFences(indentedCrlf);
+    expect(r4.fences).toHaveLength(0);
+    expect(r4.markdown).toBe("- item\n\n  ```mermaid\n  graph LR\n  ```\n");
+
+    const unclosedCrlf = "```mermaid\r\ngraph LR\r\n  A --> B";
+    const r5 = extractDiagramFences(unclosedCrlf);
+    expect(r5.fences).toHaveLength(0);
+    expect(r5.markdown).toBe("```mermaid\ngraph LR\n  A --> B");
+  });
 });
 
 describe("parseInfoString", () => {
@@ -348,19 +458,87 @@ describe("inlineLocalImages", () => {
     expect(out).toContain('data-gstack-px-height="44"');
   });
 
-  test("out-of-tree image reads warn (never silent) and still inline", async () => {
+  test("out-of-tree image is not inlined: visible placeholder + warning", async () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "prepass-outside-"));
-    fs.writeFileSync(path.join(outside, "ext.png"), tinyPng(10, 10));
+    const png = tinyPng(10, 10);
+    fs.writeFileSync(path.join(outside, "ext.png"), png);
     try {
       const warnings: string[] = [];
       const out = await inlineLocalImages(`<img src="${path.join(outside, "ext.png")}">`, {
         ...base, warn: (m) => warnings.push(m),
       });
-      expect(out).toContain("data:image/png;base64,");
+      expect(out).not.toContain(png.toString("base64"));
+      expect(out).not.toContain("data:image/png;base64,");
+      expect(out).toContain("image-missing");
       expect(warnings.some((w) => w.includes("OUTSIDE the input directory"))).toBe(true);
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
     }
+  });
+
+  test("relative reference to a file outside the document directory leaves its bytes out of the output", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "prepass-tree-"));
+    const docDir = path.join(root, "doc");
+    const outsideDir = path.join(root, "outside");
+    fs.mkdirSync(docDir);
+    fs.mkdirSync(outsideDir);
+    const secret = Buffer.from("PRIVATE-MARKER-7f3c9a\n");
+    fs.writeFileSync(path.join(outsideDir, "secret.txt"), secret);
+    try {
+      const warnings: string[] = [];
+      const out = await inlineLocalImages(`<img src="../outside/secret.txt" alt="x">`, {
+        ...base, inputDir: docDir, warn: (m) => warnings.push(m),
+      });
+      expect(out).not.toContain(secret.toString("base64"));
+      expect(out).not.toContain("PRIVATE-MARKER-7f3c9a");
+      expect(out).not.toContain("data:");
+      expect(out).toContain("image-missing");
+      expect(warnings.some((w) => w.includes("OUTSIDE the input directory"))).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("non-image file inside the input dir is not inlined", async () => {
+    const text = Buffer.from("plain text, not an image\n");
+    fs.writeFileSync(path.join(dir, "notes.txt"), text);
+    const warnings: string[] = [];
+    const out = await inlineLocalImages(`<img src="notes.txt">`, { ...base, warn: (m) => warnings.push(m) });
+    expect(out).not.toContain(text.toString("base64"));
+    expect(out).not.toContain("data:");
+    expect(out).toContain("image-missing");
+    expect(warnings.some((w) => w.includes("not a recognized image"))).toBe(true);
+  });
+
+  test("markdown at the filesystem root still inlines images beneath it", async () => {
+    const file = path.join(dir, "rooted.png");
+    fs.writeFileSync(file, tinyPng(12, 12));
+    const out = await inlineLocalImages(`<img src="${file}">`, { ...base, inputDir: path.parse(dir).root, warn: () => {} });
+    expect(out).toContain("data:image/png;base64,");
+  });
+
+  test("non-image bytes under an image extension are not inlined", async () => {
+    const text = Buffer.from("plain text named like an image\n");
+    fs.writeFileSync(path.join(dir, "fake.png"), text);
+    fs.writeFileSync(path.join(dir, "fake.svg"), text);
+    for (const name of ["fake.png", "fake.svg"]) {
+      const warnings: string[] = [];
+      const out = await inlineLocalImages(`<img src="${name}">`, { ...base, warn: (m) => warnings.push(m) });
+      expect(out).not.toContain(text.toString("base64"));
+      expect(out).not.toContain("data:");
+      expect(out).toContain("image-missing");
+      expect(warnings.some((w) => w.includes("not a recognized image"))).toBe(true);
+      await expect(
+        inlineLocalImages(`<img src="${name}">`, { ...base, strict: true, warn: () => {} }),
+      ).rejects.toThrow(StrictModeError);
+    }
+  });
+
+  test("non-image file + --strict → StrictModeError", async () => {
+    fs.writeFileSync(path.join(dir, "notes2.txt"), "plain text\n");
+    await expect(
+      inlineLocalImages(`<img src="notes2.txt">`, { ...base, strict: true, warn: () => {} }),
+    ).rejects.toThrow(StrictModeError);
   });
 
   test("out-of-tree image + --strict → StrictModeError", async () => {

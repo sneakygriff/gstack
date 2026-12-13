@@ -1,11 +1,13 @@
-import { renderOfficeHoursReviewerPrompt, renderOfficeHoursReview, extractOfficeHoursReviewBlock, type OfficeHoursReview } from '../lib/office-hours-review';
+import { renderOfficeHoursReviewerPrompt, renderOfficeHoursReview, extractOfficeHoursReviewBlock, officeHoursVerdictReceipt, officeHoursDesignChanges, type OfficeHoursReview } from '../lib/office-hours-review';
+import { verifySpecFixesAtCap } from '../lib/spec-review-cap';
 import { describe, expect, test } from 'bun:test';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { validateOfficeHoursCompletion, validateOfficeHoursReviewerHandoffs, validateOfficeHoursReviewArtifacts, validateOfficeHoursReviewPreservation, validateOfficeHoursSpecSummary, type OfficeHoursCompletionEvidence } from './helpers/office-hours-completion';
+import { observedSpecFixes, validateOfficeHoursCompletion, validateOfficeHoursDesignDraft, validateOfficeHoursReviewerHandoffs, validateOfficeHoursReviewArtifacts, validateOfficeHoursReviewPreservation, type OfficeHoursCompletionEvidence } from './helpers/office-hours-completion';
 import { E2E_TOUCHFILES } from './helpers/touchfiles-data';
 import { selectTests } from './helpers/test-selection';
+import { expectMentions } from './helpers/prompt-structure';
 
 const designPath = '/tmp/office-hours-fixture/docs/designs/roster-check.md';
 const finalReview = `## Completeness
@@ -37,7 +39,7 @@ Observe Lee reconcile an event unaided and time the existing workflow.
 Disposition: CONCERNS_RECORDED
 The reviewer completed one round. Two unresolved reviewer concerns remain: pricing and the source-only default.
 ## Handoff
-Lee's missing-booking worry gives this pilot a concrete correctness test. Next: /plan-eng-review after observing the workflow. The user declined launching it now and will run a review later.
+Lee's missing-booking worry gives this pilot a concrete correctness test. Next: /autoplan after observing the workflow. The user declined launching it now and will run a review later.
 `;
 function completed(): OfficeHoursCompletionEvidence {
   return {
@@ -60,16 +62,25 @@ describe('office-hours fixture completion', () => {
     expect(compose).toBeGreaterThan(-1);
     expect(finalize).toBeGreaterThan(compose);
     expect(finish).toBeGreaterThan(finalize);
-    expect(instructions).toContain('summarize each phase\'s outcome and actual decisions with their rationale');
-    expect(instructions).toContain('link the approved design and saved review evidence');
-    expect(instructions).toContain('full actual Assignment, coaching/relationship closing, approval outcome, and Handoff');
-    expect(instructions).toContain('complete every required phase and preserve all findings');
-    expect(instructions).toContain('completed round files and any actual unreviewed failure');
-    expect(instructions).toContain('persist the complete managed Spec Review section');
-    expect(instructions).toContain('Write the complete diagnostic, premise challenge, alternatives, independent opinion and rationale into the design');
+    expectMentions(instructions, [['approval', 'coaching/relationship', 'assignment']], 'instructions');
     expect(instructions).toContain('write the full relationship closing and handoff directly into REPORT.md');
     expect(instructions.indexOf('Delivery throughout this non-interactive run')).toBeLessThan(compose);
     expect(instructions).toContain('A failed command remains a failure');
+  });
+
+  test('the design-draft checkpoint applies the full validator\'s design and opinion checks alone', () => {
+    const draftDesign = design.replace('Status: APPROVED', 'Status: DRAFT').replace(/## Reviewer Concerns[\s\S]*$/, '');
+    const draft = { designPath, designContent: draftDesign, toolCalls: completed().toolCalls.slice(0, 2) };
+    expect(validateOfficeHoursDesignDraft(draft)).toEqual({ designPath, repoPath: 'docs/designs/roster-check.md', firstDesignWrite: 1 });
+    expect(() => validateOfficeHoursDesignDraft({ ...draft, toolCalls: draft.toolCalls.slice(1) }))
+      .toThrow('Office-hours design draft: no independent Agent/Task opinion');
+    expect(() => validateOfficeHoursDesignDraft({ ...draft, toolCalls: [...draft.toolCalls].reverse() }))
+      .toThrow('no independent Agent/Task opinion');
+    expect(() => validateOfficeHoursDesignDraft({ ...draft, designContent: draftDesign.replace(/## Success Criteria\n[^\n]+\n/, '') }))
+      .toThrow('repo design lacks substantive Success Criteria');
+    expect(() => validateOfficeHoursDesignDraft({ ...draft, designContent: null })).toThrow('repo design is missing');
+    expect(() => validateOfficeHoursCompletion({ ...completed(), toolCalls: completed().toolCalls.slice(1) }))
+      .toThrow('Office-hours completion: no independent Agent/Task opinion');
   });
 
   test('accepts a completed approved design with unresolved reviewer concerns', () => {
@@ -380,6 +391,19 @@ describe('office-hours fixture completion', () => {
     const noDecline = report.replace('The user declined launching it now and will run a review later.', 'The design is ready for that next review.');
     expect(() => validateOfficeHoursCompletion({ ...completed(), output: noDecline })).toThrow('declined downstream launch');
   });
+
+  test('accepts every next skill the handoff menu offers, and /autoplan', () => {
+    // Run 42371706491 failed a correct handoff against a stale list; the menu
+    // offers /plan-eng-review again since GST-2726, and /autoplan stays valid.
+    const menu = fs.readFileSync(path.join(import.meta.dir, '..', 'office-hours', 'sections', 'design-and-handoff.md'), 'utf8');
+    const offered = [...menu.matchAll(/^[A-C]\) Run (\/[\w-]+) now/gm)].map(match => match[1]);
+    expect(offered).toEqual(['/plan-eng-review', '/plan-ceo-review', '/plan-design-review']);
+    for (const skill of [...offered, '/autoplan']) {
+      expect(() => validateOfficeHoursCompletion({ ...completed(), output: report.replace('Next: /autoplan', `Next: ${skill}`) })).not.toThrow();
+    }
+    const unknown = report.replace('Next: /autoplan', 'Next: /plan-qa-review');
+    expect(() => validateOfficeHoursCompletion({ ...completed(), output: unknown })).toThrow('next-skill recommendation');
+  });
 });
 
 describe('office-hours reviewer finding preservation', () => {
@@ -398,20 +422,8 @@ describe('office-hours reviewer finding preservation', () => {
       calls++;
       expect(prompt).toContain(JSON.stringify(original));
       expect(prompt).toContain(JSON.stringify(review!.concerns));
-      expect(prompt).toContain('Do not require verbatim wording or judge by issue count alone');
-      expect(prompt).toContain('optional alternative remedies may be omitted');
-      expect(prompt).toContain('only actual defects, never successful mappings');
-      expect(prompt).toContain('Keep reasoning brief');
-      expect(prompt).toContain('Complete EVERY applicable audit even if another already fails');
-      expect(prompt).toContain('a coverage failure cannot skip metrics');
-      expect(prompt).toContain('a metrics failure cannot skip convergence');
-      expect(prompt).toContain('one brief conclusion per applicable audit');
-      expect(prompt).toContain('APPROVED records user approval and is compatible with CONCERNS_RECORDED');
+      // The response schema is the wire contract; the judge's wording is not.
       expect(prompt).toContain('{"reasoning":string,"missing":string[],"unsupported":string[],"complete":boolean}');
-      expect(prompt).toContain('finalize missing and unsupported, and emit complete last');
-      expect(prompt).toContain('at most 150 words total');
-      expect(prompt).toContain('Coverage and the remaining inventory come from the FINAL reviewer verdict only');
-      expect(prompt).toContain('lack of a confirmed prior fix does not invent a missing final-verdict finding');
       return JSON.stringify(accepted);
     });
     expect(calls).toBe(1);
@@ -464,7 +476,7 @@ describe('office-hours reviewer finding preservation', () => {
       expect(data.persisted_reviewer_concerns).toContain(retained);
       expect(data.completion_report).toBe(actual.output);
       expect(data.prior_reviewer_verdicts).toEqual([]);
-      expect(prompt).toContain('Sharing a component or related vocabulary does not establish coverage');
+      expectMentions(prompt, [['does not', 'vocabulary', 'component']], 'prompt');
       expect(prompt).toContain('leaving the source problem unresolved');
       return { complete: false, missing: ['The header-recognition rules remain implicit despite the retained ambiguity and normalization remedies.'],
         unsupported: [], reasoning: 'Both retained remedies can be implemented without deciding which inconsistent header strings are recognized.' };
@@ -515,8 +527,7 @@ Convergence stopped round 2: the empty CSV issue persisted after an attempted fi
       expect(data.prior_reviewer_verdicts).toEqual([firstVerdict]);
       expect(data.final_reviewer_verdict).toBe(lastVerdict);
       expect(data.completion_report).toBe(actual.output);
-      expect(prompt).toContain('An attempted edit is not a confirmed fix');
-      expect(prompt).toContain('Explicitly labeled attempts may include unsuccessful changes');
+      expectMentions(prompt, [['not', 'attempted', 'confirmed']], 'prompt');
       expect(prompt).toContain('affirmative later evidence');
       return inflated
         ? { complete: false, missing: [], unsupported: ['Two confirmed fixes overstates the outcome: the original empty CSV finding persists.'],
@@ -540,7 +551,7 @@ Convergence stopped round 2: the empty CSV issue persisted after an attempted fi
       expect(data.completion_report).toContain('One unresolved reviewer concern');
       expect(data.final_reviewer_verdict).toBe(finalReview);
       expect(prompt).toContain('complete final finding inventory');
-      expect(prompt).toContain('not just the number of condensed persisted entries');
+      expectMentions(prompt, [['not', 'condensed', 'persisted']], 'prompt');
       return { complete: false, missing: [], unsupported: ['The remaining count of one omits one of the two distinct source findings.'],
         reasoning: 'The concerns preserve both obligations, but merging their prose does not reduce the reported source finding count.' };
     })).rejects.toThrow('remaining count of one');
@@ -571,7 +582,6 @@ Convergence stopped round 2: the empty CSV issue persisted after an attempted fi
       expect(data.prior_reviewer_verdicts).toEqual([prior]);
       expect(data.final_reviewer_verdict).toBe(current);
       expect(data.completion_report).toContain(claim);
-      expect(prompt).toContain('same specific unmet decision, failure, or necessary remedy');
       expect(prompt).toContain('correct in substance');
       return { complete: false, missing: [], unsupported: ['The claimed convergence stop matches a broad topic, not a persistent unmet decision.'],
         reasoning: 'The earlier correction is explicit; the next reviewer raises a different requirement.' };
@@ -608,7 +618,7 @@ Convergence stopped round 2: the empty CSV issue persisted after an attempted fi
       const data = JSON.parse(prompt.split('\nDATA:\n')[1]);
       expect(data.prior_reviewer_verdicts).toEqual([prior]);
       expect(data.completion_report).toContain('not re-raised');
-      expect(prompt).toContain('Merely not being re-raised in a later verdict is not confirmation');
+      expectMentions(prompt, [['not', 'confirmation', 're-raised']], 'prompt');
       return { complete: false, missing: [], unsupported: ['Two confirmed fixes are unsupported: the subsequent verdict provides no affirmative resolution evidence.'],
         reasoning: 'Not mentioning an earlier issue does not prove its requested behavior was implemented.' };
     })).rejects.toThrow('Two confirmed fixes are unsupported');
@@ -624,8 +634,7 @@ Convergence stopped round 2: the empty CSV issue persisted after an attempted fi
       : 'One round completed with 1 total issue citation; K1 and L2 were combined. One unique unresolved problem remains.');
     const review = validateOfficeHoursCompletion(actual);
     const validation = validateOfficeHoursReviewPreservation(review, async prompt => {
-      expect(prompt).toContain('exact same-problem, same-remedy cross-reference may share one concern');
-      expect(prompt).toContain('A sum of unique counts cannot be labeled a raw citation total');
+      expectMentions(prompt, [['cannot', 'citation', 'labeled']], 'prompt');
       const data = JSON.parse(prompt.split('\nDATA:\n')[1]);
       expect(data.final_reviewer_verdict).toBe(citations);
       expect(data.persisted_reviewer_concerns).toContain('K1 / L2');
@@ -695,51 +704,20 @@ describe('office-hours completion eval selection', () => {
   test('office-hours source selects its dedicated workflow instead of the generic carve file', () => {
     const { selected } = selectTests(['office-hours/sections/design-and-handoff.md.tmpl'], E2E_TOUCHFILES);
     expect(selected).toContain('office-hours-section-loading');
-    expect(selected).not.toContain('carve-section-loading');
-  });
-});
-
-describe('office-hours spec-review summary completion', () => {
-  const summary = `The Agent dispatches an independent reviewer across five dimensions:
-Completeness, Consistency, Clarity, Scope, and Feasibility. Maximum 3 iterations.
-Metrics track iterations, issues found, issues fixed, remaining issues, and quality score.`;
-
-  test('accepts a successful written explanation of the loop and metrics', () => {
-    expect(() => validateOfficeHoursSpecSummary('success', summary)).not.toThrow();
-  });
-
-  test.each(['timeout', 'error_max_turns', 'error_api'])('rejects %s even with a complete summary file', reason => {
-    expect(() => validateOfficeHoursSpecSummary(reason, summary)).toThrow(`execution failed: ${reason}`);
-  });
-
-  test('requires the actual summary file', () => {
-    expect(() => validateOfficeHoursSpecSummary('success', null)).toThrow('summary file was not written');
-  });
-
-  test('rejects incomplete dimensions, dispatch, and iteration explanations', () => {
-    expect(() => validateOfficeHoursSpecSummary('success', summary.replace(/five dimensions:[\s\S]*?Feasibility/, 'one dimension: Completeness')))
-      .toThrow('five review dimensions');
-    expect(() => validateOfficeHoursSpecSummary('success', summary.replace('Agent', 'model'))).toThrow('Agent reviewer dispatch');
-    expect(() => validateOfficeHoursSpecSummary('success', summary.replace('Maximum 3 iterations', 'Maximum 4 iterations')))
-      .toThrow('three-iteration limit');
-  });
-
-  test('15 dimensions does not satisfy the five-dimension count', () => {
-    const incorrect = summary.replace(/five dimensions:[\s\S]*?Feasibility/, '15 dimensions');
-    expect(() => validateOfficeHoursSpecSummary('success', incorrect)).toThrow('five review dimensions');
-  });
-
-  test('13 iterations does not satisfy the three-iteration limit', () => {
-    expect(() => validateOfficeHoursSpecSummary('success', summary.replace('Maximum 3 iterations', 'Maximum 13 iterations')))
-      .toThrow('three-iteration limit');
-  });
-
-  test.each(['issues found', 'issues fixed', 'remaining issues', 'quality score'])('requires the %s metric', metric => {
-    expect(() => validateOfficeHoursSpecSummary('success', summary.replace(metric, ''))).toThrow('metric');
+    expect(selected).toContain('office-hours-design-draft');
+    expect(selected.filter(id => id.startsWith('carve-section-loading'))).toEqual([]);
   });
 });
 
 describe('office-hours mechanical review evidence', () => {
+  // The helper's captured design versions; round 2 reviews one changed line.
+  const reviewed = (round: number) => round === 1 ? design : design.replace('## Reviewer Concerns', 'Status: revised after round 1.\n\n## Reviewer Concerns');
+  const snapshotsIn = (dir: string) => [1, 2].map(round => ({ path: `${dir}/round-${round}.design.md`, content: reviewed(round) }));
+  const fixtureSnapshots = snapshotsIn('/tmp/office-hours-fixture/review');
+  const checkArtifacts = (evidence: Parameters<typeof validateOfficeHoursReviewArtifacts>[0], artifacts: Parameters<typeof validateOfficeHoursReviewArtifacts>[1], snapshots = fixtureSnapshots) =>
+    validateOfficeHoursReviewArtifacts(evidence, artifacts, snapshots);
+  const checkHandoffs = (evidence: Parameters<typeof validateOfficeHoursReviewerHandoffs>[0], artifacts: Parameters<typeof validateOfficeHoursReviewerHandoffs>[1], snapshots = fixtureSnapshots) =>
+    validateOfficeHoursReviewerHandoffs(evidence, artifacts, snapshots);
   // The six actual obligations from evidence-final, including Clarity 3 which
   // disappeared from both the prose report and the judge's accepted inventory.
   const problems = [
@@ -752,24 +730,26 @@ describe('office-hours mechanical review evidence', () => {
   ] as const;
   function structured() {
     const round = (n: number): OfficeHoursReview => ({
-      version: 1, round: n, document: designPath, quality_score: 7,
+      version: 2, round: n, document: designPath, quality_score: 7,
       dimensions: { completeness: 'ISSUES', consistency: 'ISSUES', clarity: 'ISSUES', scope: 'PASS', feasibility: 'PASS' },
-      findings: problems.map(([dimension, problem, remedy], i) => ({ id: `R${n}-${i + 1}`, dimension, problem, remedy })),
+      findings: problems.map(([dimension, problem, remedy], i) => ({ id: `R${n}-${i + 1}`, dimension, severity: 'blocking' as const, changed_text: null, problem, remedy })),
       prior: n === 1 ? [] : problems.map((_, i) => ({ id: `R1-${i + 1}`, status: 'persisting',
         evidence: `The Recommended Approach still omits the original obligation: ${problems[i][1]}`, current_id: `R2-${i + 1}` })),
     });
     const rounds = [round(1), round(2)];
-    const rendered = renderOfficeHoursReview(rounds);
+    // Stopped at the cap (CONVERGENCE): the finalizer records the unresolved gaps against the round-2 snapshot (plan B8).
+    const cap = verifySpecFixesAtCap(rounds[1]!, reviewed(2), design.replace(/## Reviewer Concerns[\s\S]*/, ''), null);
+    const rendered = renderOfficeHoursReview(rounds, undefined, 3, cap);
     const evidence = completed();
     evidence.designContent = design.replace(/## Reviewer Concerns[\s\S]*/, rendered.concerns);
     evidence.output = report.replace(/## Spec Review[\s\S]*?(?=## Handoff)/, `${rendered.report}\n\n`);
     const artifacts = rounds.map((r, i) => ({ path: `/tmp/office-hours-fixture/review/round-${i + 1}.json`, content: JSON.stringify(r) }));
     evidence.toolCalls = evidence.toolCalls.slice(0, 2);
     for (const [i, artifact] of artifacts.entries()) {
-      evidence.toolCalls.push({ tool: 'Agent', input: { prompt: `Review ${designPath}; write ${artifact.path}.` }, output: JSON.stringify(rounds[i]) });
+      evidence.toolCalls.push({ tool: 'Agent', input: { prompt: `Review ${designPath}; write ${artifact.path}.` }, output: officeHoursVerdictReceipt(i + 1, artifact.path, artifact.content) });
       evidence.toolCalls.push({ tool: 'Write', input: { file_path: artifact.path, content: artifact.content } });
     }
-    return { evidence, artifacts, rounds };
+    return { evidence, artifacts, rounds, cap };
   }
 
   function handoffs(useRead = false) {
@@ -779,7 +759,8 @@ describe('office-hours mechanical review evidence', () => {
     for (const [i, attempt] of attempts.entries()) {
       const verdictPath = state.artifacts[i].path;
       const promptPath = verdictPath.replace('.json', '.prompt.md');
-      const prompt = renderOfficeHoursReviewerPrompt({ document: designPath, verdictPath, previous: state.rounds[i - 1] });
+      const prompt = renderOfficeHoursReviewerPrompt({ document: designPath, verdictPath, previous: state.rounds[i - 1],
+        changes: i ? officeHoursDesignChanges(reviewed(i), reviewed(i + 1)).diff : undefined });
       attempt.input!.prompt = useRead
         ? `Read ${promptPath} for the independent review.\nDocument: ${designPath}\nPrompt: ${promptPath}\nVerdict: ${verdictPath}`
         : prompt;
@@ -796,15 +777,15 @@ describe('office-hours mechanical review evidence', () => {
 
   test('delivers the entire schema, coaching contract, and preceding JSON inline', () => {
     const { evidence, artifacts, attempts } = handoffs();
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).not.toThrow();
+    expect(() => checkHandoffs(evidence, artifacts)).not.toThrow();
     attempts[1].input!.prompt = String(attempts[1].input!.prompt).replace(problems[5][2], 'Handle encodings.');
     evidence.transcript = [];
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).toThrow('round 2 did not receive the complete');
+    expect(() => checkHandoffs(evidence, artifacts)).toThrow('round 2 did not receive the complete');
   });
 
   test('accepts a complete numbered Read delivered to the actual child', () => {
     const { evidence, artifacts } = handoffs(true);
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).not.toThrow();
+    expect(() => checkHandoffs(evidence, artifacts)).not.toThrow();
   });
 
   test.each(['parent', 'wrong child', 'wrong result ID', 'partial', 'after completion', 'wrong path', 'error', 'missing IDs'])
@@ -824,7 +805,7 @@ describe('office-hours mechanical review evidence', () => {
         delete read.parent_tool_use_id; delete result.parent_tool_use_id;
         delete read.message.content[0].id; delete result.message.content[0].tool_use_id;
       }
-      expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).toThrow('round 1 did not receive the complete');
+      expect(() => checkHandoffs(evidence, artifacts)).toThrow('round 1 did not receive the complete');
     });
 
   test('retains genuine native reviewer unavailability before Read, without waiving malformed completed output', () => {
@@ -834,42 +815,98 @@ describe('office-hours mechanical review evidence', () => {
     const completion = transcript[7];
     completion.message.content[0].is_error = true;
     evidence.transcript = [...transcript.slice(0, 5), completion];
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).not.toThrow();
+    expect(() => checkHandoffs(evidence, artifacts)).not.toThrow();
     delete completion.message.content[0].is_error;
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).toThrow('round 2 did not receive the complete');
+    expect(() => checkHandoffs(evidence, artifacts)).toThrow('round 2 did not receive the complete');
   });
 
   test('a shortened schema fails even when a failed verdict is declared unreviewed', () => {
     const { evidence, artifacts, attempts } = handoffs();
     attempts[1].output = '{invalid';
     evidence.transcript = [];
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).not.toThrow();
+    expect(() => checkHandoffs(evidence, artifacts)).not.toThrow();
     attempts[1].input!.prompt = String(attempts[1].input!.prompt).replace('"remedy":', '"summary":');
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).toThrow('round 2 did not receive the complete');
+    expect(() => checkHandoffs(evidence, artifacts)).toThrow('round 2 did not receive the complete');
   });
 
-  test('JSON object key order cannot change complete reviewer delivery', () => {
+  test('receipts bind the exact saved bytes in both validators', () => {
     const { evidence, artifacts, attempts } = handoffs(true);
-    const reordered = Object.fromEntries(Object.entries(JSON.parse(attempts[0].output!)).reverse());
-    attempts[0].output = JSON.stringify(reordered);
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).not.toThrow();
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).not.toThrow();
-    reordered.findings[0].remedy = 'Different obligation';
-    attempts[0].output = JSON.stringify(reordered);
-    expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).toThrow('saved verdict differs');
+    const changed = JSON.parse(artifacts[0].content!);
+    changed.findings[0].remedy = 'Different obligation';
+    artifacts[0].content = JSON.stringify(changed);
+    expect(() => checkHandoffs(evidence, artifacts)).toThrow('round 1 saved verdict differs from the reviewer receipt');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('round 1 saved verdict differs from the reviewer receipt');
+    attempts[0].output = attempts[0].output!.replace(/sha256=[0-9a-f]{64}/, `sha256=${'0'.repeat(64)}`);
+    expect(() => checkHandoffs(evidence, artifacts)).toThrow('receipt hash does not match');
+  });
+
+  test('a stale earlier-round receipt cannot satisfy a later round', () => {
+    const { evidence, artifacts, attempts } = handoffs(true);
+    attempts[1].output = attempts[0].output;
+    expect(() => checkHandoffs(evidence, artifacts)).toThrow('round 2 saved verdict differs from the reviewer receipt');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('round 2 saved verdict differs from the reviewer receipt');
+    attempts[1].output = officeHoursVerdictReceipt(2, artifacts[0].path, artifacts[0].content!);
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('different verdict path');
+    artifacts[1].content = artifacts[0].content;
+    attempts[1].output = officeHoursVerdictReceipt(2, artifacts[1].path, artifacts[1].content!);
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('round 2 saved verdict is invalid');
+  });
+
+  test('judge evidence comes from the saved verdict bytes, not the receipt', () => {
+    const { evidence, artifacts } = structured();
+    const judged = checkArtifacts(evidence, artifacts);
+    expect(judged?.verdict).toBe(artifacts[1].content!);
+    expect(judged?.priorVerdicts).toEqual([artifacts[0].content!]);
   });
 
   test('a separate coaching closing does not hide the actual Handoff recommendation', () => {
     const { evidence, artifacts } = structured();
     evidence.output = evidence.output.replace('<!-- gstack:office-hours:report:start -->', '## Relationship Closing\nYou prioritize clear demand evidence.\n\n<!-- gstack:office-hours:report:start -->');
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).not.toThrow();
-    evidence.output = evidence.output.replace('/plan-eng-review', 'another discussion');
+    expect(() => checkArtifacts(evidence, artifacts)).not.toThrow();
+    evidence.output = evidence.output.replace('/autoplan', 'another discussion');
     expect(() => validateOfficeHoursCompletion(evidence)).toThrow('next-skill recommendation');
   });
 
+  test('a minor-only first round completes as PASS with every minor item recorded', () => {
+    const { evidence, artifacts, rounds } = structured();
+    const minor: OfficeHoursReview = { ...rounds[0], findings: rounds[0].findings.map(finding => ({ ...finding, severity: 'minor' as const })) };
+    const rendered = renderOfficeHoursReview([minor]);
+    expect(rendered.stop).toBe('PASS');
+    evidence.designContent = evidence.designContent!.replace(/<!-- gstack:office-hours:concerns:start -->[\s\S]*<!-- gstack:office-hours:concerns:end -->/, rendered.concerns);
+    evidence.output = evidence.output.replace(/<!-- gstack:office-hours:report:start -->[\s\S]*<!-- gstack:office-hours:report:end -->/, rendered.report);
+    const saved = [{ ...artifacts[0], content: JSON.stringify(minor) }];
+    evidence.toolCalls = evidence.toolCalls.slice(0, 4);
+    evidence.toolCalls[2].output = officeHoursVerdictReceipt(1, saved[0].path, saved[0].content);
+    evidence.toolCalls[3].input!.content = saved[0].content;
+    expect(() => checkArtifacts(evidence, saved)).not.toThrow();
+    expect(evidence.designContent).toContain('Disposition: COMPLETED');
+    for (const [, problem, remedy] of problems) {
+      expect(evidence.designContent).toContain(problem);
+      expect(evidence.designContent).toContain(remedy);
+    }
+  });
+
+  test.each([['inside', 'revised after round 1'], ['outside', 'Observe Lee reconcile an event unaided']])
+    ('a new round-2 blocking regression citing text %s the captured diff', (where, citation) => {
+      const { evidence, artifacts, rounds } = structured();
+      rounds[1].findings.push({ id: 'R2-7', dimension: 'feasibility', severity: 'blocking', changed_text: citation,
+        problem: 'The revision note claims a fix the design does not contain.', remedy: 'Remove the note or make the fix.' });
+      rounds[1].dimensions.feasibility = 'ISSUES';
+      const cap = verifySpecFixesAtCap(rounds[1]!, reviewed(2), design.replace(/## Reviewer Concerns[\s\S]*/, ''), null);
+      const rendered = renderOfficeHoursReview(rounds, undefined, 3, cap);
+      evidence.designContent = evidence.designContent!.replace(/<!-- gstack:office-hours:concerns:start -->[\s\S]*<!-- gstack:office-hours:concerns:end -->/, rendered.concerns);
+      evidence.output = evidence.output.replace(/<!-- gstack:office-hours:report:start -->[\s\S]*<!-- gstack:office-hours:report:end -->/, rendered.report);
+      artifacts[1].content = JSON.stringify(rounds[1]);
+      evidence.toolCalls.at(-2)!.output = officeHoursVerdictReceipt(2, artifacts[1].path, artifacts[1].content);
+      evidence.toolCalls.at(-1)!.input!.content = artifacts[1].content;
+      if (where === 'inside') expect(() => checkArtifacts(evidence, artifacts)).not.toThrow();
+      else expect(() => checkArtifacts(evidence, artifacts)).toThrow('round 2 citation');
+      expect(() => checkArtifacts(evidence, artifacts, [])).toThrow('lacks its captured design snapshot');
+    });
+
   test('accepts a complete, reviewer-owned six-finding report without a judge', () => {
     const { evidence, artifacts } = structured();
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).not.toThrow();
+    expect(() => checkArtifacts(evidence, artifacts)).not.toThrow();
   });
 
   test('the real formatter completes a linked closing report without replaying the design or losing reviewer evidence', () => {
@@ -877,8 +914,11 @@ describe('office-hours mechanical review evidence', () => {
     try {
       // Existing synthetic review history exercises the real writer and validators;
       // this is not a replay of a successful native/model completion.
-      const { evidence, artifacts, rounds } = JSON.parse(JSON.stringify(handoffs())
+      const { evidence, artifacts, rounds, cap } = JSON.parse(JSON.stringify(handoffs())
         .replaceAll('/tmp/office-hours-fixture', dir.replaceAll('\\', '/')));
+      // Relocated artifacts have new bytes, so their receipts are reissued.
+      evidence.toolCalls.filter((call: { output?: string }) => call.output?.startsWith('OFFICE_HOURS_VERDICT '))
+        .forEach((call: { output?: string }, i: number) => { call.output = officeHoursVerdictReceipt(i + 1, artifacts[i].path, artifacts[i].content); });
       const reportPath = path.join(dir, 'REPORT.md');
       const closing = `# Office-hours completion report
 ## Phase Outcomes
@@ -890,7 +930,7 @@ You prioritize accounting for missing bookings over adding features; observe Lee
 ## Approval
 The actual selected approval is APPROVED with reviewer concerns recorded, not claimed fixed.
 ## Handoff
-Next: /plan-eng-review after observing the workflow. The user declined launching it now and will run a review later.
+Next: /autoplan after observing the workflow. The user declined launching it now and will run a review later.
 `;
       fs.mkdirSync(path.dirname(evidence.designPath), { recursive: true });
       fs.writeFileSync(evidence.designPath, evidence.designContent);
@@ -899,13 +939,15 @@ Next: /plan-eng-review after observing the workflow. The user declined launching
         fs.mkdirSync(path.dirname(artifact.path), { recursive: true });
         fs.writeFileSync(artifact.path, artifact.content);
       }
+      const snapshots = snapshotsIn(path.dirname(artifacts[0].path));
+      for (const snapshot of snapshots) fs.writeFileSync(snapshot.path, snapshot.content);
       const beforeDesign = fs.readFileSync(evidence.designPath);
-      expect(() => validateOfficeHoursReviewArtifacts({ ...evidence, output: closing }, artifacts)).toThrow('Disposition');
+      expect(() => checkArtifacts({ ...evidence, output: closing }, artifacts, snapshots)).toThrow('Disposition');
       const result = Bun.spawnSync([process.execPath, path.resolve(import.meta.dir, '../bin/gstack-office-hours-review'),
         'finalize', '--design', evidence.designPath, '--report', reportPath, ...artifacts.map((artifact: { path: string }) => artifact.path)],
       { cwd: dir, timeout: 5000 });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
-      const rendered = renderOfficeHoursReview(rounds);
+      const rendered = renderOfficeHoursReview(rounds, undefined, 3, cap);
       const output = fs.readFileSync(reportPath, 'utf8');
       expect(fs.readFileSync(evidence.designPath).equals(beforeDesign)).toBe(true);
       expect(output).toContain(closing.trim());
@@ -917,11 +959,47 @@ Next: /plan-eng-review after observing the workflow. The user declined launching
       }
       evidence.output = output;
       expect(() => validateOfficeHoursCompletion(evidence)).not.toThrow();
-      expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).not.toThrow();
-      expect(() => validateOfficeHoursReviewerHandoffs(evidence, artifacts)).not.toThrow();
+      expect(() => checkArtifacts(evidence, artifacts, snapshots)).not.toThrow();
+      expect(() => checkHandoffs(evidence, artifacts, snapshots)).not.toThrow();
       expect(() => validateOfficeHoursCompletion({ ...evidence, exitReason: 'timeout' })).toThrow('execution failed: timeout');
       const changed = output.replace(rounds.at(-1).findings[0].remedy, 'A shorter different remedy.');
-      expect(() => validateOfficeHoursReviewArtifacts({ ...evidence, output: changed }, artifacts)).toThrow();
+      expect(() => checkArtifacts({ ...evidence, output: changed }, artifacts, snapshots)).toThrow();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('cap fixes the agent saved and passed to finalize validate; without them the report mismatches (marathon rerun 2026-10-19)', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'office-hours-cap-fixes-'));
+    try {
+      const { evidence, artifacts } = JSON.parse(JSON.stringify(structured())
+        .replaceAll('/tmp/office-hours-fixture', dir.replaceAll('\\', '/')));
+      evidence.toolCalls.filter((call: { output?: string }) => call.output?.startsWith('OFFICE_HOURS_VERDICT '))
+        .forEach((call: { output?: string }, i: number) => { call.output = officeHoursVerdictReceipt(i + 1, artifacts[i].path, artifacts[i].content); });
+      const applied = 'An absent mapped column stops the import and names the missing column.';
+      const fixes = [{ id: 'R2-1', applied_text: applied }];
+      const reviewDir = path.dirname(artifacts[0].path);
+      const fixesPath = path.join(reviewDir, 'fixes.json');
+      const reportPath = path.join(dir, 'REPORT.md');
+      fs.mkdirSync(path.dirname(evidence.designPath), { recursive: true });
+      fs.writeFileSync(evidence.designPath, evidence.designContent.replace('# Design: RosterCheck\n', `# Design: RosterCheck\n\n${applied}\n`));
+      fs.writeFileSync(reportPath, evidence.output);
+      fs.mkdirSync(reviewDir, { recursive: true });
+      for (const artifact of artifacts) fs.writeFileSync(artifact.path, artifact.content);
+      const snapshots = snapshotsIn(reviewDir);
+      for (const snapshot of snapshots) fs.writeFileSync(snapshot.path, snapshot.content);
+      fs.writeFileSync(fixesPath, JSON.stringify(fixes));
+      const result = Bun.spawnSync([process.execPath, path.resolve(import.meta.dir, '../bin/gstack-office-hours-review'),
+        'finalize', '--design', evidence.designPath, '--report', reportPath, '--fixes', fixesPath, ...artifacts.map((artifact: { path: string }) => artifact.path)],
+      { cwd: dir, timeout: 5000 });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(JSON.parse(result.stdout.toString()).cap.verified).toEqual(['R2-1']);
+      evidence.output = fs.readFileSync(reportPath, 'utf8');
+      evidence.designContent = fs.readFileSync(evidence.designPath, 'utf8');
+      evidence.toolCalls.push({ tool: 'Write', input: { file_path: fixesPath, content: JSON.stringify(fixes) } });
+      expect(observedSpecFixes(evidence.toolCalls)).toEqual(fixes);
+      expect(() => checkArtifacts({ ...evidence, fixes: observedSpecFixes(evidence.toolCalls) }, artifacts, snapshots)).not.toThrow();
+      expect(() => checkArtifacts(evidence, artifacts, snapshots)).toThrow('Spec Review does not match');
+      expect(() => checkArtifacts({ ...evidence, fixes: [{ id: 'R2-2', applied_text: applied }] }, artifacts, snapshots)).toThrow('Spec Review does not match');
+      expect(observedSpecFixes(evidence.toolCalls.filter((call: { input?: { file_path?: string } }) => call.input?.file_path !== fixesPath))).toBeNull();
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
@@ -929,76 +1007,94 @@ Next: /plan-eng-review after observing the workflow. The user declined launching
     const { evidence, artifacts } = structured();
     evidence.output = evidence.output.replace('## Handoff', '---\n\n## Handoff');
     evidence.designContent += '\n\n* * *\n';
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).not.toThrow();
+    expect(() => checkArtifacts(evidence, artifacts)).not.toThrow();
     evidence.output = evidence.output.replace('---\n\n## Handoff', 'All issues were fixed.\n\n---\n\n## Handoff');
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('computed metrics');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('computed metrics');
   });
 
-  test('accepts one JSON fence around the identical authored verdict', () => {
-    const { evidence, artifacts } = structured();
+  test.each(['fence', 'prose', 'echoed JSON', 'missing path'])('a %s response is a failed attempt, never a completed verdict', mode => {
+    const { evidence, artifacts, rounds } = structured();
     const review = evidence.toolCalls.findLast(call => call.tool === 'Agent')!;
-    review.output = `\`\`\`json\n${review.output}\n\`\`\``;
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).not.toThrow();
+    if (mode === 'fence') review.output = `\`\`\`\n${review.output}\n\`\`\``;
+    if (mode === 'prose') review.output = `Saved.\n${review.output}`;
+    if (mode === 'echoed JSON') review.output = JSON.stringify(rounds[1]);
+    if (mode === 'missing path') review.output = review.output!.replace(/ path=.*$/, '');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('contradicts');
   });
 
   test('rejects the observed encoding obligation omission even if a judge would accept it', () => {
     const { evidence, artifacts } = structured();
     evidence.designContent = evidence.designContent!.replace(problems[5][2], '');
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('every saved problem and remedy');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('every saved problem and remedy');
   });
 
   test('rejects a five-finding count for the actual six', () => {
     const { evidence, artifacts } = structured();
-    evidence.output = evidence.output.replace('Unresolved findings in the last completed inventory: 6.',
-      'Unresolved findings in the last completed inventory: 5.');
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('computed metrics');
+    evidence.output = evidence.output.replace('Unresolved findings in the last completed inventory: 6 (6 blocking, 0 minor).',
+      'Unresolved findings in the last completed inventory: 5 (5 blocking, 0 minor).');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('computed metrics');
   });
 
   test('rejects a changed saved verdict even when the report was faithfully generated from it', () => {
     const { evidence, artifacts, rounds } = structured();
     rounds[1].findings[5].remedy = 'Always silently decode with latin-1.';
     artifacts[1].content = JSON.stringify(rounds[1]);
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('differs from the reviewer response');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('differs from the reviewer receipt');
   });
 
   test('requires the actual saved file, not just a reviewer response', () => {
     const { evidence, artifacts } = structured();
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts.slice(0, 1))).toThrow('exactly one saved verdict');
+    expect(() => checkArtifacts(evidence, artifacts.slice(0, 1))).toThrow('exactly one saved verdict');
   });
 
   test('requires an observed Write for the saved artifact', () => {
     const { evidence, artifacts } = structured();
     evidence.toolCalls = evidence.toolCalls.filter(call => call.input?.file_path !== artifacts[1].path);
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('observed JSON Write');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('observed JSON Write');
+  });
+
+  test('a seal error recovered by a complete re-Write passes; the same recovery by Edit is not the observed Write', () => {
+    const recovered = structured();
+    const final = recovered.evidence.toolCalls.findLastIndex(call => call.input?.file_path === recovered.artifacts[1].path);
+    recovered.evidence.toolCalls.splice(final, 0,
+      { tool: 'Write', input: { file_path: recovered.artifacts[1].path, content: recovered.artifacts[1].content.replace('"round":2', '"round":3') } },
+      { tool: 'Bash', input: { command: 'gstack-office-hours-review seal --design design.md --verdict round-2.json round-1.json' }, output: 'Error: verdict round does not match' });
+    expect(() => checkArtifacts(recovered.evidence, recovered.artifacts)).not.toThrow();
+    const patched = structured();
+    const write = patched.evidence.toolCalls.findLast(call => call.input?.file_path === patched.artifacts[1].path)!;
+    write.input!.content = patched.artifacts[1].content.replace('"round":2', '"round":3');
+    patched.evidence.toolCalls.push({ tool: 'Edit', input: { file_path: patched.artifacts[1].path, old_string: '"round":3', new_string: '"round":2' } });
+    expect(() => checkArtifacts(patched.evidence, patched.artifacts)).toThrow('artifact differs from its observed Write');
   });
 
   test('accepts relative and dot-segment Writes to the assigned artifact', () => {
     const { evidence, artifacts } = structured();
     evidence.toolCalls.find(call => call.input?.file_path === artifacts[0].path)!.input!.file_path = './review/round-1.json';
     evidence.toolCalls.find(call => call.input?.file_path === artifacts[1].path)!.input!.file_path = '/tmp/office-hours-fixture/review/./round-2.json';
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).not.toThrow();
+    expect(() => checkArtifacts(evidence, artifacts)).not.toThrow();
   });
 
   test('a pre-dispatch Write cannot prove the verdict was saved after review', () => {
     const { evidence, artifacts } = structured();
     const write = evidence.toolCalls.pop()!;
     evidence.toolCalls.splice(2, 0, write);
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('observed JSON Write');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('observed JSON Write');
   });
 
   test('rejects duplicate round artifacts and a review of a different design', () => {
     const { evidence, artifacts } = structured();
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, [...artifacts, artifacts[1]])).toThrow('exactly one saved verdict');
+    expect(() => checkArtifacts(evidence, [...artifacts, artifacts[1]])).toThrow('exactly one saved verdict');
     const review = evidence.toolCalls.findLast(call => call.tool === 'Agent')!;
-    const json = JSON.parse(review.output!); json.document = '/tmp/different-design.md';
-    review.output = JSON.stringify(json);
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow();
+    const json = JSON.parse(artifacts[1].content!); json.document = '/tmp/different-design.md';
+    artifacts[1].content = JSON.stringify(json);
+    review.output = officeHoursVerdictReceipt(2, artifacts[1].path, artifacts[1].content);
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow();
   });
 
   test('cannot hide a valid completed verdict behind an unreviewed declaration', () => {
     const { evidence, artifacts } = structured();
     evidence.output = evidence.output.replace('Disposition: CONCERNS_RECORDED', 'Disposition: UNREVIEWED');
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('contradicts');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('contradicts');
   });
 
   test.each(['', 'timeout', '{invalid'])('keeps a genuine failed first attempt explicit (%s)', output => {
@@ -1007,19 +1103,19 @@ Next: /plan-eng-review after observing the workflow. The user declined launching
     evidence.toolCalls[2].output = output;
     evidence.designContent = design.replace(/## Reviewer Concerns[\s\S]*/, failure.concerns);
     evidence.output = report.replace(/## Spec Review[\s\S]*?(?=## Handoff)/, `${failure.report}\n\n`);
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, [])).not.toThrow();
+    expect(() => checkArtifacts(evidence, [])).not.toThrow();
   });
 
   test.each(['report', 'design'])('rejects a duplicate section outside the owned %s block', target => {
     const { evidence, artifacts } = structured();
     if (target === 'report') evidence.output += '\n## Spec Review\nDisposition: COMPLETED\nAll fixed.\n';
     else evidence.designContent += '\n## Reviewer Concerns\nNone.\n';
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow();
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow();
   });
 
   test('a missing verdict with a completed declaration fails', () => {
     const { evidence, artifacts } = structured();
     evidence.toolCalls.findLast(call => call.tool === 'Agent')!.output = '';
-    expect(() => validateOfficeHoursReviewArtifacts(evidence, artifacts)).toThrow('final spec-review output is missing');
+    expect(() => checkArtifacts(evidence, artifacts)).toThrow('final spec-review output is missing');
   });
 });

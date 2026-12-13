@@ -15,7 +15,7 @@ const launchers = {
   perl: Bun.which('perl'),
 };
 
-function run(shell: string, arm: keyof typeof launchers | 'none', mode = 'ready', skip = false) {
+function run(shell: string, arm: keyof typeof launchers | 'none', mode = 'ready', skip = false, platform = 'Darwin', extraEnv: Record<string, string> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'aside-probe-'));
   const bin = join(root, 'bin');
   mkdirSync(bin);
@@ -23,6 +23,7 @@ function run(shell: string, arm: keyof typeof launchers | 'none', mode = 'ready'
     const executable = Bun.which(shell);
     if (!executable) throw new Error(`Required shell unavailable: ${shell}`);
     symlinkSync(Bun.which('grep')!, join(bin, 'grep'));
+    symlinkSync(Bun.which('uname')!, join(bin, 'uname'));
     if (arm !== 'none') symlinkSync(launchers[arm]!, join(bin, arm));
     if (mode !== 'absent') writeFileSync(join(bin, 'aside'), `#!/bin/sh
 printf '%s\\n' "$@" >> "$CALLS"
@@ -30,6 +31,7 @@ case "$MODE" in
   ready) echo 'ASIDE_READY /private/session' ;;
   version-error) case "\${1}" in --version) echo 'VERSION_DIAGNOSTIC_MARKER'; exit 7;; *) echo 'ASIDE_READY /private/session';; esac ;;
   stopped) echo '[error] Aside app is not running' ;;
+  stopped-exit1) echo 'Failed to request daemon auth challenge: fetch failed' >&2; echo "Aside isn't running on this machine." >&2; exit 1 ;;
   timeout) exit 124 ;;
   hang) exec /bin/sleep 5 ;;
   marker-error) echo 'ASIDE_READY /private/session'; exit 7 ;;
@@ -40,7 +42,7 @@ esac
     const script = mode === 'hang' ? probe.replaceAll('30 "$@"', '1 "$@"') : probe;
     const result = spawnSync(executable, ['-c', script], {
       encoding: 'utf8', timeout: 5000,
-      env: { HOME: root, PATH: bin, MODE: mode, CALLS: join(root, 'calls'), GSTACK_SKIP_ASIDE: skip ? '1' : '' },
+      env: { HOME: root, PATH: bin, MODE: mode, CALLS: join(root, 'calls'), GSTACK_SKIP_ASIDE: skip ? '1' : '', ...(platform ? { GSTACK_PLATFORM: platform } : {}), ...extraEnv },
     });
     let calls = '';
     try { calls = readFileSync(join(root, 'calls'), 'utf8'); } catch {}
@@ -62,9 +64,14 @@ describe('emitted Aside readiness probe', () => {
         expect(result.calls).toBe('');
       }
       for (const result of [run(shell, 'none', 'absent'), run(shell, 'none', 'ready', true)]) {
-        expect(result.output).toBe('NEEDS_ASIDE\n');
+        expect(result.output).toBe('NEEDS_ASIDE: Darwin\n');
         expect(result.calls).toBe('');
       }
+    });
+    shellTest(`${shell}: NEEDS_ASIDE names GSTACK_PLATFORM, else the kernel uname reports`, () => {
+      expect(run(shell, 'none', 'absent', false, 'Linux').output).toBe('NEEDS_ASIDE: Linux\n');
+      const kernel = spawnSync('uname', [], { encoding: 'utf8' }).stdout.trim();
+      expect(run(shell, 'none', 'absent', false, '').output).toBe(`NEEDS_ASIDE: ${kernel}\n`);
     });
     for (const arm of ['gtimeout', 'timeout', 'perl'] as const) {
       const armTest = Bun.which(shell) && launchers[arm] ? test : test.skip;
@@ -81,7 +88,7 @@ describe('emitted Aside readiness probe', () => {
       });
       armTest(`${shell}/${arm}: absent and skipped never invoke Aside`, () => {
         for (const result of [run(shell, arm, 'absent'), run(shell, arm, 'ready', true)]) {
-          expect(result.output).toBe('NEEDS_ASIDE\n');
+          expect(result.output).toBe('NEEDS_ASIDE: Darwin\n');
           expect(result.calls).toBe('');
         }
       });
@@ -94,6 +101,7 @@ describe('emitted Aside readiness probe', () => {
       armTest(`${shell}/${arm}: deadline and stopped-app responses have distinct outcomes`, () => {
         expect(run(shell, arm, 'timeout').output).toBe('ASIDE_TIMEOUT: probe deadline exceeded\n');
         expect(run(shell, arm, 'stopped').output).toBe('ASIDE_NOT_RUNNING: no readiness marker\n');
+        expect(run(shell, arm, 'stopped-exit1').output).toBe('ASIDE_NOT_RUNNING: app not running\n');
       });
       armTest(`${shell}/${arm}: readiness requires a successful exit and an exact marker`, () => {
         expect(run(shell, arm, 'marker-error').output).toBe('ASIDE_CLI_ERROR: exit 7; inspect aside --help locally\n');
@@ -103,5 +111,21 @@ describe('emitted Aside readiness probe', () => {
         expect(run(shell, arm, 'hang').output).toBe('ASIDE_TIMEOUT: probe deadline exceeded\n');
       });
     }
+  }
+});
+
+describe('the Aside probe under BROWSE_PUBLIC_ONLY (#4812)', () => {
+  for (const shell of shells) {
+    const shellTest = Bun.which(shell) && launchers.timeout ? test : test.skip;
+    shellTest(`${shell}: on, or any value browse rejects, skips Aside without calling it; off and unset keep the probe`, () => {
+      for (const value of ['1', 'true', 'on', 'TRUE', 'yes', ' 1']) {
+        const r = run(shell, 'timeout', 'ready', false, 'Darwin', { BROWSE_PUBLIC_ONLY: value });
+        expect(r.output).toBe('ASIDE_SKIPPED: BROWSE_PUBLIC_ONLY\n');
+        expect(r.calls).toBe('');
+      }
+      for (const value of ['', '0', 'false', 'off']) {
+        expect(run(shell, 'timeout', 'ready', false, 'Darwin', { BROWSE_PUBLIC_ONLY: value }).output).toStartWith('READY: ');
+      }
+    });
   }
 });

@@ -658,6 +658,8 @@ unset CDPATH   # a relative `cd` must never resolve through the caller's CDPATH 
 
 GL_SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
 GL_BIN_DIR="$(dirname "$GL_SELF")"
+# The one state-root chain (GSTACK_STATE_ROOT → GSTACK_HOME → … → ~/.gstack); docs/state-root.md.
+. "$GL_BIN_DIR/gstack-state-root.sh" 2>/dev/null || { echo "$0: cannot resolve the gstack state root: $GL_BIN_DIR/gstack-state-root.sh is missing. fix: reinstall with ./setup or /gstack-upgrade (docs/state-root.md)" >&2; exit 1; }
 
 GL_KILL_GRACE_S="${GSTACK_LANE_KILL_GRACE_S:-5}"
 GL_BACKOFF_MS="${GSTACK_LANE_BACKOFF_MS:-4000}"
@@ -2001,7 +2003,7 @@ _gl_valid_effort() { # lane effort
 # ── --allow-cmd vetting (D9 / E10) ────────────────────────────────────────────
 _gl_denied_basename() { # <token> → 0 when its basename is a shell/interpreter/downloader
   case "${1##*/}" in
-    sh|bash|zsh|dash|ksh|fish|csh|tcsh|env|eval|exec|python|python3|python2|node|nodejs|deno|perl|ruby|php|lua|osascript|curl|wget|nc|ncat|ssh|scp|sudo|su|xargs|npx|bunx|x|dlx) return 0 ;;
+    sh|bash|zsh|dash|ksh|fish|csh|tcsh|"env"|eval|exec|python|python3|python2|node|nodejs|deno|perl|ruby|php|lua|osascript|curl|wget|nc|ncat|ssh|scp|sudo|su|xargs|npx|bunx|x|dlx) return 0 ;;
   esac
   return 1
 }
@@ -2207,7 +2209,8 @@ _gl_claude_env_unsets() { # → GL_ENV_UNSETS array of `-u NAME` for account-ove
 # lane-codex-home included; returns 1 (prints nothing) when anything that exists on the way cannot
 # be safely canonicalized: callers refuse, never fall back to the lexical alias.
 _gl_codex_home_path() {
-  local base="${GSTACK_HOME:-$HOME/.gstack}" rid
+  local base rid
+  base="$(gstack_state_root; printf x)"; base="${base%x}"
   rid="$(basename "$GL_RUN_DIR")"
   _gl_valid_id "$rid" || rid="run-$(printf '%s' "$GL_RUN_DIR" | cksum | cut -d' ' -f1)"
   _gl_canon_target "$base/lane-codex-home/$rid"
@@ -2295,7 +2298,7 @@ cmd_codex_auth_writeback() {
   [ -f "$src" ] || exit 0
   srch="$(git hash-object --no-filters "$src" 2>/dev/null)" || exit 0
   [ "$srch" = "$initial" ] || exit 0
-  GL_A="$(_gl_abs "$inv_auth")" GL_B="$(_gl_abs "$src")" _gl_js same-account 2>/dev/null || exit 0
+  GL_A="$(_gl_abs "$inv_auth")" GL_B="$(_gl_abs "$src")" _gl_js same-account 2>/dev/null || exit 0  # best-effort: a different or unreadable account leaves the source auth untouched
   umask 077
   tmp="$src.tmp.$$"
   cp "$inv_auth" "$tmp" 2>/dev/null && chmod 600 "$tmp" && mv -f "$tmp" "$src" 2>/dev/null

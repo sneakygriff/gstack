@@ -6,7 +6,41 @@
 
 ## Step 5: Run tests (on merged code)
 
-Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/AGENTS.md. Run every applicable suite; do not assume Rails or Vitest. The commands below are examples only for repositories that actually provide them. Use the same lane labels and exact commands again in Step 16.
+**Run it:** `~/.claude/skills/gstack/bin/gstack-ship-preflight --tests-only --base <base> --lane <label>=<command>...`
+(or the Step 1 call with lanes). It runs the free pre-gate first, before any lane, eval or
+remote gate (`gstack-pregate --allow-repo-commands`: stage 1 regen, secrets, strays, literals;
+stage 2 the selected lanes under pipefail), then the lanes inside the evidence ledger, and prints `PREGATE:`, `LANES:` and
+one `LANE: <label> <state> exit= tests_ran= log=` line each.
+`fail` or `incomplete` blocks: fix, rerun. **No-stop** (docs/review-policy.md#no-stop): a pregate flake rerun (one per branch), a
+timeout-only fix and two other routine stops go through `gstack-no-stop record` (`--help`); `recorded` goes on,
+`refused` stops. `requires-remote` (other platforms; the remote gate under 8 cores) needs
+`gstack-pregate clear` or, under a user cap, `--remote --spend-cap <usd>`. Rerun
+after the final stamp (`gstack-ship-release finish` does); Step 18 refuses a stale one.
+
+Use the project's test commands discovered in Step 4 or documented in CLAUDE.md/AGENTS.md. Run every applicable suite; do not assume Rails or Vitest. Pass each as `--lane <label>=<command>`; use the same lane labels and exact commands again in Step 16.
+
+**Optional `.gstack/e2e.json` headless E2E digital-twin suites:** If the repo commits `.gstack/e2e.json` (and `enforce` is not `"off"`), run each declared suite through `~/.claude/skills/gstack/bin/gstack-e2e-receipt`:
+- `enforce: "fail-closed"`: pass each suite as a blocking Step 5 `--lane` running `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite>` (map that exact command in `origin/<base>`'s `.gstack/pregate.json` `ship_lanes_from` for CI carry across clean machines; a missing run reports `E2E_MISSING_RUN`, exit 4).
+- `enforce: "advisory"` (default when `.gstack/e2e.json` exists): run `~/.claude/skills/gstack/bin/gstack-e2e-receipt run --suite <suite> --advisory` outside the blocking `--lane` list and save its printed `RECEIPT_PATH` and `sha=<sha12>` for Step 19.
+- **Unattended recovery:** On `E2E_STALE_RECEIPT` or `E2E_TREE_DIRTY`, rerun at most once on a clean tree. On `E2E_SCENARIO_FAILED`, `E2E_CONTRACT_VIOLATION`, or `E2E_TWIN_UNUSED`, fix the root cause and rerun once; park if a second run still fails. Never delete or hand-edit a receipt to pass. Repos without `.gstack/e2e.json` skip this block completely.
+
+<a id="ci-carry"></a>
+**CI is the one full test run.** When `origin/<base>`'s `.gstack/pregate.json` maps a lane's exact
+command in `ship_lanes_from` (gstack maps `bun run test`), that lane is carried from a verified CI run
+at this exact, clean tree instead of running here: `LANE: <label> carried run=<id>/<attempt> tests_ran=<n>`.
+Before the first push that lane runs only targeted tests and the repro (the full suite too when the diff touches
+merge-check code: `lib/ship-*`, `lib/pregate/*`, the ship and pregate bins,
+`scripts/lib/shard-engine.ts`). Push early so CI runs beside the review: commit, `gstack-ship-release push
+--branch <branch> --early` (sealed, secrets and guards first; no consent: Step 6.5 asks only for Greptile), open a draft PR
+(`gstack-post pr-create --base <base> --draft --title-file <f> --body-file <f>`), then `gstack-ci-carry wait` in
+the background; once it prints `CI_WAIT: green`, rerun `--tests-only` and the mapped lane is carried. A red
+run is a failed lane: triage it below. Batch review fixes into one commit and one push. `CI_CARRY: none
+label=<l> (<reason>)` names why a mapped lane did not carry; any preflight then stops with `STOP: SHIP_LANE_NOT_CARRIED` before
+any lane runs: dispatch CI and wait as its `NEXT:` lines say, or rerun with `--run-uncarried-here` to run the lane here. A docs-only change ([docs/pregate.md#docs-only](../../docs/pregate.md#docs-only)) owes no test lane: pregate runs
+the docs lane, and a mapped lane prints `LANE: <label> not owed: docs-only change …` from CI's skipped run. Any other lane that already passed at this
+tree, command and runtime is reused (`reused=<time>`). In Step 16, `finish` defers a mapped
+lane it cannot carry (`EVIDENCE: DEFERRED`); after Step 17's push, `gstack-ship-release accept --base <base>
+--lane …` carries it from the green run at the final head and reruns the pregate there.
 
 **If no applicable test suite exists:** Name the untested scope. AskUserQuestion:
 A) Add tests (recommended), B) Ship with this named testing
@@ -21,86 +55,84 @@ C stops this attempt.
 `db:test:prepare` internally, which loads the schema into the correct lane database.
 Running bare test migrations without INSTANCE hits an orphan DB and corrupts structure.sql.
 
-Run independent test suites in parallel — and, in the same batch, **lint + typecheck**
-(detected below; ship gates on all of them, not tests alone — a type error tests never
-touch must not reach the PR). Test suites stay wrapped in the evidence ledger: the
-wrapper is transparent (streams output live, exit code passes through) and records
-`{command, exit, working-tree fingerprint, log path}` to
-`~/.gstack/projects/<slug>/<branch>-evidence.jsonl`, so Step 16 cites the record
-instead of re-running when the content hasn't changed:
+Each lane runs as `gstack-evidence run --label <label> -- '<command>'`: transparent (exit code passes
+through) and recorded as `{command, exit, working-tree fingerprint, log path}` in
+`$GSTACK_STATE_ROOT/projects/<slug>/<branch>-evidence.jsonl`, which Step 16 cites instead of
+re-running when the content hasn't changed. Each lane has its own log (no shared /tmp
+collisions between concurrent ships); read it for failure detail.
 
-```bash
-# A script exists only if it is a key under "scripts" — grep '"lint"' also matches a
-# dependency, a nested config key, or a word in the description, and would run a script
-# that isn't there (or skip a detected linter because a lookalike string matched).
-has_script() { [ -f package.json ] || return 1; \
-  if command -v bun >/dev/null 2>&1; then bun -e 'process.exit((require("./package.json").scripts||{})[process.argv[1]]?0:1)' "$1" ; \
-  elif command -v node >/dev/null 2>&1; then node -e 'process.exit((require("./package.json").scripts||{})[process.argv[1]]?0:1)' "$1" ; \
-  else grep -q "\"$1\"[[:space:]]*:" package.json; fi; }
-run_script() { if command -v npm >/dev/null 2>&1; then npm run "$1"; else bun run "$1"; fi; }
-# Repo-local binary first. bunx is the LAST resort and says so out loud: it downloads and
-# executes registry code nobody vetted, in the middle of a ship — the same reason
-# bin/gstack-lint-touched refuses bunx outright.
-run_tool() { _b="$1"; _pkg="$2"; shift 2; \
-  if [ -x "node_modules/.bin/$_b" ]; then "node_modules/.bin/$_b" "$@" ; \
-  else echo "WARN: no repo-local $_b — falling back to 'bunx $_pkg' (registry download + unvetted execution mid-ship)"; bunx "$_pkg" "$@"; fi; }
+**A lane passes on its runner summary line, not on exit 0 alone.** Read each
+lane's `tests_ran` from its `LANE:` line (or from the runner's own summary in the log)
+and keep the three states apart; never merge them:
 
-# Launch only the jobs this project actually has, and drop the others from the join list
-# below too: a job in that list with no status file is read as a failure, never as a skip.
-# Per-run temp dir: a shared /tmp path let one /ship run's PASS clobber another's
-# FAIL under concurrent ships (fail-open). mktemp -d isolates each run.
-RC_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ship-gate.XXXXXX"); echo "gate temp: $RC_DIR"
-# tests + vitest stay wrapped in the evidence ledger (transparent, exit code passes
-# through) so Step 16 can cite the record; the rc file just mirrors that exit for the join.
-{ ~/.claude/skills/gstack/bin/gstack-evidence run --label tests -- 'bin/test-lane 2>&1'; echo $? >"$RC_DIR/rc_tests"; } &
-{ ~/.claude/skills/gstack/bin/gstack-evidence run --label vitest -- 'npm run test 2>&1'; echo $? >"$RC_DIR/rc_vitest"; } &
-# Lint — first match wins: the project's own script, else a detected tool, else skip.
-{ if has_script lint; then run_script lint ; \
-  elif [ -f biome.json ] || [ -f biome.jsonc ]; then run_tool biome @biomejs/biome check . ; \
-  elif { _ecfg=0; for _f in .eslintrc* eslint.config.*; do [ -e "$_f" ] && { _ecfg=1; break; }; done; [ "$_ecfg" -eq 1 ]; }; then run_tool eslint eslint . ; \
-  else echo "LINT: no lint script/config detected — skipped"; fi; echo $? >"$RC_DIR/rc_lint"; } 2>&1 | tee "$RC_DIR/lint.txt" &
-# (@biomejs/biome, never bare "biome" — the bare name is an unrelated squatted
-# package that exits 0 on anything, turning the lint gate into a silent false-clean.)
-# Typecheck — project's own script ("typecheck" or "type-check"), else tsc when a tsconfig exists, else skip.
-{ if has_script typecheck; then run_script typecheck ; \
-  elif has_script type-check; then run_script type-check ; \
-  elif [ -f tsconfig.json ]; then run_tool tsc typescript --noEmit ; \
-  else echo "TYPECHECK: no typecheck script/tsconfig — skipped"; fi; echo $? >"$RC_DIR/rc_typecheck"; } 2>&1 | tee "$RC_DIR/typecheck.txt" &
-wait
-# Fail-closed join: tee'd output can read clean while the job exited nonzero (or died
-# before printing anything at all), so the gate is decided by exit codes, not by eyeballing.
-GATE=0
-for j in tests vitest lint typecheck; do
-  rc=$(cat "$RC_DIR/rc_$j" 2>/dev/null)
-  case "$rc" in
-    0) echo "PASS $j" ;;
-    "") echo "FAIL $j (no exit status — job died before reporting)"; GATE=1 ;;
-    *) echo "FAIL $j (exit $rc)"; GATE=1 ;;
-  esac
-done
-if [ "$GATE" -eq 0 ]; then echo "GATE: all four green"; else echo "GATE: FAILED — logs in $RC_DIR"; exit 1; fi
-```
+1. `tests_ran: N` (N > 0) with exit 0 — the lane passed; record N for the PR body.
+2. `tests_ran: 0` — **ZERO-RUN**: bun `0 pass 0 fail`, jest "No tests found", pytest
+   "no tests ran", rspec "0 examples", `go test` with only `[no test files]`, or an
+   empty selection after a filter. Exit 0 here is not a pass, so triage a ZERO-RUN
+   lane below as a failed lane: a bad selector, a missing file or a skipped `describe`
+   is an in-branch failure until proven otherwise.
+3. `tests_ran: unknown` — the runner's summary was not recognised. Keep today's
+   exit-0 pass and record `count unavailable` for that lane in the PR body.
 
-The join prints one PASS/FAIL line per job. Any FAIL — including a job that reported no
-exit status — fails the gate; open that job's output file before anything else. test
-suites are also recorded in the evidence ledger (`gstack-evidence: recorded label=...
-exit=... log=...` summary lines, each with a per-run log path and no shared /tmp
-collisions between concurrent ships) so Step 16 can cite them; lint and typecheck stream
-to `$RC_DIR/lint.txt` and `$RC_DIR/typecheck.txt` (the gate prints `$RC_DIR` on its first
-line, and `exit 1`s on any FAIL). Read the log/output files for counts and detail.
+**Lint + typecheck lanes.** Ship gates on lint and typecheck, not tests alone: a type
+error the tests never touch must not reach the PR. Add each as its own `--lane` next to
+the test lanes (`--lane lint=<command> --lane typecheck=<command>`) and pass the same
+lanes to Step 16's `finish`, which rechecks their receipts and re-runs them when code
+changed after Step 5. They are gates, not test suites: they never satisfy "no applicable
+test suite", and their `tests_ran: unknown` is expected (`count unavailable` stays a pass
+only on exit 0). Detect each command, first match wins:
 
-**If lint or typecheck fails:** fix in-branch findings now (or STOP if they can't be fixed
-cleanly). Never skip lint — a detected linter that errors is a gate failure, not a warning.
-Pre-existing violations untouched by this branch's diff may be TODOed rather than fixed, but
-say so explicitly.
+- **Lint:** the project's own `lint` script (a key under `package.json` `"scripts"`,
+  read by parsing the JSON, never a grep that matches a dependency or description), else
+  Biome when `biome.json`/`biome.jsonc` exists (`check .`), else ESLint when an
+  `.eslintrc*` or `eslint.config.*` exists (`eslint .`), else skip and say so.
+- **Typecheck:** a `typecheck` or `type-check` script, else `tsc --noEmit` when
+  `tsconfig.json` exists, else skip and say so.
+- Prefer the repo-local binary (`node_modules/.bin/<tool>`). A registry fallback must
+  name the real package (`@biomejs/biome`, `eslint`, `typescript`; never bare `biome`,
+  an unrelated package that exits 0 on anything) and print a warning that it downloads
+  and runs unvetted code mid-ship.
 
-**If any test fails:** Do NOT immediately stop. Apply the Test Failure Ownership Triage:
+**If lint or typecheck fails:** fix in-branch findings now, or STOP if they cannot be
+fixed cleanly. A detected linter that errors is a failed lane, not a warning. Pre-existing
+violations outside this branch's diff may be TODOed instead of fixed; say so explicitly.
+
+**If any test fails:** Do NOT immediately stop. When a free-suite shard failed,
+first Read `~/.claude/skills/gstack/ship/sections/measure.md` and rerun that
+shard's file list as it says (diagnostic, not a verdict). Then apply the Test
+Failure Ownership Triage:
 
 {{TEST_FAILURE_TRIAGE}}
 
-**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, or skipped), continue to Step 6.
+**Red base (before T3).** When T1 calls every failure likely pre-existing,
+prove it before asking: write `.gstack/tmp/base-red.json` with your file-write tool
+(`{"lane":"<label>","total":<failures the lane reported>,"failures":[{"id":"<test
+name>","file":"<test file>","signature":"<first error line>"}]}`), then run
 
-**If all pass:** Continue silently — just note the counts briefly (tests, lint, typecheck).
+```bash
+~/.claude/skills/gstack/bin/gstack-base-red classify --failures .gstack/tmp/base-red.json --base <base> --pause
+```
+
+It reads `base_red` from the base branch's ship policy and reruns those files at
+the base head and at HEAD in scratch worktrees. Exit 0 with `BASE_RED_VERDICT:
+base-red` and `PAUSE: <file>`: skip T3, record the pause file and its cases in
+the invocation record, and continue to Step 6; Step 16 treats exactly these cases
+as this run's waived failures (any other failure is new), and the receipt write
+adds `--base-red <pause file>`, so Step 22 ends `SHIP_PAUSED` with
+`status=incomplete` instead of READY. Exit 1 (`IN_BRANCH:` lines,
+`BASE_RED_UNCONFIGURED`, `BASE_RED_UNNAMED`, `BASE_RED_REPRO_ERROR`): continue T3
+as written.
+
+**Resume a red-base pause.** A parent waits with `gstack-base-red wait --pause
+<file>` (a background operation; `BASE_GREEN:` once a new base head passes the
+cases), then runs `/gstack-ship --resume <record>`: if HEAD is still the paused head,
+rerun this Step 5 on HEAD merged with the new base in a scratch worktree (never a
+pushed base merge); all green rewrites the receipt without `--base-red` and runs
+Step 22. Any failure is triaged here as new; a moved HEAD starts /gstack-ship fresh.
+
+**After triage:** If any in-branch failures remain unfixed, **STOP**. Do not proceed. If all failures were pre-existing and handled (fixed, TODOed, assigned, skipped, or base-red and paused), continue to Step 6.
+
+**If all pass:** Report each lane's pass count (or `count unavailable`), plus the lint and typecheck results, in one line and continue to Step 6.
 
 ---
 
@@ -161,7 +193,10 @@ satisfy coverage.
 
 **3. Check results and save evidence for Step 19.**
 
-- **If any eval fails:** Show failures and available costs, then **STOP**.
+- **If any eval fails:** Do not rerun the full gate. Show failures and available
+  costs, then Read `~/.claude/skills/gstack/ship/sections/measure.md` and run its
+  loop for each red case: classify, measure alone, fix at the cause, re-measure,
+  then gate once. **STOP** only at its named-red stop.
 - **If all selected evals pass:** Record actual counts, any reused evidence and
   its source, and available costs. Continue to Step 7.
 

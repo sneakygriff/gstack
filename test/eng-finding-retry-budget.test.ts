@@ -1,17 +1,18 @@
 import { expect, test } from 'bun:test';
-import { resolvePaidShardBudget, retriesForFiles, planPaidShards, parseRunManifest, verifySliceResults, runPaidShard, buildRunManifest, paidShardWallUpperBoundMs, collectPaidTestFiles, selectPaidTestFiles, isOverlayTestFile, OVERLAY_MAX_ACTIVE_SHARDS, DEFAULT_SHARD_TIMEOUT_MS, DEFAULT_JOBS } from '../scripts/test-paid-shards';
+import { resolvePaidShardBudget, retriesForFiles, planPaidShards, parseRunManifest, verifySliceResults, runPaidShard, buildRunManifest, paidShardWallUpperBoundMs, collectPaidTestFiles, selectPaidTestFiles, isOverlayTestFile, DEFAULT_SHARD_TIMEOUT_MS, DEFAULT_JOBS, parseCliOptions, expandCaseShards, expandTrialShards, shardFile, sliceExecutionOrder, sliceSupervisedWallMs, resolvePaidShardTimeoutMs } from '../scripts/test-paid-shards';
 import { FINDING_RETRY_BUDGETS, ALL_TIERS, SHARD_RESERVE_MS } from './helpers/eval-budgets';
+import { PERIODIC_CI_EXCLUDE } from './helpers/periodic-exclude-data';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
 for (const budget of FINDING_RETRY_BUDGETS) {
-  test(`${budget.file}: supervision preserves every existing attempt and retry`, () => {
+  test(`${budget.file}: supervision covers its one run of every case`, () => {
     expect(budget.testMs).toBe(1_500_000);
-    expect(budget.retries).toBe(1);
-    expect(retriesForFiles([budget.file])).toBe(budget.retries);
+    // Paid evals never retry: a timed-out case is its verdict.
+    expect(retriesForFiles([budget.file])).toBe(0);
     expect(budget.shardReserveMs).toBe(SHARD_RESERVE_MS);
-    expect(budget.shardMs).toBe(budget.cases * budget.testMs * (budget.retries + 1) + budget.shardReserveMs);
+    expect(budget.shardMs).toBe(budget.cases * budget.testMs + budget.shardReserveMs);
     expect(resolvePaidShardBudget([budget.file])).toEqual({ timeoutMs: budget.shardMs, source: 'registered', policyId: budget.id });
     const source = fs.readFileSync(path.join(import.meta.dir, '..', budget.file), 'utf8');
     if (budget.file === 'test/skill-e2e-plan-ceo-split-overflow.test.ts') {
@@ -24,9 +25,8 @@ for (const budget of FINDING_RETRY_BUDGETS) {
       expect([...source.matchAll(/timeoutMs:\s*1_500_000\b/g)]).toHaveLength(budget.cases);
     }
     expect([...source.matchAll(/1_500_000\s*\/\* physical ceiling:/g)]).toHaveLength(budget.cases);
-    // Current periodic CI already supports this supervision wall.
-    const workflow = Bun.YAML.parse(fs.readFileSync(path.join(import.meta.dir, '../.github/workflows/evals-periodic.yml'), 'utf8')) as any;
-    expect(budget.shardMs).toBeLessThan(workflow.jobs['eval-slices']['timeout-minutes'] * 60_000);
+    // The planned periodic CI job cap supports this supervision wall.
+    expect(budget.shardMs).toBeLessThan(livePlan().plan!.ciTimeoutMinutes * 60_000);
   });
 
   test(`${budget.file}: own-shard allocation leaves ordinary and explicit limits intact`, () => {
@@ -104,43 +104,51 @@ test('actual shard launcher honors the explicit saved planner limit without a pr
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }, 10000);
 
-const periodicWorkflow = Bun.YAML.parse(fs.readFileSync(path.join(import.meta.dir, '../.github/workflows/evals-periodic.yml'), 'utf8')) as any;
-const periodicJob = periodicWorkflow.jobs['eval-slices'];
-const periodicPlanStep = periodicWorkflow.jobs['plan-slices'].steps.find((step: any) => step.run?.includes('--tier periodic --emit-plan'));
-const periodicSliceCount = Number(periodicPlanStep.run.match(/--slices\s+(\d+)/)?.[1]);
-const periodicRunStep = periodicJob.steps.find((step: any) => step.run?.includes('--plan /tmp/paid-plan/manifest.json'));
-const periodicWorkers = Number(periodicRunStep.env.EVALS_JOBS);
-const livePlan = (discovered?: string[]) => buildRunManifest({ tier: 'periodic', sliceCount: periodicSliceCount,
-  evalsAll: true, env: { EVALS_ALL: '1' }, discovered });
+function periodicLane() {
+  const workflow = Bun.YAML.parse(fs.readFileSync(path.join(import.meta.dir, '../.github/workflows/evals-periodic.yml'), 'utf8')) as any;
+  const job = workflow.jobs['eval-slices'];
+  const planStep = workflow.jobs['plan-slices'].steps.find((step: any) => step.run?.includes('--tier periodic --emit-plan'));
+  const planned = parseCliOptions(planStep.run.slice(planStep.run.indexOf('scripts/test-paid-shards.ts') + 'scripts/test-paid-shards.ts'.length).trim().split(/\s+/), {});
+  const runStep = job.steps.find((step: any) => step.run?.includes('--plan /tmp/paid-plan/manifest.json'));
+  return { job, planStep, planned, workers: Number(runStep.env.EVALS_JOBS) };
+}
+function livePlan(discovered?: string[]) {
+  const { planned } = periodicLane();
+  return buildRunManifest({ tier: 'periodic', sliceBudgetMs: planned.sliceBudgetMs!, jobs: planned.jobs,
+    evalsAll: true, env: { EVALS_ALL: '1' }, discovered });
+}
 
 test('live periodic census fits the declared CI wall including setup', () => {
+  const { job, planStep, planned, workers } = periodicLane();
   const m = livePlan();
-  expect(periodicPlanStep.run).not.toContain('--autoplan-slice');
-  expect(periodicJob.strategy.matrix.slice).toEqual(Array.from({ length: periodicSliceCount }, (_, index) => index + 1));
-  expect(periodicWorkers).toBe(2);
-  const walls = Array.from({ length: periodicSliceCount }, (_, index) => {
-    const files = m.entries.filter(e => e.status === 'planned' && e.slice === index + 1).map(e => e.file);
-    const workers = files.some(isOverlayTestFile) ? Math.min(periodicWorkers, OVERLAY_MAX_ACTIVE_SHARDS) : periodicWorkers;
-    return paidShardWallUpperBoundMs(files, workers);
-  });
-  expect(Math.max(...walls)).toBe(15_540_000);
-  expect(periodicJob['timeout-minutes']).toBe(360);
-  expect(periodicJob.strategy['max-parallel']).toBe(8);
-  expect(Math.max(...walls) + 20 * 60_000).toBeLessThanOrEqual(periodicJob['timeout-minutes'] * 60_000);
-  expect(m.entries.filter(e => e.status === 'planned')).toHaveLength(71);
-  const overlays = m.entries.filter(e => e.status === 'planned' && e.slice === periodicSliceCount);
-  expect(overlays).toHaveLength(4);
+  expect(planStep.run).not.toContain('--autoplan-slice');
+  expect(job.strategy.matrix.slice).toBe('${{ fromJSON(needs.plan-slices.outputs.periodic_slices) }}');
+  expect(job['timeout-minutes']).toBe('${{ fromJSON(needs.plan-slices.outputs.periodic_slice_timeouts)[matrix.slice] }}');
+  expect(workers).toBe(2);
+  expect(planned.jobs).toBe(workers);
+  // W2c/ENG-2: every slice's own ceiling covers its longest shard wall plus setup.
+  const sliceFiles = Array.from({ length: m.sliceCount }, (_, index) => sliceExecutionOrder(
+    m.entries.filter(e => e.status === 'planned' && e.slice === index + 1)).map(e => e.file));
+  sliceFiles.forEach((files, index) => expect(Math.max(...files.map(file => resolvePaidShardTimeoutMs([file]))) + 20 * 60_000)
+    .toBeLessThanOrEqual(m.plan!.sliceCiTimeoutMinutes![index]! * 60_000));
+  expect(m.plan!.ciTimeoutMinutes).toBeLessThanOrEqual(360);
+  expect(m.sliceCount).toBeLessThanOrEqual(job.strategy['max-parallel']);
+  const plannedFiles = new Set(m.entries.filter(e => e.status === 'planned').map(e => shardFile(e.file)));
+  expect(plannedFiles).toEqual(new Set(selectPaidTestFiles(collectPaidTestFiles(), 'periodic').selected));
+  const overlays = m.entries.filter(e => e.status === 'planned' && e.slice === m.sliceCount);
+  expect(overlays).toHaveLength(5);
   expect(overlays.every(e => isOverlayTestFile(e.file))).toBe(true);
 });
 
 test('registered allocation is deterministic and preserves every discovered file', () => {
   const files = collectPaidTestFiles();
-  expect(files).toHaveLength(105);
+  // Fork: + outside-voices-reviewer-e2e and outside-voices-sandbox (outside-voices panel canaries).
+  expect(files).toHaveLength(108); // - skill-e2e-cso (/cso removed, GST-3920); - skill-e2e-failure-routing (router bug-fix route removed, GST-2873); - skill-e2e-investigate-owned-completion, -owned-termination and codex-e2e-sol-scope (/investigate retired, GST-1717); - skill-e2e-plan-eng-plan-mode, -plan-eng-finding-floor and -plan-eng-artifact-full (standalone /plan-eng-review retired, GST-1698); - skill-llm-eval (last standalone judges removed, GST-1403); + skill-e2e-autoplan-ceo-only (GST-537); + skill-e2e-planning-wave (GSTA-228); + skill-e2e-model-panel (GSTA-173); + skill-e2e-write-skill (GSTA-133); + skill-e2e-ship-frozen-scope (frozen review scope, GSTA-113 PR 2); + skill-e2e-failure-routing (#3157/#3158); + skill-e2e-dx-error-contract (#3226); + skill-e2e-gate-integrity (HONEST_WORK_GATE_INTEGRITY W8); + skill-e2e-autoplan-schema-canary, -guard-pty and -long-session (Oct 7 wave, CEO-13, ENG-18, CEO-15); + skill-e2e-ship-measure-seeded-flake (v1.91.32.0); W5a: 15 carve wrappers became one case-sharded file; + codex-e2e-multiblock-live and skill-e2e-design-model-smoke (v1.91.30.0);
   expect(files).toContain('test/skill-e2e-ship-skip.test.ts');
   const m = livePlan(files);
   expect(livePlan([...files].reverse())).toEqual(m);
-  expect(m.entries.map(e => e.file).sort()).toEqual([...files].sort());
-  expect(new Set(m.entries.map(e => e.file)).size).toBe(files.length);
+  expect([...new Set(m.entries.map(e => shardFile(e.file)))].sort()).toEqual([...files].sort());
+  expect(new Set(m.entries.map(e => e.file)).size).toBe(m.entries.length);
 });
 
 test('ordinary-only manifests retain round-robin allocation', () => {
@@ -164,25 +172,20 @@ test('explicit allocation keeps its timer across load scheduling', () => {
 });
 
 test('single-slice manifest retains all registered files with one allocation', () => {
-  const m = buildRunManifest({ tier: 'periodic', sliceCount: 1, evalsAll: true, env: { EVALS_ALL: '1' } });
-  expect(m.entries.filter(e => e.status === 'planned').every(e => e.slice === 1)).toBe(true);
-  for (const budget of FINDING_RETRY_BUDGETS) expect(m.entries.find(e => e.file === budget.file)?.budget).toEqual(resolvePaidShardBudget([budget.file]));
+  // A registered file runs in exactly one scheduled lane: periodic, or the marathon lane for full flows.
+  const manifests = (['periodic', 'marathon'] as const).map(tier => buildRunManifest({ tier, sliceCount: 1, evalsAll: true, env: { EVALS_ALL: '1' } }));
+  for (const m of manifests) expect(m.entries.filter(e => e.status === 'planned').every(e => e.slice === 1)).toBe(true);
+  for (const budget of FINDING_RETRY_BUDGETS) {
+    const entries = manifests.flatMap(m => m.entries.filter(e => e.file === budget.file && e.status === 'planned'));
+    if (PERIODIC_CI_EXCLUDE[budget.file]) { expect(entries, budget.file).toHaveLength(0); continue; }
+    expect(entries, budget.file).toHaveLength(1);
+    expect(entries[0]!.budget).toEqual(resolvePaidShardBudget([budget.file]));
+  }
 });
 
-test('current detach supervision covers the live-census floor', () => {
-  const floorFor = (tier: 'gate' | 'periodic') => {
-    const files = selectPaidTestFiles(collectPaidTestFiles(), tier).selected;
-    const excess = files.reduce((n, file) => n + Math.max(0, resolvePaidShardBudget([file]).timeoutMs - DEFAULT_SHARD_TIMEOUT_MS), 0);
-    return Math.ceil((Math.ceil(files.length / DEFAULT_JOBS) * DEFAULT_SHARD_TIMEOUT_MS + excess) / 1000 * 1.05);
-  };
-  const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dir, '../package.json'), 'utf8'));
-  const periodicTimeout = Number(pkg.scripts['eval:bg:periodic'].match(/--timeout\s+(\d+)/)[1]);
-  const gateTimeout = Number(pkg.scripts['eval:bg:gate'].match(/--timeout\s+(\d+)/)[1]);
-  expect(floorFor('gate')).toBe(43_124);
-  expect(gateTimeout).toBe(49_320);
-  expect(gateTimeout).toBeGreaterThanOrEqual(floorFor('gate'));
-  expect(floorFor('periodic')).toBe(39_890);
-});
+// The local detach cap is ceil(1.5 x planned serial / jobs) + 20 min, at most 4 h
+// (scripts/eval-bg.ts); test/eval-detach-timeout-floor.test.ts pins it against the
+// live census. The worst-case-floor contract this file used to pin is withdrawn (W5d).
 
 for (const jobs of [1, 2, 3]) test(`FIFO bound covers partial durations with ${jobs} workers`, () => {
   const long = FINDING_RETRY_BUDGETS[0]!.file;

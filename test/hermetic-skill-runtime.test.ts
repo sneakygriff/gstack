@@ -372,14 +372,15 @@ describe('hermetic skill runtime', () => {
       write(path.join(state, 'config.yaml'), 'update_check: false\nartifacts_sync_mode_prompted: true\n');
       const env = { PATH: `${commands}${path.delimiter}${process.env.PATH!}`, HOME: runtimeHome, GSTACK_HOME: state };
       const preamble = read(path.join(config, 'skills', 'autoplan', 'SKILL.md'))
-        .match(/## Preamble \(run first\)\n\n```bash\n([\s\S]*?)\n```/)![1];
+        .match(/## Preamble \(run first\)\n[\s\S]*?```bash\n([\s\S]*?)\n```/)![1];
       const output = execFileSync('bash', ['-c', preamble], { cwd: home, env, encoding: 'utf8', timeout: 20_000 });
       expect(output).toContain('SKILL_START_PROTO: 1');
       expect(output).not.toContain('STALE_OPERATOR');
       const version = read(path.join(ROOT, 'VERSION')).trim();
       write(path.join(state, 'config.yaml'), 'update_check: true\n');
       write(path.join(state, '.codex-desc-healed'), '');
-      write(path.join(state, 'last-update-check'), `UP_TO_DATE ${version}\n`);
+      const runtimeHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: runtime, encoding: 'utf8', timeout: 5000 }).trim();
+      write(path.join(state, 'last-update-check'), `UP_TO_DATE ${version}\nIDENTITY head=${runtimeHead} remote=none upstream=https://github.com/garrytan/gstack.git\n`);
       write(path.join(state, 'just-upgraded-from'), 'TEST_OLD\n');
       expect(execFileSync(path.join(runtime, 'bin', 'gstack-update-check'), [], { cwd: home, env: { ...env, GSTACK_STATE_DIR: state }, encoding: 'utf8', timeout: 10_000 }))
         .toBe(`JUST_UPGRADED TEST_OLD ${version}\n`);

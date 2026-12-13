@@ -177,8 +177,10 @@ export function makeLaneHarness(tag: string) {
     const run = path.join(dir, `run-${sbCount}`);
     const wt = path.join(dir, 'wt');
     const claudeDir = path.join(dir, 'claude-overflow');
-    const gstackHome = path.join(dir, 'gstack-home');
     const state = path.join(dir, 'state');
+    // gstack-lane resolves its codex-home base through the one state-root chain
+    // (GSTACK_STATE_ROOT first, then GSTACK_HOME), so both name the same root here.
+    const gstackHome = state;
     for (const d of [bin, path.join(home, '.codex'), wt, claudeDir, state]) fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(bin, 'stub'), STUB, { mode: 0o755 });
     for (const n of opts.stubs ?? ['codex', 'claude', 'grok']) fs.symlinkSync('stub', path.join(bin, n));

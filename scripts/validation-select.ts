@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /** Dependent validation, JSON output, preview by default.
  *   bun scripts/validation-select.ts --plan -- autobuilder-loop/SKILL.md.tmpl
  *   bun scripts/validation-select.ts --plan --base main
@@ -70,7 +70,7 @@ async function main() {
   for (const guard of Object.values(CARVE_GUARDS)) {
     const why = reasons(files, [`${guard.skill}/**`, 'test/helpers/carve-guards.ts', 'scripts/resolvers/sections.ts'], 'CARVE_GUARDS');
     if (why.length && guard.behavioral !== 'none') model.push({ id: guard.skill, kind: 'section-read', tier: 'periodic',
-      file: guard.externalTest ?? `test/carve-section-loading-${guard.skill}.test.ts`, reasons: why });
+      file: guard.externalTest ?? `test/carve-section-loading.test.ts#carve-section-loading-${guard.skill}`, reasons: why });
   }
   if (free.some(check => isPaidTestFile(check.file))) throw new Error('Free registry contains a paid evaluation');
   const covered = new Set([...free, ...model].flatMap(check => check.reasons.map(reason => reason.source)));

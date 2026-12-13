@@ -23,6 +23,8 @@
 import { describe, test, expect } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as os from 'os';
+import { stubRouteContext, callRoute, routeEntry } from './route-test-harness';
 import { EventEmitter } from 'node:events';
 import { BrowserManager } from '../src/browser-manager';
 
@@ -676,29 +678,37 @@ describe('welcome page', () => {
 });
 
 describe('server /welcome endpoint', () => {
-  const serverSrc = fs.readFileSync(path.join(ROOT, 'src', 'server.ts'), 'utf-8');
+  // Resolve against empty HOME / skill-root dirs so neither the project
+  // welcome page nor the installed one exists.
+  async function welcomeWithoutPages(): Promise<Response> {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-welcome-empty-'));
+    const saved = { HOME: process.env.HOME, GSTACK_SKILL_ROOT: process.env.GSTACK_SKILL_ROOT };
+    try {
+      process.env.HOME = empty;
+      process.env.GSTACK_SKILL_ROOT = empty;
+      return await callRoute('GET', '/welcome', stubRouteContext());
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      }
+      fs.rmSync(empty, { recursive: true, force: true });
+    }
+  }
 
-  test('/welcome endpoint exists in server.ts', () => {
-    expect(serverSrc).toContain("url.pathname === '/welcome'");
+  test('/welcome endpoint exists in the route table', () => {
+    expect(routeEntry('GET', '/welcome')).toMatchObject({ path: '/welcome', auth: 'none', surfaces: ['local'] });
   });
 
-  test('/welcome serves HTML content type', () => {
-    const welcomeSection = serverSrc.slice(
-      serverSrc.indexOf("url.pathname === '/welcome'"),
-      serverSrc.indexOf("url.pathname === '/health'"),
-    );
-    expect(welcomeSection).toContain("'Content-Type': 'text/html");
+  test('/welcome serves HTML content type', async () => {
+    expect((await welcomeWithoutPages()).headers.get('content-type')).toBe('text/html; charset=utf-8');
   });
 
-  test('/welcome serves fallback HTML if no welcome file found', () => {
-    const welcomeSection = serverSrc.slice(
-      serverSrc.indexOf("url.pathname === '/welcome'"),
-      serverSrc.indexOf("url.pathname === '/health'"),
-    );
+  test('/welcome serves fallback HTML if no welcome file found', async () => {
     // Changed from 302 redirect to about:blank (ERR_UNSAFE_REDIRECT on Windows)
     // to inline HTML fallback page (PR #822)
-    expect(welcomeSection).toContain('GStack Browser ready');
-    expect(welcomeSection).toContain('status: 200');
+    const resp = await welcomeWithoutPages();
+    expect(resp.status).toBe(200);
+    expect(await resp.text()).toContain('GStack Browser ready');
   });
 });
 
@@ -972,4 +982,25 @@ describe('cookie import button (sidebar)', () => {
     expect(js).toContain("'chat-cookies-btn'");
     expect(js).toContain('cookie-picker');
   });
+});
+
+// #2287 (@tomfluff): xterm sizes its cell from the first font that resolves.
+// On Windows none of the Mac/Linux monospace fonts exist, so Malgun Gothic won
+// and every Latin glyph sat in a double-wide cell. Consolas ships with every
+// Windows install and must come before the CJK fallbacks in both stacks.
+describe('sidebar mono font stacks put a Windows Latin monospace before the CJK fallbacks (#2287)', () => {
+  const stacks: Record<string, string | undefined> = {
+    'sidepanel-terminal.js fontFamily': fs.readFileSync(path.join(ROOT, '..', 'extension', 'sidepanel-terminal.js'), 'utf-8').match(/fontFamily:\s*'([^']+)'/)?.[1],
+    'sidepanel.css --font-mono': fs.readFileSync(path.join(ROOT, '..', 'extension', 'sidepanel.css'), 'utf-8').match(/--font-mono:\s*([^;]+);/)?.[1],
+  };
+  for (const [name, stack] of Object.entries(stacks)) {
+    test(name, () => {
+      expect(stack).toBeDefined();
+      const fonts = stack!.split(',').map(f => f.trim().replace(/^['"]|['"]$/g, ''));
+      const consolas = fonts.indexOf('Consolas');
+      expect(consolas).toBeGreaterThanOrEqual(0);
+      for (const cjk of ['Noto Sans Mono CJK KR', 'Malgun Gothic']) expect(fonts.indexOf(cjk)).toBeGreaterThan(consolas);
+      expect(fonts.at(-1)).toBe('monospace');
+    });
+  }
 });

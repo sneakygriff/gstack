@@ -1,4 +1,4 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /** Reproducible local comparison; fake agents, no provider calls or quota claims.
  * bun scripts/measure-autobuilder.ts [base-ref]
  */

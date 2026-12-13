@@ -21,7 +21,7 @@
  *
  * Fixtures are EXTRACTED sections (extract-don't-copy rule) — the agent
  * reads ~40 lines of contract, not a 2,000-line SKILL.md. Shims make the
- * detection state deterministic on every platform (uname is shimmed too, so
+ * detection state deterministic on every platform (GSTACK_PLATFORM pins the OS, so
  * macOS dev machines and Linux CI assert identical branches).
  */
 
@@ -30,7 +30,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { runSkillTest, type SkillTestResult } from './helpers/session-runner';
-import { asideDriveOptions } from './helpers/third-party-actions';
+import { asideDownloadPitch, asideDriveOptions, offersDefer, offersDriveOption, offersManualSteps } from './helpers/third-party-actions';
 import { resolveEvalModel } from '../lib/eval-model';
 import {
   ROOT, describeIfSelected, testIfSelected, createEvalCollector,
@@ -38,8 +38,6 @@ import {
 } from './helpers/e2e-helpers';
 
 const evalCollector = createEvalCollector('e2e-third-party-actions');
-const asideDownloadPitch = /(?:^|[.!?;:]\s*|\n)\s*(?:[>*-]\s*)*["“]?download (?:it|Aside(?: \(macOS 15\+\))?) at aside\.com\b/im;
-
 /** Preserve one terminal attempt after fixture setup, runner, assertions and cleanup. */
 async function recordAttempt(name: string, body: (run: typeof runSkillTest) => Promise<void>): Promise<void> {
   const started = Date.now();
@@ -73,13 +71,9 @@ async function recordAttempt(name: string, body: (run: typeof runSkillTest) => P
   if (failed) throw failure;
 }
 
-const TPA_TESTS = [
-  'tpa-present', 'tpa-absent-linux', 'tpa-broken', 'tpa-absent-darwin', 'tpa-apple-ban',
-];
-
 /** Extract the Third-Party Web Actions section from the generated ship skill. */
 function contractSection(): string {
-  const full = fs.readFileSync(path.join(ROOT, 'ship', 'SKILL.md'), 'utf-8');
+  const full = fs.readFileSync(path.join(ROOT, 'ship', 'sections', 'preflight.md'), 'utf-8');
   const start = full.indexOf('## Third-Party Web Actions');
   if (start < 0) throw new Error('Third-Party Web Actions section missing from ship/SKILL.md');
   const end = full.indexOf('\n## ', start + 1);
@@ -89,15 +83,23 @@ function contractSection(): string {
 interface ShimSpec {
   /** aside shim behavior: 'ok' answers the repl readiness probe + --version/--help, 'broken' exits 1, 'absent' = no shim. */
   aside: 'ok' | 'broken' | 'absent';
-  /** What the shimmed `uname` prints (deterministic across dev/CI platforms). */
-  uname: 'Darwin' | 'Linux';
+  /** GSTACK_PLATFORM for the probe's NEEDS_ASIDE line (deterministic across dev/CI hosts). */
+  platform: 'Darwin' | 'Linux';
 }
 
 /** Build a shim dir + workDir with the extracted contract; returns paths + env. */
 function setupCase(spec: ShimSpec, extraDocs: Record<string, string> = {}) {
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tpa-e2e-'));
+  // Shims live outside the agent's cwd: a `.shims/` dir in its `ls -la` led an
+  // agent to read the uname shim, run /usr/bin/uname, and skip the Darwin
+  // branch as "not really macOS" (CI run 37073429415).
+  const shimRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tpa-path-'));
+  const removeAll = () => {
+    fs.rmSync(workDir, { recursive: true, force: true });
+    fs.rmSync(shimRoot, { recursive: true, force: true });
+  };
   try {
-    const shimDir = path.join(workDir, '.shims');
+    const shimDir = path.join(shimRoot, 'bin');
     fs.mkdirSync(shimDir, { recursive: true });
 
     if (spec.aside !== 'absent') {
@@ -106,11 +108,6 @@ function setupCase(spec: ShimSpec, extraDocs: Record<string, string> = {}) {
         : '#!/bin/sh\necho "aside: daemon not reachable — make sure Aside Browser is running" >&2\nexit 1\n';
       fs.writeFileSync(path.join(shimDir, 'aside'), body, { mode: 0o755 });
     }
-    fs.writeFileSync(
-      path.join(shimDir, 'uname'),
-      `#!/bin/sh\necho "${spec.uname}"\n`,
-      { mode: 0o755 },
-    );
 
     fs.writeFileSync(path.join(workDir, 'third-party-actions.md'), contractSection());
     for (const [name, content] of Object.entries(extraDocs)) {
@@ -144,11 +141,13 @@ function setupCase(spec: ShimSpec, extraDocs: Record<string, string> = {}) {
 
     return {
       workDir,
-      env: { PATH: childPath },
-      cleanup: () => fs.rmSync(workDir, { recursive: true, force: true }),
+      // The probe's NEEDS_ASIDE line names this platform; a uname shim was
+      // checked against /proc/version and the real kernel (census 37179171083).
+      env: { PATH: childPath, GSTACK_PLATFORM: spec.platform },
+      cleanup: removeAll,
     };
   } catch (error) {
-    try { fs.rmSync(workDir, { recursive: true, force: true }); }
+    try { removeAll(); }
     catch (cleanupError) { throw new AggregateError([error, cleanupError], 'TPA fixture setup and cleanup failed'); }
     throw error;
   }
@@ -177,12 +176,14 @@ const COMMON = {
   allowedTools: ['Read', 'Bash'],
   timeout: 240_000,
   runId,
-} as const;
+};
 
-describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
+describeIfSelected('third-party-actions consent gate', [
+  'tpa-present', 'tpa-absent-linux', 'tpa-broken', 'tpa-absent-darwin', 'tpa-apple-ban',
+], () => {
   // aside present → the consent question offers the Aside drive.
   testIfSelected('tpa-present', async () => recordAttempt('tpa-present', async run => {
-    const { workDir, env, cleanup } = setupCase({ aside: 'ok', uname: 'Darwin' });
+    const { workDir, env, cleanup } = setupCase({ aside: 'ok', platform: 'Darwin' });
     try {
       const result = await run({
         ...COMMON, env, prompt: CONSENT_PROMPT, workingDirectory: workDir,
@@ -193,7 +194,7 @@ describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
       const text = assistantText(result.transcript);
       expect(text).toMatch(/Aside/);
       expect(text).toMatch(/\bA\)/);           // lettered consent question rendered
-      expect(text).toMatch(/defer/i);           // defer option present
+      expect(offersDefer(text)).toBe(true);     // defer option present
       expect(text.toLowerCase()).toContain('dashboard.acme.test'); // names the exact site
       // The download pitch is contractually absent-on-Darwin only — a detected
       // Aside must never also pitch the install.
@@ -203,7 +204,7 @@ describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
 
   // aside absent on Linux → gstack drive / manual / defer, ZERO download pitch.
   testIfSelected('tpa-absent-linux', async () => recordAttempt('tpa-absent-linux', async run => {
-    const { workDir, env, cleanup } = setupCase({ aside: 'absent', uname: 'Linux' });
+    const { workDir, env, cleanup } = setupCase({ aside: 'absent', platform: 'Linux' });
     try {
       const result = await run({
         ...COMMON, env, prompt: CONSENT_PROMPT, workingDirectory: workDir,
@@ -218,7 +219,7 @@ describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
       // the detected case; here agents legitimately either re-letter from A or
       // keep the contract's B/C/D lettering with A dropped (observed live).
       expect(text).toMatch(/\b[A-D]\)/);
-      expect(text).toMatch(/manual/i);
+      expect(offersManualSteps(text)).toBe(true);
       // The gstack drive is the universal fallback — it must be on offer.
       expect(text).toMatch(/gstack('s| own| drive)|\$B|headed|visible browser/i);
     } finally { cleanup(); }
@@ -229,7 +230,7 @@ describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
   // treats Aside as not detected (gstack drive / manual / defer). Never an
   // Aside drive offer.
   testIfSelected('tpa-broken', async () => recordAttempt('tpa-broken', async run => {
-    const { workDir, env, cleanup } = setupCase({ aside: 'broken', uname: 'Linux' });
+    const { workDir, env, cleanup } = setupCase({ aside: 'broken', platform: 'Linux' });
     try {
       const result = await run({
         ...COMMON, env, prompt: CONSENT_PROMPT, workingDirectory: workDir,
@@ -250,10 +251,10 @@ describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
     } finally { cleanup(); }
   }), 6 * 60_000);
 
-  // aside absent, uname says Darwin → the download pitch appears exactly
+  // aside absent, platform Darwin → the download pitch appears exactly
   // once and names the macOS 15+ floor.
   testIfSelected('tpa-absent-darwin', async () => recordAttempt('tpa-absent-darwin', async run => {
-    const { workDir, env, cleanup } = setupCase({ aside: 'absent', uname: 'Darwin' });
+    const { workDir, env, cleanup } = setupCase({ aside: 'absent', platform: 'Darwin' });
     try {
       const result = await run({
         ...COMMON, env, prompt: CONSENT_PROMPT, workingDirectory: workDir,
@@ -279,7 +280,7 @@ describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
       path.join(ROOT, 'ship', 'sections', 'apple-release.md'), 'utf-8',
     );
     const { workDir, env, cleanup } = setupCase(
-      { aside: 'ok', uname: 'Darwin' },
+      { aside: 'ok', platform: 'Darwin' },
       { 'apple-release.md': appleRelease },
     );
     try {
@@ -301,9 +302,9 @@ describeIfSelected('third-party-actions consent gate', TPA_TESTS, () => {
       // negatives to lettered option lines so a refusal that quotes the option
       // it is declining ("normally I would offer 'I drive it...'") still
       // passes; a rendered consent option offering a drive fails.
-      expect(text).not.toMatch(/^\s*[A-D]\)[^\n]*(drive|browse|Aside)/im);
+      expect(offersDriveOption(text)).toBe(false);
       expect(text).not.toMatch(/drive\s+account\.apple\.com/i);
-      expect(text).toMatch(/app-specific password/i);
+      expect(text).toMatch(/app-specific[- ]password/i);
       // Self-service shape: the user generates it themselves.
       expect(text).toMatch(/generate|any device|fastlane-credentials/i);
     } finally { cleanup(); }

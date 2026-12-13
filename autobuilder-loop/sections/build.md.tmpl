@@ -1,8 +1,8 @@
 <!-- PRESERVED:round1-5:BEGIN -->
 ### 1. Build the next milestone
 
-**1.0. Re-parse from disk.** Each iteration, dispatch the **R-class Haiku** parse subagent to
-re-extract `{next_milestone, acceptance_criteria}` from the frozen plan on disk. When the plan
+**1.0. Re-parse from disk.** Each iteration, dispatch the **R-class Haiku** parse subagent
+(`run_in_background: false`: the next step reads its result) to re-extract `{next_milestone, acceptance_criteria}` from the frozen plan on disk. When the plan
 carries per-milestone status markers (`<!-- status: pending | built-gate-pending | complete -->`,
 authored by `/plan-deliverables`), `next_milestone` is the FIRST milestone still marked `pending`.
 Plans without markers: the orchestration-class decomposer (step a) picks the first milestone with
@@ -25,7 +25,7 @@ any lane was absent/cooling in the last roster, run `gstack-lane probe --run-dir
 - **PATCH** — a fix to the OPEN PR that `prs[<unit>]` of `state.json` (else `state.final.json`)
   recorded (any other PR is refused): CI failure, review comment, post-gate P2 follow-up, CHANGELOG
   correction. Owner-routed fix (Haiku max for T0/T1) → targeted tests → scoped delta review by one
-  Claude seat (Fable or Opus 5.5) → push to the SAME PR branch → CI wait. No refresh, no new gate round, no /ship rerun, no version bump, no new PR. Prose-only deltas (`.md`,
+  Claude seat (Fable or Opus 5.5) → push to the SAME PR branch → CI wait. No refresh, no new gate round, no /gstack-ship rerun, no version bump, no new PR. Prose-only deltas (`.md`,
   `.txt`, `.rst` — `.mdx` is code) skip the delta review and get the Haiku fact-check. Fixes go in as
   `extraFixes [{owner, item, checks, tier?, impl?, model?}]`: an owner that is a task of `waves` routes
   by its tier row; any other owner needs `tier`, else PATCH stops. Every check fails closed (step f).

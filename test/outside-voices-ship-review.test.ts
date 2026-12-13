@@ -16,7 +16,7 @@
  *  3. Voice-supplied `reason` is truncated in the consensus table (it is
  *     datamarked but was rendered raw up to the 2000-char registry cap —
  *     a prose-delivery channel into the orchestrator-facing table).
- *  4. `gstack-config has` REAL-BINARY contract (the panel's ROUND-5 budget
+ *  4. `gstack-config get-raw` REAL-BINARY contract (the panel's ROUND-5 budget
  *     fail-closed depends on it and was previously pinned only via stubs):
  *     absent key → exit 1, no output; present-but-empty → exit 0, empty
  *     stdout; present-with-value → exit 0, prints the RAW value (never the
@@ -174,7 +174,7 @@ describe('gstack-vote: repo-aware location resolution in production tabulation',
   });
 });
 
-describe('gstack-config has: real-binary provenance contract (round-5 budget dependency)', () => {
+describe('gstack-config get-raw: real-binary provenance contract (round-5 budget dependency)', () => {
   function cfg(args: string[], stateRoot: string): { code: number; out: string; err: string } {
     const r = spawnSync('bash', [CONFIG_BIN, ...args], {
       encoding: 'utf-8',
@@ -186,7 +186,7 @@ describe('gstack-config has: real-binary provenance contract (round-5 budget dep
 
   test('absent key → exit 1, nothing on stdout (get would still default-coerce)', () => {
     const state = mkTmp('ov-ship-cfg-absent-');
-    const r = cfg(['has', 'panel_budget_usd'], state);
+    const r = cfg(['get-raw', 'panel_budget_usd'], state);
     expect(r.code).toBe(1);
     expect(r.out).toBe('');
   });
@@ -194,7 +194,7 @@ describe('gstack-config has: real-binary provenance contract (round-5 budget dep
   test('present-but-EMPTY key → exit 0 with EMPTY stdout (the provenance signal the panel fails closed on)', () => {
     const state = mkTmp('ov-ship-cfg-empty-');
     fs.writeFileSync(path.join(state, 'config.yaml'), 'panel_budget_usd:\n');
-    const r = cfg(['has', 'panel_budget_usd'], state);
+    const r = cfg(['get-raw', 'panel_budget_usd'], state);
     expect(r.code).toBe(0);
     expect(r.out.trim()).toBe('');
     // Contrast: `get` folds the same present-but-empty line into the 1.50
@@ -206,7 +206,7 @@ describe('gstack-config has: real-binary provenance contract (round-5 budget dep
   test('present-with-value key → exit 0, prints the RAW stored value', () => {
     const state = mkTmp('ov-ship-cfg-value-');
     fs.writeFileSync(path.join(state, 'config.yaml'), 'panel_budget_usd: 2.25\n');
-    const r = cfg(['has', 'panel_budget_usd'], state);
+    const r = cfg(['get-raw', 'panel_budget_usd'], state);
     expect(r.code).toBe(0);
     expect(r.out.trim()).toBe('2.25');
   });
@@ -216,7 +216,7 @@ describe('gstack-config has: real-binary provenance contract (round-5 budget dep
     const r = cfg(['set', 'panel_budget_usd', 'abc'], state);
     expect(r.code).not.toBe(0);
     // The bad value must not have been persisted.
-    const h = cfg(['has', 'panel_budget_usd'], state);
+    const h = cfg(['get-raw', 'panel_budget_usd'], state);
     expect(h.code).toBe(1);
   });
 

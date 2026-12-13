@@ -67,12 +67,14 @@ export function pickPlanReviewQuestion(question: NativeQuestion): number {
   const labels = question.options.map(option => planReviewOptionLabel(option.label));
   const run = (label: string) => /^(?:Run )?\/plan-(?:ceo|eng|design|devex)-review(?: (?:next|first))?(?:\s*\((?:required gate|only if UI scope detected(?: and no design review exists)?|only if fundamental product gaps found|only if significant product change and no CEO review exists)\))?$/i.test(label)
     || /^(?:Run )?\/design-shotgun(?: to explore visual variants| for visual variants| after adding an OpenAI key|\s*[—–-]\s*explore visual design variants for issues found)?$/i.test(label)
-    || /^(?:Run )?\/design-html(?:\s*[—–-]\s*generate Pretext-native HTML from approved mockups)?$/i.test(label);
+    || /^(?:Run )?\/design-html(?:\s*[—–-]\s*generate Pretext-native HTML from approved mockups)?$/i.test(label)
+    || /^(?:Run )?\/autoplan(?: next)?(?:\s*\(eng review\))?$/i.test(label)
+    || /^(?:Run )?\/plan-deliverables$/i.test(label);  // sneakygriff fork: eng-review handoff option C
   // A bare Skip declines only an offered, recognized follow-up in this handoff.
   const offersFollowUp = labels.some(run);
   const manual = (label: string) => /^Skip\s*[,:;.—–-]\s*(?:I(?:['’]ll| will)\s+)?handle (?:reviews|next steps) manually$/i.test(label)
-    || (offersFollowUp && (/^(?:Skip|Handle manually)$/i.test(label) || /^Skip\s*[,:;.—–-]\s*handle manually$/i.test(label) || /^Skip, manual next steps$/i.test(label)));
-  const future = (label: string) => /^Ready to implement(?:\s*[—–-]\s*run \/ship when done)?$/i.test(label)
+    || (offersFollowUp && (/^(?:Skip(?: for now)?|Handle manually)$/i.test(label) || /^Skip\s*[,:;.—–-]\s*handle manually$/i.test(label) || /^Skip, manual next steps$/i.test(label)));
+  const future = (label: string) => /^Ready to implement(?:\s*[—–-]\s*run \/(?:gstack-)?ship when done)?$/i.test(label)
     || /^Ready to implement[,;] (?:run )?\/devex-review after shipping$/i.test(label)
     || (offersFollowUp && (/^Implement, then \/devex-review$/i.test(label)
       || /^Implement now, \/devex-review after$/i.test(label)));

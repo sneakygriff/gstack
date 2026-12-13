@@ -25,8 +25,8 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
+import { resolveStateRoot } from './state-root';
 
 export const JEV_GATES_PIN = '2a868a6a4aa94dda8d745e4bd50720d8bdbe3472';
 
@@ -102,7 +102,7 @@ function askJev(body: string, mode: VerdictMode, env: NodeJS.ProcessEnv, timeout
 function resolveRunDir(ctx: VerdictContext, env: NodeJS.ProcessEnv): string {
   if (ctx.runDir) return ctx.runDir;
   if (env.GSTACK_VERDICT_RUN_DIR) return env.GSTACK_VERDICT_RUN_DIR;
-  return path.join(env.GSTACK_HOME || path.join(env.HOME || os.homedir(), '.gstack'), 'verdict-shadow');
+  return path.join(resolveStateRoot(env), 'verdict-shadow');
 }
 
 function appendRow(file: string, row: Record<string, unknown>): void {

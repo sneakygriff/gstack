@@ -24,7 +24,7 @@
  */
 import type { TemplateContext } from './types';
 import { generateDesignOutsideVoices } from './design';
-import { generateAdversarialStep } from './review';
+import { generateAdversarialStep } from './outside-voice-steps';
 import {
   OUTSIDE_VOICE_BOUNDARY,
   UNTRUSTED_DATAMARK_INSTRUCTION,
@@ -98,7 +98,7 @@ const SURFACES: Record<OutsideVoiceSurface, SurfaceProfile> = {
     label: '/review (diff)',
     target: 'the branch diff against the base branch (DIFF_BASE=$(git merge-base origin/<base> HEAD) && git diff "$DIFF_BASE")',
     framing:
-      'You are reviewing the changes on this branch against the base. Think like an attacker and a chaos engineer: find edge cases, race conditions, security holes, resource leaks, failure modes, and silent data-corruption paths. Be adversarial. No compliments — just the problems.',
+      'You are reviewing the changes on this branch against the base. Review as a defensive-security and chaos engineer: find edge cases, race conditions, authorization and input-validation gaps, resource leaks, failure modes, and silent data-corruption paths. Be rigorous and skeptical. No compliments — just the problems.',
     gate: 'diff',
     routing:
       'Normalize the panel findings into the EXISTING fix-first review pipeline (diffGate — a normalizer, not a new gate). The `[P1]` GATE FAIL rule is UNCHANGED and is driven by the native review, not the panel: an outside-voice finding never by itself sets GATE FAIL (teeth = none).',
@@ -362,7 +362,7 @@ function renderFullRecipe(ctx: TemplateContext, args?: string[]): string {
   const bin = ctx.paths.binDir;
 
   // The `review` surface is the AUTOMATED adversarial delegation — it feeds
-  // /review's Step 5.7 AND /ship's Step 11, both of which also run
+  // /review's Edge-Case Audit AND /gstack-ship's adversarial pass, both of which also run
   // non-interactively inside autobuilder's own gate / CI. So on this surface the
   // panel must never introduce a mandatory human wait: egress consent fails CLOSED
   // (Step 2) and cross-model tension routes into the fix-first pipeline as INPUT
@@ -381,7 +381,7 @@ function renderFullRecipe(ctx: TemplateContext, args?: string[]): string {
   // ── Step 2 first-use consent — surface-aware ─────────────────────────────────
   const consentBlock = isAutomatedReviewSurface
     ? `**First-use consent (private/client repos) — FAIL-CLOSED and NON-BLOCKING on this surface.** The
-adversarial panel runs non-interactively here (inside \`/review\`, \`/ship\`, and autobuilder's own gate
+edge-case panel runs non-interactively here (inside \`/review\`, \`/gstack-ship\`, and autobuilder's own gate
 / CI), so it must NEVER stop to ask for egress consent. If \`gstack-panel\` prints a
 \`NEEDS_CONSENT: <voice>\` line, that vendor has no already-granted egress consent (config or session)
 for this private/client repo — the panel has ALREADY recorded it \`ABSENT(consent-missing)\`. Do NOT
@@ -568,8 +568,8 @@ ${bin}/gstack-panel --surface ${surface} \\
 
 Keep \`--skip-voices ${PRIMARY_COVERED_VOICES}\` exactly: the Outside Voice step above owns that reviewer.
 
-Do NOT pass \`--budget-usd\`: the panel resolves the cap itself via \`gstack-config has\`
-(present-but-empty fails CLOSED to $0; absent defaults $1.50) — a \`get\`-sourced flag would fold
+Do NOT pass \`--budget-usd\`: the panel resolves the cap itself via \`gstack-config get-raw\`
+(present-but-empty fails CLOSED to a 0 USD cap; absent defaults to 1.50 USD) — a \`get\`-sourced flag would fold
 that misconfig back into the default.
 
 \`--untrusted-file\` + \`--datamark\` are what wire the anti-injection nonce end-to-end: the panel
@@ -627,7 +627,7 @@ claude ABSENT and skip to Step 4 (the panel already wrote the external-voice ABS
 dispatch fable — a disabled fable stays genuinely ABSENT. Only dispatch when it is enabled:
 
 - **\`fable\`:** dispatch via the Agent tool with runtime \`model: fable\` (fall back to
-  \`claude-opus-4-8\` if the fable model is unavailable, and report the fallback), **read-only —
+  \`claude-opus-5-5\` if the fable model is unavailable, and report the fallback), **read-only —
   give it no Write/Edit tools.** Prompt it with \`panel.payload.txt\`. It returns the verdict block
   as its final message; because it cannot write files, **you** extract the JSON object between the
   \`${VERDICT_FENCE_BEGIN}\`/\`${VERDICT_FENCE_END}\` fences and write it to
@@ -657,10 +657,10 @@ Pass \`--surface\` and \`--budget-usd\` so the header shows the real surface and
 \`\`\`bash
 [ "<T>" = 0 ] && ${bin}/gstack-vote --dir "<literal $PANEL_OUT_DIR>" --surface "${profile.label}" \\
   --nonce "<literal $PANEL_NONCE>" \\
-  --budget-usd "$(${bin}/gstack-config has panel_budget_usd 2>/dev/null || echo 1.50)"
+  --budget-usd "$(${bin}/gstack-config get-raw panel_budget_usd 2>/dev/null || echo 1.50)"
 \`\`\`
 
-(\`has\`, not \`get\`: a present-but-empty \`panel_budget_usd:\` then shows the enforced $0.00 cap.)
+(\`has\`, not \`get\`: a present-but-empty \`panel_budget_usd:\` then shows the enforced 0.00 USD cap.)
 
 \`--nonce\` (the Step 1 nonce) makes tabulation CODE-ENFORCE the anti-injection nonce on **every**
 ready verdict — CLI (panel-stamped) AND Anthropic (the \`datamark\` you wrote in Step 3): one that
@@ -684,7 +684,7 @@ layout wraps past five voices). Shape:
 
 \`\`\`
 Outside Voices — advisory panel (recommendation only; the user decides)
-Surface: ${profile.label}    Budget: $X / $1.50    Quorum: N ready · V vendors
+Surface: ${profile.label}    Budget: $X / $CAP    Quorum: N ready · V vendors
   VOICE   VENDOR     STATUS   VERDICT    TOP FINDING (promoted)
   codex   openai     ready    CONCERNS   P1 race in queue.ts#drain           (located)
   gemini  google     absent   —          gemini_reviews=disabled: kill-switch
@@ -733,7 +733,7 @@ re-tabulate (\`gstack-vote\` is the ONLY tally path):
 - \`voices\` ← \`.perVoice\`, each mapped to \`{voice, vendor, status, verdict}\` (one entry per voice —
   ready AND absent/error alike; \`verdict\` is \`null\` for a non-ready voice). For the \`fable\` entry
   specifically, ALSO add \`runtime_model\`: the model that ACTUALLY ran this run — \`"fable"\` normally, or
-  the fallback id (e.g. \`"claude-opus-4-8"\`) when Step 3 fell back because the fable runtime was
+  the fallback id (e.g. \`"claude-opus-5-5"\`) when Step 3 fell back because the fable runtime was
   unavailable. Supply it from what Step 3 dispatched (the tally JSON has no such field) so the record
   keeps fable's REAL provenance.
 - \`cost_usd\` ← \`null\`: \`TallyResult\` has NO cost field. Do NOT scrape the Step 5 Budget line — it
@@ -848,7 +848,7 @@ dispatch fable — a disabled fable stays genuinely ABSENT. Only dispatch when i
 - **\`fable\`:** dispatch via the Agent tool with runtime \`model: fable\` and
   \`run_in_background: false\` — it MUST finish before Step 4 tabulates (a background dispatch would
   let \`gstack-vote\` run before fable's verdict lands, dropping the voice). Fall back to
-  \`claude-opus-4-8\` if the fable model is unavailable, and report the fallback. Run it **read-only —
+  \`claude-opus-5-5\` if the fable model is unavailable, and report the fallback. Run it **read-only —
   give it no Write/Edit tools.** Prompt it with \`panel.payload.txt\`. It returns the verdict block
   as its final message; because it cannot write files, **you** extract the JSON object between the
   \`${VERDICT_FENCE_BEGIN}\`/\`${VERDICT_FENCE_END}\` fences and write it to
@@ -987,8 +987,8 @@ ${bin}/gstack-panel --surface <surface> \\
   --wall-clock-s 560
 \`\`\`
 
-Do NOT pass \`--budget-usd\`: the panel resolves the cap itself via \`gstack-config has\`
-(present-but-empty fails CLOSED to $0; absent defaults $1.50) — a \`get\`-sourced flag would fold
+Do NOT pass \`--budget-usd\`: the panel resolves the cap itself via \`gstack-config get-raw\`
+(present-but-empty fails CLOSED to a 0 USD cap; absent defaults to 1.50 USD) — a \`get\`-sourced flag would fold
 that misconfig back into the default.
 
 \`--untrusted-file\` + \`--datamark\` are what wire the anti-injection nonce end-to-end: the panel
@@ -1055,10 +1055,10 @@ Pass \`--surface\` and \`--budget-usd\` so the header shows the real surface and
 \`\`\`bash
 [ "<T>" = 0 ] && ${bin}/gstack-vote --dir "<literal $PANEL_OUT_DIR>" --surface "<surface label>" \\
   --nonce "<literal $PANEL_NONCE>" \\
-  --budget-usd "$(${bin}/gstack-config has panel_budget_usd 2>/dev/null || echo 1.50)"
+  --budget-usd "$(${bin}/gstack-config get-raw panel_budget_usd 2>/dev/null || echo 1.50)"
 \`\`\`
 
-(\`has\`, not \`get\`: a present-but-empty \`panel_budget_usd:\` then shows the enforced $0.00 cap.)
+(\`has\`, not \`get\`: a present-but-empty \`panel_budget_usd:\` then shows the enforced 0.00 USD cap.)
 
 \`--nonce\` (the Step 1 nonce) makes tabulation CODE-ENFORCE the anti-injection nonce on **every**
 ready verdict — CLI (panel-stamped) AND Anthropic (the \`datamark\` you wrote in Step 3): one that
@@ -1082,7 +1082,7 @@ voice-per-column layout wraps past five voices). Shape:
 
 \`\`\`
 Outside Voices — advisory panel (recommendation only; the user decides)
-Surface: <phase surface>    Budget: $X / $1.50    Quorum: N ready · V vendors
+Surface: <phase surface>    Budget: $X / $CAP    Quorum: N ready · V vendors
   VOICE   VENDOR     STATUS   VERDICT    TOP FINDING (promoted)
   codex   openai     ready    CONCERNS   P1 race in queue.ts#drain           (located)
   gemini  google     absent   —          gemini_reviews=disabled: kill-switch
@@ -1151,7 +1151,7 @@ re-tabulate (\`gstack-vote\` is the ONLY tally path):
 - \`voices\` ← \`.perVoice\`, each mapped to \`{voice, vendor, status, verdict}\` (one entry per voice —
   ready AND absent/error alike; \`verdict\` is \`null\` for a non-ready voice). For the \`fable\` entry
   specifically, ALSO add \`runtime_model\`: the model that ACTUALLY ran this phase — \`"fable"\` normally, or
-  the fallback id (e.g. \`"claude-opus-4-8"\`) when Step 3 fell back because the fable runtime was
+  the fallback id (e.g. \`"claude-opus-5-5"\`) when Step 3 fell back because the fable runtime was
   unavailable. Supply it from what Step 3 dispatched (the tally JSON has no such field) so the record
   keeps fable's REAL provenance.
 - \`cost_usd\` ← \`null\`: \`TallyResult\` has NO cost field. Do NOT scrape the Step 5 Budget line — it
@@ -1262,7 +1262,7 @@ export function generateDesignOutsideVoicesLayered(ctx: TemplateContext): string
   return primary;
 }
 
-/** {{ADVERSARIAL_STEP}} — upstream adversarial review (/review Step 5.7, /ship), then the panel. */
+/** {{ADVERSARIAL_STEP}} — upstream adversarial review (/review edge-case audit, /gstack-ship), then the panel. */
 export function generateAdversarialStepLayered(ctx: TemplateContext): string {
   return joinLayers(generateAdversarialStep(ctx), generateOutsideVoices(ctx, ['surface=review']));
 }

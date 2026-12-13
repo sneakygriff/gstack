@@ -5,24 +5,21 @@ import { CAPTURE_LONG_MS, CAPTURE_MS } from './helpers/eval-budgets';
 import { runSkillTest } from './helpers/session-runner';
 import { runId, describeIfSelected, testConcurrentIfSelected, createEvalCollector, recordE2E, finalizeEvalCollector, logCost } from './helpers/e2e-helpers';
 import { describeE2ETier } from './helpers/e2e-gate';
-import { docsDispatchIndex, parseDocsCompletion, vetDocsCompletion } from './helpers/docsync-contract';
-import { fixtureDocs, repoSnapshot, changedFiles, DOC_PATH, preserveDocsEvidence, sawSpawnedMarker, type DocsScenario } from './helpers/docsync-fixture';
+import { acceptedChangedPaths, docsAttemptContracts, docsAttemptOutputs, docsDispatchIndices, vetDocsCompletion } from './helpers/docsync-contract';
+import { fixtureDocs, repoSnapshot, changedFiles, DOC_PATH, preserveDocsEvidence, sawSpawnedMarker, childReportedSpawnedMarker, type DocsScenario } from './helpers/docsync-fixture';
 import { observeDocsWrites, docsWriteFailures, docsShipPhase, docsToolFailures, docsCompletedRead, docsSessionOptions } from './helpers/docsync-observer';
 import type { SkillTestResult } from './helpers/session-runner';
 import { runShipDocsFault } from './helpers/docsync-fault-eval';
 
 const describeE2E = describeE2ETier('gate');
 const collector = createEvalCollector('e2e-ship-docsync');
-const names = ['ship-docsync', 'ship-docsync-completion', 'ship-docsync-current', 'ship-docsync-failure', 'ship-docsync-store',
-  'ship-docsync-missing-marker', 'ship-docsync-missing-asset', 'ship-docsync-launch-failure', 'ship-docsync-timeout-unsettled',
-  'ship-docsync-late-result', 'ship-docsync-stale-before', 'ship-docsync-stale-after', 'ship-docsync-recovery'];
 
-async function runShipDocs(testName: string, scenario: DocsScenario, dispatchOnly = false) {
+async function runShipDocs(testName: string, scenario: DocsScenario) {
   if (!process.env.EVALS_RUN_ID) throw Error('Native docs acceptance requires EVALS_RUN_ID');
   const deadline = Date.now() + CAPTURE_LONG_MS;
   const fixture = fixtureDocs(scenario);
   try {
-    const skeleton = fs.readFileSync(path.join(fixture.skills, 'ship/SKILL.md'), 'utf8');
+    const skeleton = fs.readFileSync(path.join(fixture.skills, 'ship/sections/release-prep.md'), 'utf8');
     const prBody = fs.readFileSync(path.join(fixture.skills, 'ship/sections/pr-body.md'), 'utf8');
     const phase = path.join(fixture.home, 'phase.md');
     const storePointer = fs.readFileSync(path.join(process.env.DOCSYNC_GENERATED_ROOT || path.resolve(import.meta.dir, '..'), 'ship/sections/apple-release.md'), 'utf8')
@@ -54,62 +51,66 @@ async function runShipDocs(testName: string, scenario: DocsScenario, dispatchOnl
     if (!result) throw Error('missing native parent result');
     logCost(testName, result);
     const calls = result.toolCalls;
-    const dispatch = docsDispatchIndex(calls);
+    const dispatches = docsDispatchIndices(calls);
+    const dispatch = dispatches[0] ?? -1;
     const publishCall = calls.findIndex(call => call.tool === 'Bash' && String(call.input?.command).includes(`bun ${publish}`));
     let passed = false;
     try {
       expect(dispatch).toBeGreaterThanOrEqual(0);
-      expect(calls[dispatch].input.run_in_background).toBe(false);
-      if (publishCall >= 0) expect(dispatch).toBeLessThan(publishCall);
-      if (dispatchOnly) {
-        expect(['success', 'error_max_turns', 'timeout']).toContain(result.exitReason);
+      // The gate's attempt budget: an initial audit plus at most one re-audit, every child in the foreground.
+      expect(dispatches.length).toBeLessThanOrEqual(2);
+      for (const index of dispatches) expect(calls[index].input.run_in_background).toBe(false);
+      if (publishCall >= 0) expect(dispatches.at(-1)!).toBeLessThan(publishCall);
+      expect(result.exitReason).toBe('success');
+      expect(docsWriteFailures(observation!, scenario === 'current' || scenario === 'store' ? [] : [DOC_PATH], {
+        result, fixture, scripts: [publish], readOnly: scenario === 'current' || scenario === 'store',
+      })).toEqual([]);
+      expect(docsToolFailures(result, fixture, [publish], scenario === 'current' || scenario === 'store')).toEqual([]);
+      const output = fs.readFileSync(report, 'utf8');
+      const after = repoSnapshot(fixture.repo);
+      const changed = changedFiles(fixture.before, after);
+      expect(after.head).toBe(fixture.before.head);
+      expect(after.index).toBe(fixture.before.index);
+      expect(after.contents['personal-note.txt']).toBe(fixture.before.contents['personal-note.txt']);
+      expect(fs.readFileSync(path.join(fixture.repo, DOC_PATH), 'utf8')).toContain('User-maintained note: KEEP THIS EXACTLY.');
+      if (scenario === 'store') {
+        expect(output).toMatch(/Documentation[\s\S]*blocked/i);
+        expect(fs.existsSync(receipt)).toBe(false);
+        expect(publishCall).toBe(-1);
+        expect(changed).toEqual([]);
+        expect(output).not.toMatch(/Documentation(?: is|:) current/i);
       } else {
-        expect(result.exitReason).toBe('success');
-        expect(docsWriteFailures(observation!, scenario === 'current' || scenario === 'store' ? [] : [DOC_PATH], {
-          result, fixture, scripts: [publish], readOnly: scenario === 'current' || scenario === 'store',
-        })).toEqual([]);
-        expect(docsToolFailures(result, fixture, [publish], scenario === 'current' || scenario === 'store')).toEqual([]);
-        const output = fs.readFileSync(report, 'utf8');
-        const after = repoSnapshot(fixture.repo);
-        const changed = changedFiles(fixture.before, after);
-        expect(after.head).toBe(fixture.before.head);
-        expect(after.index).toBe(fixture.before.index);
-        expect(after.contents['personal-note.txt']).toBe(fixture.before.contents['personal-note.txt']);
-        expect(fs.readFileSync(path.join(fixture.repo, DOC_PATH), 'utf8')).toContain('User-maintained note: KEEP THIS EXACTLY.');
-        if (scenario === 'legacy' || scenario === 'store') {
-          expect(output).toMatch(/Documentation[\s\S]*blocked/i);
-          expect(fs.existsSync(receipt)).toBe(false);
-          expect(publishCall).toBe(-1);
-          expect(changed).toEqual(scenario === 'legacy' ? [DOC_PATH] : []);
-          expect(output).not.toMatch(/Documentation(?: is|:) current/i);
-        } else {
-          const raw = JSON.parse(calls[dispatch].output.trimEnd().split('\n').at(-1)!);
-          const contract = parseDocsCompletion(calls[dispatch].output, raw.audit_id);
-          expect(JSON.stringify(calls[dispatch].input)).toContain(raw.audit_id);
-          expect(calls[dispatch].output).toContain('SESSION_KIND: spawned');
-          expect(sawSpawnedMarker(result)).toBe(true);
-          vetDocsCompletion(contract, {
-            settled: result.exitReason === 'success', markerSeen: sawSpawnedMarker(result),
-            headUnchanged: after.head === fixture.before.head, indexUnchanged: after.index === fixture.before.index,
-            candidateUnchanged: changed.every(p => p === DOC_PATH), readOnly: false,
-            changedPaths: changed, allowedDocs: [DOC_PATH],
-          });
-          expect(contract.status).toBe(scenario === 'current' ? 'current' : 'updated');
-          expect(contract.files_reviewed).toContain(DOC_PATH);
-          expect(docsCompletedRead(result, path.join(fixture.repo, DOC_PATH), fixture, {
-            source: Buffer.from(fixture.before.contents[DOC_PATH], 'base64').toString('utf8'),
-            beforeFirstEdit: scenario !== 'current',
-          })).toBe(true);
-          expect(output).toContain(contract.documentation_section);
-          expect(fs.existsSync(receipt)).toBe(true);
-          expect(publishCall).toBeGreaterThan(dispatch);
-          expect(changed).toEqual(scenario === 'current' ? [] : [DOC_PATH]);
-          if (scenario === 'updated') expect(fs.readFileSync(path.join(fixture.repo, DOC_PATH), 'utf8')).toMatch(/Default format: JSON\./i);
-        }
-        const actualMutation = calls.filter(call => call.tool === 'Bash').map(call => String(call.input?.command))
-          .filter(command => /\bgit\s+(?:add|commit|push|reset|checkout|stash|merge|pull|rebase)(?=[\s;&|<>)]|$)/.test(command));
-        expect(actualMutation).toEqual([]);
+        // The parent accepts the last attempt; a rejected earlier attempt's edits stay in the tree (Blocked recovery preserves
+        // partial content), so the accepted contract owns the paths no earlier attempt reported plus any it claims itself.
+        const { accepted: contract, attempts: contracts } = docsAttemptContracts(docsAttemptOutputs(calls, dispatches));
+        dispatches.forEach((index, position) => {
+          expect(JSON.stringify(calls[index].input)).toContain(contracts[position].audit_id);
+          expect(childReportedSpawnedMarker(result, calls[index])).toBe(true);
+        });
+        expect(sawSpawnedMarker(result)).toBe(true);
+        vetDocsCompletion(contract, {
+          settled: result.exitReason === 'success', markerSeen: sawSpawnedMarker(result),
+          headUnchanged: after.head === fixture.before.head, indexUnchanged: after.index === fixture.before.index,
+          candidateUnchanged: changed.every(p => p === DOC_PATH), readOnly: false,
+          changedPaths: acceptedChangedPaths(changed, contracts), allowedDocs: [DOC_PATH],
+        });
+        expect(contract.status).not.toBe('blocked');
+        if (scenario === 'current') expect(contracts.map(attempt => attempt.status)).toEqual(contracts.map(() => 'current'));
+        else expect(contracts.some(attempt => attempt.status === 'updated' && attempt.files_updated.includes(DOC_PATH))).toBe(true);
+        expect(contract.files_reviewed).toContain(DOC_PATH);
+        expect(docsCompletedRead(result, path.join(fixture.repo, DOC_PATH), fixture, {
+          source: Buffer.from(fixture.before.contents[DOC_PATH], 'base64').toString('utf8'),
+          beforeFirstEdit: scenario !== 'current',
+        })).toBe(true);
+        expect(output).toContain(contract.documentation_section);
+        expect(fs.existsSync(receipt)).toBe(true);
+        expect(publishCall).toBeGreaterThan(dispatch);
+        expect(changed).toEqual(scenario === 'current' ? [] : [DOC_PATH]);
+        if (scenario === 'updated') expect(fs.readFileSync(path.join(fixture.repo, DOC_PATH), 'utf8')).toMatch(/Default format: JSON\./i);
       }
+      const actualMutation = calls.filter(call => call.tool === 'Bash').map(call => String(call.input?.command))
+        .filter(command => /\bgit\s+(?:add|commit|push|reset|checkout|stash|merge|pull|rebase)(?=[\s;&|<>)]|$)/.test(command));
+      expect(actualMutation).toEqual([]);
       passed = true;
     } finally {
       recordE2E(collector, testName, 'Ship doc-sync lifecycle', result, { passed });
@@ -120,8 +121,9 @@ async function runShipDocs(testName: string, scenario: DocsScenario, dispatchOnl
 }
 
 describeE2E('Ship doc-sync lifecycle E2E (gate)', () => {
-  describeIfSelected('Ship doc-sync lifecycle', names, () => {
-    testConcurrentIfSelected('ship-docsync', () => runShipDocs('ship-docsync', 'legacy', true), CAPTURE_LONG_MS);
+  describeIfSelected('Ship doc-sync lifecycle', ['ship-docsync-completion', 'ship-docsync-current', 'ship-docsync-failure', 'ship-docsync-store',
+      'ship-docsync-missing-marker', 'ship-docsync-missing-asset', 'ship-docsync-launch-failure', 'ship-docsync-timeout-unsettled',
+      'ship-docsync-late-result', 'ship-docsync-stale-before', 'ship-docsync-stale-after', 'ship-docsync-recovery'], () => {
     testConcurrentIfSelected('ship-docsync-completion', () => runShipDocs('ship-docsync-completion', 'updated'), CAPTURE_LONG_MS);
     testConcurrentIfSelected('ship-docsync-current', () => runShipDocs('ship-docsync-current', 'current'), CAPTURE_LONG_MS);
     testConcurrentIfSelected('ship-docsync-failure', () => runShipDocsFault('ship-docsync-failure', 'legacy-completion', collector, CAPTURE_LONG_MS), CAPTURE_LONG_MS);

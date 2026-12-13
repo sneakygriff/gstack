@@ -18,13 +18,14 @@ know what just finished, what is running now, and what is next.
 
 ### 0. Set up the run workspace, resolve the plan, probe Fable + lanes
 
-**Run workspace.** Establish a run-scoped state directory (all paths absolute). `gstack-slug`
-sets `$SLUG` and `$BRANCH`:
+**Run workspace.** Establish a run-scoped state directory (all paths absolute). `gstack-slug --get`
+reads `$SLUG` and `$BRANCH`:
 
 ```bash
-eval "$(~/.claude/skills/gstack/bin/gstack-slug)"
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG); BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH)
 DATETIME=$(date +%Y%m%d-%H%M%S)
-RUN_DIR="$HOME/.gstack/projects/$SLUG/autobuilder/${BRANCH}-${DATETIME}"
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+RUN_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/autobuilder/${BRANCH}-${DATETIME}"
 mkdir -p "$RUN_DIR/briefs" "$RUN_DIR/reports" "$RUN_DIR/gates"
 : > "$RUN_DIR/audit-trail.md"; [ -s "$RUN_DIR/hardening.json" ] || echo '[]' > "$RUN_DIR/hardening.json"
 printf '{"unit":null,"flow":null,"phase":"setup","workflow_run_id":null,"lane_head":null,"ship_base":null,"open_decisions":[],"lanes_roster":null,"round":0,"updated_at":"%s"}\n' "$(date -u +%FT%TZ)" > "$RUN_DIR/state.json"
@@ -83,7 +84,7 @@ work. Group consecutive milestones into **ship-units of ≤2,500 projected produ
 not count toward the cap). A SINGLE milestone projected over the cap is split here, at resolution,
 with the split shown to the user — never silently, never after the freeze. Pre-agreed cut boundaries
 are recorded now and fire automatically at the meter (policy packet). Each ship-unit ends in a
-**/ship checkpoint** (step f).
+**/gstack-ship checkpoint** (step f).
 
 Record the ship-unit boundaries AND the meter base commit in the audit trail, and persist the
 base to disk — shell variables do NOT survive across Bash invocations, so the meter base must
@@ -92,7 +93,8 @@ live in a file, and a resume must reuse it rather than silently re-zeroing accum
 ```bash
 # Project-level, branch-scoped — NOT inside $RUN_DIR (every invocation mints a fresh RUN_DIR, so a
 # run-scoped base would silently re-zero unshipped LOC on every resume).
-SHIP_BASE_FILE="$HOME/.gstack/projects/$SLUG/autobuilder/${BRANCH}-ship-base"
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+SHIP_BASE_FILE="$GSTACK_STATE_ROOT/projects/$SLUG/autobuilder/${BRANCH}-ship-base"
 mkdir -p "$(dirname "$SHIP_BASE_FILE")"
 [ -s "$SHIP_BASE_FILE" ] || git rev-parse HEAD > "$SHIP_BASE_FILE"
 echo "SHIP_BASE=$(cat "$SHIP_BASE_FILE") (file: $SHIP_BASE_FILE)"

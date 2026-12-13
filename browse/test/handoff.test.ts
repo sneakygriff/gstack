@@ -13,7 +13,7 @@ import { startTestServer } from './test-server';
 import { BrowserManager, type BrowserState } from '../src/browser-manager';
 import { handleWriteCommand as _handleWriteCommand } from '../src/write-commands';
 import { handleMetaCommand } from '../src/meta-commands';
-import { spawnXvfb, pickFreeDisplay, isOurXvfb, type XvfbHandle } from '../src/xvfb';
+import { spawnFreeXvfb, isOurXvfb, type XvfbHandle } from '../src/xvfb';
 
 // Per-FILE Chromium profile: this file launches an in-process persistent
 // context (BrowserManager.launch()), and sharing a profile dir with the
@@ -169,6 +169,27 @@ describe('restoreState', () => {
     expect(stateAfter.cookies.some(c => c.name === 'restored')).toBe(true);
     expect(stateAfter.pages.length).toBeGreaterThanOrEqual(1);
   }, 30000);
+
+  test('closes the blank tab a fresh persistent context opens on its own', async () => {
+    await handleWriteCommand('goto', [baseUrl + '/basic.html'], bm);
+    const state = await bm.saveState();
+
+    // Mirror handoff(): a new persistent context starts with an about:blank
+    // tab of its own and empty tab maps, then restoreState() opens the saved
+    // tabs. Without the cleanup that first tab stays open in the headed window.
+    const context = (bm as any).context;
+    const oldPages = [...(bm as any).pages.values()];
+    (bm as any).pages = new Map();
+    (bm as any).tabSessions = new Map();
+    for (const page of oldPages) await page.close();
+    const stray = await context.newPage();
+
+    await bm.restoreState(state);
+
+    expect(stray.isClosed()).toBe(true);
+    expect(context.pages().length).toBe((bm as any).pages.size);
+    expect((await bm.saveState()).pages.some((p: { url: string }) => p.url.includes('/basic.html'))).toBe(true);
+  }, 30000);
 });
 
 // ─── Unit Tests: Handoff Edge Cases ──────────────────────────────
@@ -210,9 +231,7 @@ const HEADED_BROKEN_ON_DARWIN = process.platform === 'darwin';
 
 describe('handoff integration', () => {
   test.skipIf(process.platform !== 'linux')('restore failure after candidate assignment leaves the original manager and pages usable', async () => {
-    const displayNum = pickFreeDisplay();
-    expect(displayNum).not.toBeNull();
-    const display = await spawnXvfb(displayNum!);
+    const display = await spawnFreeXvfb();
     const originalDisplay = process.env.DISPLAY;
     process.env.DISPLAY = display.display;
     const hbm = new BrowserManager();
@@ -331,10 +350,12 @@ describe.skipIf(process.platform !== 'linux')('lazy owned display lifecycle', ()
   let root: string;
   let hbm: BrowserManager;
   const displays = () => {
-    const result = Bun.spawnSync(['ps', '--ppid', String(process.pid), '-o', 'comm='], {
+    // A terminated Xvfb can linger as a zombie until this process reaps it; it is no display.
+    const result = Bun.spawnSync(['ps', '--ppid', String(process.pid), '-o', 'stat=,comm='], {
       stdout: 'pipe', stderr: 'pipe', timeout: 2000,
     });
-    return result.stdout.toString().split('\n').filter(line => line.trim() === 'Xvfb').length;
+    return result.stdout.toString().split('\n').map(line => line.trim().split(/\s+/))
+      .filter(([stat, comm]) => comm === 'Xvfb' && !stat?.startsWith('Z')).length;
   };
 
   beforeEach(async () => {

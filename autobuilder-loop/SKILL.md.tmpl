@@ -3,12 +3,11 @@ name: autobuilder-loop
 preamble-tier: 3
 version: 1.9.0
 description: |
-  Use when asked to "autobuilder", "build loop", "auto-build", "keep building
-  automatically", "drive the plan to completion", or "run the build loop" on an
-  already-approved plan, spec, or backlog.
-  Proactively suggest when the user has an approved plan (TODOS.md, spec, or
-  plan doc) and wants it built to completion unattended rather than driving
-  each milestone by hand. (gstack)
+  Use when asked to "autobuilder", "build loop", "auto-build" or "drive the plan
+  to completion" on an approved plan, spec or backlog.
+  Also: "keep building automatically", "run the build loop".
+  Fits an approved plan (TODOS.md, spec, or plan doc) to be built to completion
+  unattended rather than milestone by milestone. (gstack)
 voice-triggers:
   - "auto builder"
   - "build loop"
@@ -78,7 +77,7 @@ missing instructions mean BLOCKED. Other references load at their named stage.
    full/targeted checks, meter, both seats, Docker/mutation triggers, bounded fixes and
    immutable review endpoints. Freeze further unit writes while review is active.
 5. **Checkpoint and repeat.** {{SECTION:release}}
-   Run the existing skip-listed `/ship` only after the required gate. Merge/deploy
+   Run the existing skip-listed `/gstack-ship` only after the required gate. Merge/deploy
    authority remains the approved policy. Re-read the plan for the next unit; do not
    admit work across an unresolved release boundary. Stop only at the existing completion
    criteria and report incomplete or waived evidence explicitly.

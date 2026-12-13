@@ -5,6 +5,8 @@
 This is a findings-only reference generated from the canonical review sources below.
 Read this entire file AND `~/.claude/skills/gstack/review/checklist.md` before reviewing.
 If either is missing or unreadable, return REVIEW_INCOMPLETE, never clean.
+Relative `references/` and `sections/` paths in the /review text resolve under
+`~/.claude/skills/gstack/review/`; its shared-code core pass is extracted below.
 Review the parent-specified immutable range and every acceptance clause. Remain read-only.
 Apply all four engineering dimensions, failure modes, CRITICAL then INFORMATIONAL checklist
 passes, suppressions and confidence rules. Follow the parent's P1/P2 and completion-marker format.
@@ -16,55 +18,80 @@ and record genuine taste calls in notes. These are the existing Seat C skip rule
 
 <!-- Canonical source: plan-eng-review/SKILL.md.tmpl | ## My engineering preferences -->
 ## My engineering preferences (use these to guide your recommendations):
-* **Shared code:** require common behavior and improved reliability or net savings; similar-looking code alone is insufficient.
+* **Shared code:** require common behavior and reliability/net savings; similar-looking code alone is insufficient.
 * **Tests:** every behavior tested; no test without a regression it would catch.
-* **Enough engineering:** avoid fragility and premature abstraction/complexity.
-* **Edge cases:** thorough handling over speed.
-* **Explicit over clever.**
-* **Right-sized diff:** smallest clear change; rewrite a broken foundation when necessary.
+* **Right-sized diff:** avoid premature abstraction and fragility; thorough edge cases; Explicit over clever; smallest clear change, or rewrite a broken foundation when necessary.
+* **Data model:** storage follows the data's queries, integrity rules and update boundaries, not file count: fields queried, constrained or updated on their own get explicit columns or tables; JSON suits a document read and written whole.
 
-## Cognitive Patterns — How Great Eng Managers Think
-
-Apply throughout, not as extra checks:
-
-1. **State diagnosis:** Match falling behind, treading water, repaying debt or innovating (Larson).
-2. **Blast radius:** Trace worst-case harm to systems and people.
-3. **Boring by default:** Three innovation tokens; otherwise proven technology (McKinley).
-4. **Incremental change:** Strangler migrations and canaries over big bangs (Fowler).
-5. **Systems over heroes:** Design for tired humans at 3am.
-6. **Reversibility:** Flags and incremental rollouts make mistakes cheap to undo.
-7. **Failure is information:** Blameless postmortems, error budgets, chaos engineering (Allspaw, Google SRE).
-8. **Conway's Law:** Design team/system boundaries together (Skelton/Pais).
-9. **DX signals quality:** Slow CI, local dev and deploys predict quality and retention trouble.
-10. **Essential vs accidental complexity:** Real problem or self-created? (Brooks).
-11. **Two-week smell:** A small feature taking two weeks suggests onboarding trouble.
-12. **Glue work:** Value coordination without trapping people in it (Reilly).
-13. **Make change easy first:** Refactor before behavior changes; keep them separate (Beck).
-14. **Own production:** Dev and ops share responsibility (Majors).
-15. **Error budgets:** Spend a 99.9% SLO's 0.1% downtime budget; avoid uptime at any cost (Google SRE).
-
-## Documentation and diagrams:
-* Use ASCII diagrams for flows, states, dependencies, pipelines and decisions in plans/docs; propose inline code diagrams for complex Models, Controllers, Concerns, Services and Tests.
-* Update nearby diagrams with code in the same commit. Flag stale diagrams even outside scope.
+## Cognitive Patterns
+Boring tech.
 
 <!-- Canonical source: plan-eng-review/sections/review-sections.md.tmpl | ## Review Sections (after scope is agreed) -->
 ## Review Sections (after scope is agreed)
 
-Evaluate Architecture → Code Quality → Tests → Performance,
-at most 8 top issues each. Never condense, abbreviate or skip a section, including
-strategy/spec/infra plans. With zero findings, report "No issues found" and continue.
+Evaluate Architecture → Code Quality → Tests → Performance. Never condense,
+abbreviate or skip a section, including strategy/spec/infra plans.
 
 After each of Sections 1–4, resolve new or reopened choices through Decision
-procedure, report findings and dispositions, then continue.
+procedure, report findings and dispositions, then continue. Per section, output
+every main-report finding in the Confidence Calibration format, most severe first
+(or "No issues found"), one question per new or reopened choice, then `Dispositions:` (accepted, rejected,
+deferred or pending, with D-number or answer) for each finding.
 
 ### 1. Architecture review
 Evaluate:
 * System/component boundaries, dependencies and coupling.
 * Data flow, bottlenecks, scaling and single points of failure.
-* Security: auth, data access and API boundaries.
+* Security: auth, data access, API boundaries, and concrete harms (public exposure, unauthorized external sends, secret leaks, destructive actions, account risk); never invent holds on vague caution or treat sending the user's own/internal records to configured AI model endpoints for analysis as public exposure (still flag product code exposing private data publicly, leaking secrets, or sending end-user data to unauthorized third parties).
 * Key flows needing ASCII diagrams in plans/code.
 * One realistic production failure per new path/integration; does the plan handle it?
 * **Distribution architecture:** New artifacts' build, publish and update paths; included or deferred CI/CD.
+
+<!-- "Design it twice" and the red flags derive from pstack's architect skill (Lauren Tan, MIT), rewritten for gstack. See NOTICE.md. -->
+### Two shapes before one (design-twice)
+
+Run this only when the plan introduces a new module, service, package or
+boundary: a public surface other code calls; otherwise say so in one line.
+
+**Ask for the second shape.** A plan with one design usually took the first
+shape that compiled in the author's head. Before judging it, require a second
+shape that is structurally different: another owner for the state, another
+split of responsibilities, another place for the boundary. A point fix inside
+the first shape is not a second candidate. When the plan has none, sketch one
+in five lines (types and signatures, bodies `not implemented`) and record it
+as the alternative. Compare the candidates on interface depth: how much
+behavior and policy each hides behind how small a public surface, and prefer
+the one that hides more behind less. A deep module is not a deep call chain:
+the chain scatters the understanding across layers, the module concentrates
+it behind one interface.
+
+**The eight red flags.** Screen the chosen shape before Section 1 closes.
+Assume the next contributor is an agent that sees only the files it opened,
+copies the nearest example and takes the shortest path that compiles; prefer
+the design where a change that looks right from one file is right for the
+whole repo. A flag is a finding with a file or symbol and a reason to revise
+the shape, not a comment asking for care.
+
+1. **Shallow module.** A large interface over little hidden complexity:
+   several calls per operation, options that expose internal stages.
+2. **Information leakage.** One decision (a representation, a policy, a wire
+   or storage detail) lives in more than one module. Re-exported transport
+   types are leakage; parse external data into domain types at the boundary.
+3. **Temporal decomposition.** Modules split by execution order (load,
+   validate, transform, save) instead of by the knowledge they own.
+4. **Pass-through method.** A function that forwards the same arguments to
+   another with the same shape; remove it or move the responsibility.
+5. **Split ownership.** Two modules write the same state or each keep a copy;
+   an agent editing one cannot see the other. One owner per piece of state.
+6. **Two ways to do one task.** An agent copies whichever it meets first.
+   Keep one; move the callers and delete the rest in the same change.
+7. **Importable internals.** The shortest path that compiles imports them and
+   they become interface. Make an outside import fail the build.
+8. **Hand-synced list.** The same items in two places; an agent that sees one
+   list edits one. Derive the second, or fail the build when they disagree.
+
+Record under Architecture: both shapes, the pick, the depth argument for it,
+and each flag with its fix.
 
 ### 2. Code quality review
 Evaluate:
@@ -122,20 +149,21 @@ Before analyzing coverage, detect the project's test framework:
 
 ```bash
 setopt +o nomatch 2>/dev/null || true  # zsh compat
-# Detect project runtime (markers are evidence, not commands to run blind)
+# Runtime markers: evidence, not commands to run
 [ -f manage.py ] && echo "RUNTIME:python FRAMEWORK:django"
 { [ -f pyproject.toml ] || [ -f pytest.ini ] || [ -f tox.ini ] || [ -f setup.cfg ] || [ -f requirements.txt ]; } && echo "RUNTIME:python"
 { [ -f Gemfile ] || [ -f Rakefile ] || [ -f .rspec ]; } && echo "RUNTIME:ruby"
 [ -f package.json ] && echo "RUNTIME:node"
 [ -f go.mod ] && echo "RUNTIME:go"
 [ -f Cargo.toml ] && echo "RUNTIME:rust"
+[ -f pubspec.yaml ] && echo "RUNTIME:dart"
 [ -f pom.xml ] && echo "RUNTIME:jvm BUILD:maven"
 { [ -f build.gradle ] || [ -f build.gradle.kts ]; } && echo "RUNTIME:jvm BUILD:gradle"
-# Check for existing test infrastructure — config files, scripts, AND test files
-ls jest.config.* vitest.config.* playwright.config.* cypress.config.* .rspec pytest.ini tox.ini phpunit.xml 2>/dev/null
+# Test infra: configs, scripts, test files
+ls jest.config.* vitest.config.* playwright.config.* cypress.config.* .rspec pytest.ini tox.ini phpunit.xml dart_test.yaml 2>/dev/null
 [ -f package.json ] && grep -q '"test"[[:space:]]*:' package.json && echo "SCRIPT:package.json test"
 [ -f Makefile ] && grep -qE '^(test|check):' Makefile && echo "TARGET:make test"
-git ls-files | grep -cE '(^|/)(tests?|spec|__tests__)/|(^|/)tests?\.py$|(^|/)test_[^/]+\.py$|_test\.(go|py|rb|ts|js|exs)$|\.(test|spec)\.[jt]sx?$|_spec\.rb$|Test\.(java|kt)$' | sed 's/^/TESTFILES:/'
+git ls-files | grep -cE '(^|/)(tests?|spec|__tests__)/|(^|/)tests?\.py$|(^|/)test_[^/]+\.py$|_test\.(go|py|rb|ts|js|exs|dart)$|\.(test|spec)\.[jt]sx?$|_spec\.rb$|Test\.(java|kt)$' | sed 's/^/TESTFILES:/'
 ```
 
 3. **If no framework detected:** State that the framework is unknown; continue the diagram and planned assertions. If proposing a new framework, settle that choice through Decision procedure in Test step 5. Reuse an exact prior approval; with no selection proposed, ask no framework question. Do not install a framework or write the proposed tests during this review.
@@ -153,7 +181,7 @@ Test step 2 adds user flows. Future paths remain proposals, not runnable code.
 
 Read the plan document. For each new feature, service, endpoint, or component described, trace how data will flow through the code — don't just list planned functions, actually follow the planned execution:
 
-1. **Read the plan.** For each planned component, understand what it does and how it connects to existing code. When grounded in concrete source and test files, read them in a dedicated tool call before drawing the diagram. Do not mix diff, grep, package/config, git, or commentary into that read; use separate calls for context. Base the diagram on that read.
+1. **Read the plan.** For each planned component, see how it connects to existing code. When grounded in concrete source and test files, read them in a dedicated tool call before drawing the diagram (`cat -n src/f && echo -- && cat -n test/f`). Do not mix diff, grep, config, git or commentary into that read; use separate calls for context. Base the diagram on that read.
 2. **Trace data flow.** Starting from each entry point (route handler, exported function, event listener, component render), follow the data through every branch:
    - Where does input come from? (request params, props, database, API call)
    - What transforms it? (validation, mapping, computation)
@@ -166,13 +194,13 @@ Read the plan document. For each new feature, service, endpoint, or component de
    - Every call to another function (trace into it — does IT have untested branches?)
    - Every edge: what happens with null input? Empty array? Invalid type?
 
-This is the critical step — you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs a test.
+This is the critical step — you're building a map of every line of code that can execute differently based on input. Every branch in this diagram needs coverage that would catch a real regression; the test value bar below decides whether that is a new test, an extension of an existing one, or already covered.
 
 **Step 2. Map user flows, interactions, and error states:**
 
 Code coverage isn't enough — you need to cover how real users interact with the selected target. For each existing or proposed feature, think through:
 
-- **User flows:** What sequence of actions does a user take that touches this code? Map the full journey (e.g., "user clicks 'Pay' → form validates → API call → success/failure screen"). Each step in the journey needs a test.
+- **User flows:** What sequence of actions does a user take that touches this code? Map the full journey (e.g., "user clicks 'Pay' → form validates → API call → success/failure screen"). Each step in the journey needs coverage.
 - **Interaction edge cases:** What happens when the user does something unexpected?
   - Double-click/rapid resubmit
   - Navigate away mid-operation (back button, close tab, click another link)
@@ -211,12 +239,12 @@ Quality scoring rubric:
 
 A test that breaks under a behavior-preserving refactor asserts implementation: rewrite it at the owning boundary, unless exact output is the declared contract (goldens, prompt bytes, wire formats).
 
-Value card: `Value: protects=<...>; fails_when=<...>; why_new=<...>; seam=none` (seam: `none` or its name); each field at most 160 UTF-8 bytes here (clamp to 157 plus `...`; JSON keeps full values). One card per Critical Path and Edge Case in the Test Plan Artifact. A missing upstream card never blocks: derive it; ignore unknown fields.
+Value card: `Value: protects=<...>; fails_when=<...>; why_new=<...>; seam=none; no_claim=<...>` (seam: `none` or its name; `no_claim`: one sentence on what green does not prove and which fixtures or mocks stand in for what, e.g. `no_claim=provider acceptance (mocked provider; unit only)` or `no_claim=none beyond protects`; it never waives a required live check); each field at most 160 UTF-8 bytes here (clamp to 157 plus `...`; written JSON keeps full values). One card per Critical Path and Edge Case in the Test Plan Artifact. A missing upstream card never blocks: derive it; ignore unknown fields.
 
-Example: Value: protects=refundPayment rejects an empty reason; fails_when=the reason guard is removed or inverted; why_new=billing.test.ts covers processPayment only; seam=none
+Example: Value: protects=refundPayment rejects an empty reason; fails_when=the reason guard is removed or inverted; why_new=billing.test.ts covers processPayment only; seam=none; no_claim=provider acceptance (mocked provider; unit only)
 Rejected (covered_elsewhere): "checkout renders"; checkout.e2e.ts:15 covers it, so extend that test.
 
-Weak tests (★ smoke/existence/trivial, gate-failing or unrated) never count as coverage. X = paths with a ★★/★★★ test / total paths (value-weighted; the gate uses X); Y = paths with any test / total paths. /ship computes them; here every proposed test needs a card.
+Weak tests (★ smoke/existence/trivial, gate-failing or unrated) never count as coverage. X = paths with a ★★/★★★ test / total paths (value-weighted; the gate uses X); Y = paths with any test / total paths. /gstack-ship computes them; here every proposed test needs a card.
 
 Retention bar: keep a test that independently enforces a public API, protocol, config, migration, storage, security, platform, default, prompt-byte, generated-output (golden), package, release or architecture contract; static or slow is no reason to delete.
 
@@ -224,20 +252,22 @@ Retention bar: keep a test that independently enforces a public API, protocol, c
 
 When checking each branch, also determine whether a unit test or E2E/integration test is the right tool:
 
-**RECOMMEND E2E (mark as [→E2E] in the diagram):**
-- Common user flow spanning 3+ components/services (e.g., signup → verify email → first login)
-- Integration point where mocking hides real failures (e.g., API → queue → worker → DB)
-- Auth/payment/data-destruction flows — too important to trust unit tests alone
+**RECOMMEND HEADLESS E2E (mark as [→E2E] (headless) on the diagram branch row):**
+- Multi-service API, webhook, CLI, RPC, or worker flows where mocking hides real failures (e.g., API → webhook → queue → worker → DB, or Stripe/Slack/GitHub/OAuth boundaries)
+- Auth, payment, or data-destruction contracts with observable external-boundary guarantees (e.g., "at-most-once Stripe debit", "zero messages sent without consent")
+- Drive the app programmatically against contract-backed local twins (official local simulators like `stripe-mock`, OpenAPI/Pact/WireMock stubs, or ephemeral-port `127.0.0.1:0` twins; if the optional `/digital-twin` skill is installed in your gstack setup, follow it — Core-only installs can opt in with `--add-include digital-twin` when supported by gstack's installer — otherwise stand up the local twin directly without running project-local setup scripts)
+
+**RECOMMEND BROWSER E2E (mark as [→E2E] (browser) on the diagram branch row):**
+- Multi-step UI flows where browser rendering, DOM interaction, or navigation is the contract (e.g., signup → verify → checkout UI, double-click submit); reserve Playwright/Cypress/Capybara for UI journeys
 
 **RECOMMEND EVAL (mark as [→EVAL] in the diagram):**
 - Critical LLM call that needs a quality eval (e.g., prompt change → test output still meets quality bar)
 - Changes to prompt templates, system instructions, or tool definitions
 
-**STICK WITH UNIT TESTS:**
-- Pure function with clear inputs/outputs
-- Internal helper with no side effects
-- Edge case of a single function (null input, empty array)
-- Obscure/rare flow that isn't customer-facing
+**STICK WITH FAST BEHAVIOR / INVARIANT UNIT TESTS:**
+- Parsers, serializers, and pure functions with clear inputs/outputs
+- Auth/privacy boundaries, security guards, state machines, concurrency/races, storage invariants, and observable external-boundary assertions
+- Single-function edge cases (null input, empty array) — never post-hoc internal white-box mock choreography asserting private helper call counts or sequences
 
 #### REGRESSION RULE (mandatory)
 
@@ -257,17 +287,17 @@ Include BOTH code paths and user flows in the same diagram. Mark E2E-worthy and 
 CODE PATHS                                            USER FLOWS
 [+] src/services/billing.ts                           [+] Payment checkout
   ├── processPayment()                                  ├── [★★★ TESTED] Complete purchase — checkout.e2e.ts:15
-  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] Double-click submit
-  │   ├── [GAP]         Network timeout                 └── [GAP]        Navigate away mid-payment
-  │   └── [GAP]         Invalid currency
+  │   ├── [★★★ TESTED] happy + declined + timeout      ├── [GAP] [→E2E] (browser) Double-click submit
+  │   ├── [GAP]         Network timeout                 ├── [GAP] [→E2E] (headless) Webhook retry → order sync
+  │   └── [GAP]         Invalid currency                └── [GAP]        Navigate away mid-payment
   └── refundPayment()                                 [+] Error states
       ├── [★★  TESTED] Full refund — :89                ├── [★★  TESTED] Card declined message
       └── [★   TESTED] Partial (non-throw only) — :101  └── [GAP]        Network timeout UX
 
 LLM integration: [GAP] [→EVAL] Prompt template change — needs eval test
 
-COVERAGE: 5/13 paths tested (38%)  |  Code paths: 3/5 (60%)  |  User flows: 2/8 (25%)
-QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 8 (2 E2E, 1 eval)
+COVERAGE: 5/12 paths tested (42%)  |  Code paths: 3/5 (60%)  |  User flows: 2/6 (33%)
+QUALITY: ★★★:2 ★★:2 ★:1  |  GAPS: 7 (2 E2E, 1 eval)
 ```
 
 Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke check
@@ -275,7 +305,9 @@ Legend: ★★★ behavior + edge + error  |  ★★ happy path  |  ★ smoke ch
 
 Avoid bare `[ ]` or `[x]` in diagrams unless the block includes
 `Legend: [x] tested | [ ] no test`. Prefer `[GAP]`, `[★★ TESTED]`,
-`[→E2E]`, `[→EVAL]`; keep user-flow markers off code-path rows.
+`[→E2E]`, `[→EVAL]`; keep user-flow markers off code-path rows and keep
+`(headless)` / `(browser)` qualifiers on diagram branch rows only (leave the
+Legend line unchanged).
 
 **Fast path:** All paths covered → "Test review: All new code paths have test coverage ✓" Still check LLM/eval scope and produce the Test Plan Artifact below.
 
@@ -288,7 +320,7 @@ For LLM/prompt changes: check the "Prompt/LLM changes" file patterns listed in C
 Collect the requirements for each GAP and the LLM/eval scope above. Carry forward required proof of approved behavior. Mark new contracts and optional depth choices pending until the decision gate below resolves them. For every proposed test, specify:
 - What test file to create (match existing naming conventions)
 - What the test should assert (specific inputs → expected outputs/behavior)
-- Whether it's a unit test, E2E test, or eval (use the decision matrix)
+- Whether it's a fast behavior/invariant unit test, headless programmatic E2E test (with contract-backed local twin), browser E2E test, or eval (use the decision matrix)
 - Its value card (test value bar above)
 - For regression risks: flag as **CRITICAL** and name the behavior to protect
 
@@ -296,26 +328,32 @@ A proposal that fails the value bar becomes "extend <existing test>" or is dropp
 
 Run the decision gate for this section's new or reopened choices. **STOP for each pending decision.** Wait for its answer before applying that remedy, moving to the next section or calling ExitPlanMode.
 
-When these test and eval choices are resolved, write the Test Plan Artifact below. Its approved requirements should be specific enough to implement alongside the feature code.
+Then write the Test Plan Artifact below, even while some choices are still unanswered (for example in a non-interactive run). Its approved requirements should be specific enough to implement alongside the feature code.
 
 #### Test Plan Artifact
 
-After resolving the Test review decisions, record the approved test requirements in an artifact for `/qa` and `/qa-only`. List any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
+After the Test review decision gate, record the approved test requirements in an artifact for `/qa` and `/qa-only`. Write it even when choices are still pending; list any unresolved choices separately as pending, not required implementation. Update this artifact if later approved decisions change the tests. Use the Review record and write policy above.
 
 ```bash
-eval "$(~/.claude/skills/gstack/bin/gstack-slug 2>/dev/null)" && mkdir -p ~/.gstack/projects/$SLUG  # sets SLUG and BRANCH
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null)
+RAW_BRANCH=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+BRANCH_SOURCE="git-raw"; [ -n "$RAW_BRANCH" ] || { RAW_BRANCH="$BRANCH"; BRANCH_SOURCE="unverified"; }
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"  # sets SLUG and BRANCH
 TEST_PLAN_USER=$(whoami)
 DATETIME=$(date +%Y%m%d-%H%M%S)
+echo "BRANCH_SLUG=$BRANCH RAW_BRANCH=$RAW_BRANCH BRANCH_SOURCE=$BRANCH_SOURCE"
 ```
 
-Use `SLUG` and the sanitized `BRANCH` from gstack-slug, `TEST_PLAN_USER` for {user}, and `DATETIME` for {datetime}. Set {date} to today. Read the local origin URL with `git remote get-url origin` and use its owner/repo; without an origin, write `local-only`. No network request is needed.
+Use `SLUG` and the sanitized `BRANCH` from gstack-slug for the filename, `TEST_PLAN_USER` for {user}, and `DATETIME` for {datetime}. Set `Branch:` to raw `RAW_BRANCH` (preserving slashes like `feature/cart`) separately from the filename slug so `gstack-test-plan-find` ranks exact matches cleanly. Set {date} to today. Read the local origin URL with `git remote get-url origin` and use its owner/repo; without an origin, write `local-only`. No network request is needed.
 
-Write to `~/.gstack/projects/{slug}/{user}-{branch}-eng-review-test-plan-{datetime}.md`:
+Write to `<PROJECT_DIR>/{user}-{branch}-eng-review-test-plan-{datetime}.md` (`PROJECT_DIR` printed above):
 
 ```markdown
 # Test Plan
 Generated by /plan-eng-review on {date}
-Branch: {branch}
+Branch: {RAW_BRANCH}
+Branch-Source: {BRANCH_SOURCE}
 Repo: {owner/repo}
 
 ## Affected Pages/Routes
@@ -329,7 +367,7 @@ Repo: {owner/repo}
 
 ## Critical Paths
 - {end-to-end flow that must work}
-  Value: protects={...}; fails_when={...}; why_new={...}; seam=none
+  Value: protects={...}; fails_when={...}; why_new={...}; seam=none; no_claim={...}
 
 ## Tests to Retire
 - {existing test made obsolete by this plan and why, or none}
@@ -351,6 +389,11 @@ Evaluate:
 * Caching opportunities.
 * Slow or complex paths.
 
+On per-request or looped paths, check queries in loops, unbounded
+queries or caches, missing indexes, whole-file loads and blocking calls without
+timeouts. Give each finding's scale (rows, requests/s, bytes) or mark it
+unknown; never invent benchmarks.
+
 <!-- Canonical source: plan-eng-review/sections/review-sections.md.tmpl | ### Failure modes -->
 ### Failure modes
 For each new diagrammed path, name a realistic production failure, its test/error
@@ -360,36 +403,94 @@ If any failure mode has no test AND no error handling AND would be silent, flag 
 
 <!-- Canonical source: review/SKILL.md.tmpl | ## Step 2: Read the checklist -->
 ## Step 2: Read the checklist
+Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE);`references/blocker-gate.md`, `references/secondary-flows.md`
 
-Read `~/.claude/skills/gstack/review/checklist.md`.
+<!-- Canonical source: review/sections/full-workflow.md.tmpl | Apply both checklist passes in order -->
+Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
+Any verified concrete behavioral defect with an on-disk `path:line`, concrete reachable trigger, and concrete failure mechanism (wrong output/return value, crash/unhandled error, race/TOCTOU, data/state corruption or loss, skipped auth/guard/validation/safety check, resource/process leak, broken API/CLI contract, or silent regression) MUST be `CRITICAL` — never downgrade a verified behavioral bug to `INFORMATIONAL` out of caution.
+`INFORMATIONAL` is strictly for non-defect observations (style, naming, refactoring preferences, docs/comment polish, nice-to-have tests when production code works, or speculative hardening for unreachable states) and never earns another pass. Never mark speculative "consider adding", style nits, or unanchored claims `CRITICAL`, and run `gstack-review-precision gate` whenever `CRITICAL >= 1` (JSONL fields: `path`, `line`, `severity`, `summary`, `quote`, `trigger`, `executionTrace`, `caller_guard_checked: true`, `confidence`). `NO FINDINGS` is a complete result from any reviewer.
 
-**If the file cannot be read, STOP and report the error.** Do not proceed without the checklist.
+**Non-blocking Simplification Lens (`INFORMATIONAL`, `advisory:true` — never `CRITICAL`, ASK-only in Fix-First):**
+1. **Scope creep:** Did the diff touch files or add helpers/fallbacks/knobs outside the task's actual requirement?
+2. **Moving parts:** Can a newly added wrapper, abstraction, or redundant state be inlined or deleted without losing behavior or test coverage?
+3. **Complexity hotspot (optional deterministic check):** If a modified function exceeds cyclomatic complexity 10 (or grows sharply in nesting/branching), note `path:line` and CC so the author can split or simplify cleanly — zero blocking power; always emit with `advisory:true` so Step 5a keeps it ASK-only and never auto-applies optional refactors.
 
----
+**Sideways sweep (every finding; reads code OUTSIDE the diff).** Grep the finding's pattern at every other ingress, command and call site, Read each match and rate severity on the worst sibling; a new enum value, status, tier or type constant is traced through every consumer the same way (checklist: Sideways sweep). Data loss, a trust-boundary violation or uncapped spend is forced CRITICAL: no lane, specialist, dedup or saved decision downgrades it. Keep findings anchored to changed code.
 
-<!-- Canonical source: review/SKILL.md.tmpl | Apply both checklist passes in order: -->
-Apply both checklist passes in order: CRITICAL, then INFORMATIONAL. Respect its suppressions.
-
-**Enum & Value Completeness requires reading code OUTSIDE the diff.** When the diff introduces a new enum value, status, tier, or type constant, use Grep to find all files that reference sibling values, then Read those files to check if the new value is handled. Shared-code analysis also requires reading related callers outside the diff; keep findings anchored to changed code.
+**Gate Integrity reads Step 3.5's listing.** Carry the `GATE_SUMMARY:` line and every
+read-level hunk (`[<id>] <tag> <path> @<hunk>`) into the checklist's Gate Integrity
+category: read each hunk in the diff with its one question, keep groups as one
+finding, and record `gate` (the RH tag) and `gate_id` (the tool's id) on each gate
+finding. A partial or UNAVAILABLE scan is missing coverage for this category, never
+a clean result. Gate findings are ASK in Step 5 however mechanical the revert
+looks. A test-only flake fix (timeout, retry, looser assertion, skip) states `P(fail | regression)` before and after, from a forced probe; without both numbers it is RH-15.
 
 **Search-before-recommending:** Research proposed fixes through Aside, especially
-concurrency, caching, auth and framework behavior:
-- Check current best practice for the installed framework version.
-- Look for a newer built-in before proposing a workaround.
-- Verify API signatures against current docs.
+concurrency, caching, auth and framework behavior: current best practice for the
+installed version, built-ins that replace a workaround, and current API signatures.
 
-```bash
-_EG="$HOME/.claude/skills/gstack/bin/gstack-egress-lib.sh"; [ -r "$_EG" ] && . "$_EG"; _aside_exec() { if command -v _gstack_egress_run >/dev/null 2>&1; then _gstack_egress_run open aside-agent aside.com aside-exec "user invoked this skill" --no-payload aside exec "$@"; else aside exec "$@"; fi; }
-_aside_exec "Search the web for {framework} {version} {pattern} current best practice and whether a built-in replaces it. Read-only: do not sign in, submit, or change anything. Reply with up to 5 bullets, each with its source URL, then stop."
-```
+Prompt file text (write and send it with the Web research runs in the Aside blocks above): `{framework} {version} {pattern} current best practice and whether a built-in replaces it. Reply with up to 5 bullets, each with its source URL.`
 
 Without Aside `READY`, use WebSearch if available; with neither, disclose the gap
-and use existing knowledge.
+and use existing knowledge. Research runs alongside specialist dispatch.
 
+### Shared-code opportunities (core pass)
+Evaluate duplicated helpers and advisory reuse rules in `sections/shared-code-reuse.md`.
+
+Use CRITICAL/INFORMATIONAL labels in the finding format.
+Step 5.8 combines these finding lines with the checklist's action groups.
+
+## Confidence Calibration
+
+Verify evidence first, then score every finding (1-10) and apply its display rule.
+
+### Pre-emit verification gate
+
+1. **Quote the specific code line:** file:line and verbatim text. For a missing field,
+   quote its class definition; for a nullable value, its initialization; for a race, both sides.
+2. For framework-generated symbols, read and quote their generating metaclass,
+   descriptor, ORM Meta block, migration, decorator or schema. Missing literal
+   names in the class body or grep results do not prove absence.
+3. **If you cannot quote the motivating line(s), the finding is unverified.**
+   Force its confidence to 4-5: use 4 for appendix-only reporting, or 5 only when
+   the finding belongs in the main report with the medium-confidence caveat below.
+   Never invent speculative confidence 7+.
+
+| Score | Meaning | Display rule |
+|-------|---------|-------------|
+| 9-10 | Specific code verifies a concrete bug or defect. | Show normally |
+| 7-8 | High-confidence pattern match; very likely correct. | Show normally |
+| 5-6 | Moderate; could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
+| 3-4 | Suspicious but may be fine. | Suppress from main report. Include in appendix only. |
+| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide failure); label it CRITICAL and explicitly speculative. |
+
+**Finding format:**
+
+`[CRITICAL|INFORMATIONAL] (confidence: N/10) file:line — description`
+
+Example:
+`[CRITICAL] (confidence: 9/10) user.rb:42 — SQL injection via string interpolation`
+
+**Calibration learning:** If the user confirms a reported finding scored < 7 is
+real, log it per Operational Self-Improvement.
+
+### TODOS cross-reference
+
+If root `TODOS.md` exists, report closed items as "This PR addresses TODO: <title>".
+Flag new TODOs as informational and cite related items; otherwise skip silently.
+
+### Documentation staleness check
+
+Read root `.md` files. When changed code affects a documented feature or workflow
+but its doc was not updated, flag an INFORMATIONAL finding naming the file and
+affected behavior. Propose `/document-release` for the parent's decision, never a
+critical finding or another writer during collection. Skip silently if no docs exist.
+
+<!-- Canonical source: review/sections/shared-code-reuse.md.tmpl | ### Shared-code opportunities (core pass) -->
 ### Shared-code opportunities (core pass)
 
 Run this check on every diff, including fewer than 50 changed lines and hosts without Review Army:
-1. Read the changed code and related unchanged callers using the rubric below. Do not run the standalone history/PR sweep or impose candidate quotas.
+1. Read the changed code and related unchanged callers using the rubric below; no standalone history/PR sweep, no candidate quotas.
 2. Require at least one verified authored location changed in this diff and at least two actual authored source locations needing the shared behavior. Added or uncommitted source qualifies; invented future callers do not.
 3. Trace generated copies to authored templates/resolvers. Exclude generated and third-party copies from evidence and savings.
 
@@ -432,61 +533,9 @@ The core pass owns optional extraction advice. Zero proposals is valid; prefer a
 
 ```bash
 GSTACK_SHARED_LIB=~/.claude/skills/gstack/lib/review-evidence.ts
-bun -e 'const { sharedLibsFingerprint } = await import(process.argv[1]); const value = sharedLibsFingerprint(JSON.parse(await Bun.stdin.text())); if (!value) process.exit(1); console.log(value);' "$GSTACK_SHARED_LIB" <<'GSTACK_SHARED_LIBS_JSON'
+bun --no-env-file --config=/dev/null -e 'const { sharedLibsFingerprint } = await import(process.argv[1]); const value = sharedLibsFingerprint(JSON.parse(await Bun.stdin.text())); if (!value) process.exit(1); console.log(value);' "$GSTACK_SHARED_LIB" <<'GSTACK_SHARED_LIBS_JSON'
 {"evidence_paths":["src/caller-a.ts","src/caller-b.ts"],"helper_target":{"path":"src/shared.ts","symbol":"sharedHelper"}}
 GSTACK_SHARED_LIBS_JSON
 ```
 
 Use the returned fingerprint; malformed/missing metadata requires revalidation. Real defects follow Fix-First independently: advice or a prior Skip cannot suppress, downgrade or replace them, even with a shared supplied fingerprint.
-
-Core findings use the confidence gates below; Step 4.6 applies its specialist gates.
-Use CRITICAL/INFORMATIONAL labels in the finding format.
-Step 5.8 combines these finding lines with the checklist's action groups.
-
-## Confidence Calibration
-
-Verify evidence first, then score every finding (1-10) and apply its display rule.
-
-### Pre-emit verification gate
-
-1. **Quote the specific code line:** file:line and verbatim text. For a missing field,
-   quote its class definition; for a nullable value, its initialization; for a race, both sides.
-2. For framework-generated symbols, read and quote their generating metaclass,
-   descriptor, ORM Meta block, migration, decorator or schema. Missing literal
-   names in the class body or grep results do not prove absence.
-3. **If you cannot quote the motivating line(s), the finding is unverified.**
-   Force its confidence to 4-5: use 4 for appendix-only reporting, or 5 only when
-   the finding belongs in the main report with the medium-confidence caveat below.
-   Never invent speculative confidence 7+.
-
-| Score | Meaning | Display rule |
-|-------|---------|-------------|
-| 9-10 | Specific code verifies a concrete bug or exploit. | Show normally |
-| 7-8 | High-confidence pattern match; very likely correct. | Show normally |
-| 5-6 | Moderate; could be a false positive. | Show with caveat: "Medium confidence, verify this is actually an issue" |
-| 3-4 | Suspicious but may be fine. | Suppress from main report. Include in appendix only. |
-| 1-2 | Speculation. | Only report a suspected release-blocking catastrophe (widespread data loss, total outage or system-wide compromise); label it CRITICAL and explicitly speculative. |
-
-**Finding format:**
-
-`[CRITICAL|INFORMATIONAL] (confidence: N/10) file:line — description`
-
-Example:
-`[CRITICAL] (confidence: 9/10) user.rb:42 — SQL injection via string interpolation`
-
-**Calibration learning:** If the user confirms a reported finding scored < 7 is
-real, log the corrected pattern as a learning.
-
-### TODOS cross-reference
-
-If root `TODOS.md` exists, report closed items as "This PR addresses TODO: <title>".
-Flag new TODOs as informational and cite related items. Otherwise skip silently.
-
-### Documentation staleness check
-
-Read root `.md` files. When changed code affects a documented feature or workflow
-but its doc was not updated, flag an INFORMATIONAL finding naming the file and
-affected behavior. Propose `/document-release` for the parent's decision, never a
-critical finding or another writer during collection. Skip silently if no docs exist.
-
----

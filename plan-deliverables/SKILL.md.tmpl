@@ -5,15 +5,13 @@ interactive: true
 version: 1.2.0
 description: |
   Turn an approved design/plan into per-milestone acceptance criteria, each
-  measurable and paired with the specific check that validates it (the
-  deliverable). Bridges the gap between office-hours and the plan reviews:
+  measurable and paired with the check that validates it (the deliverable). Bridges the gap between office-hours and the plan reviews:
   /autobuilder-loop already reads per-milestone {next_milestone,
   acceptance_criteria} from the plan on disk, but nothing upstream authors that
   field — this skill does. Use when asked to "define acceptance criteria",
   "define deliverables", "definition of done", or "bake in success criteria"
-  for a plan. Proactively suggest after /office-hours and before the plan
-  reviews / before coding — so every milestone has a testable definition of
-  done before a line of code is written. (gstack)
+  for a plan. Fits after /office-hours and before the plan reviews or coding,
+  so every milestone has a testable definition of done first. (gstack)
 voice-triggers:
   - "acceptance criteria"
   - "define deliverables"
@@ -94,25 +92,18 @@ argument override; otherwise derive the slug and take the newest design doc **on
 branch** (then, only as a fallback, any design doc for the slug):
 
 ```bash
-setopt +o nomatch 2>/dev/null || true  # zsh compat
-SLUG=$(~/.claude/skills/gstack/browse/bin/remote-slug 2>/dev/null || basename "$(git rev-parse --show-toplevel 2>/dev/null || pwd)")
-# Reliable fallback: keep the git call and the tr transform on separate lines so a
-# failed `git` yields "no-branch" (a piped `... | tr ... || echo` would exit 0 on tr
-# and never fall back, leaving BRANCH empty).
-BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo no-branch)
-BRANCH=$(printf '%s' "$BRANCH" | tr '/' '-')
-DESIGN=$(ls -t "$HOME/.gstack/projects/$SLUG/"*-"$BRANCH"-design-*.md 2>/dev/null | head -1)
-if [ -z "$DESIGN" ]; then
-  DESIGN=$(ls -t "$HOME/.gstack/projects/$SLUG/"*-design-*.md 2>/dev/null | head -1)
-  [ -n "$DESIGN" ] && echo "BRANCH_FALLBACK: no design doc for branch '$BRANCH'; newest for slug is: $DESIGN"
-fi
+SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null || true)
+BRANCH=$(~/.claude/skills/gstack/bin/gstack-slug --get BRANCH 2>/dev/null || echo no-branch)
+GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+# Exact branch match first; a fallback to another branch's doc is disclosed on stderr.
+DESIGN=$(~/.claude/skills/gstack/bin/gstack-design-doc-find "$SLUG" "$BRANCH")
 [ -n "$DESIGN" ] && echo "DESIGN_DOC: $DESIGN" || echo "NO_DESIGN_DOC"
 ```
 
 - **Explicit `@path`:** if the user passed one, validate it before use — it must exist,
   be readable, and be a `.md` file (`[ -r "$path" ] && case "$path" in *.md) ;; *) reject ;; esac`).
   If invalid, stop with a clear error; do NOT silently fall through to `$DESIGN`.
-- **`BRANCH_FALLBACK` printed:** the doc belongs to a different branch. Tell the user
+- **`Design doc found (from branch …)` on stderr:** the doc belongs to a different branch. Tell the user
   which doc was found and **confirm it's the intended plan before editing it** — never
   silently operationalize another feature's plan.
 - **`DESIGN_DOC` found:** Read it. It is the source of truth for the problem,
@@ -305,12 +296,12 @@ else
     if [ "$_iso" = none ]; then   # the unsandboxed attempt ran: re-fingerprint the checkout
       _snapa=$(_gstack_codex_timeout_wrapper 60 ~/.claude/skills/gstack/bin/gstack-lane _snapshot "$_snapf" "$_REPO_ROOT" < /dev/null 2>/dev/null) || _snapa=SNAPSHOT-FAILED
       if [ "$_snapa" != "$_snapb" ]; then
-        rm -f "$GROK_GAP"
+        rm "$GROK_GAP" 2>/dev/null || true
         echo "grok=tainted (the checkout $_REPO_ROOT changed, or could not be re-fingerprinted, during the unsandboxed attempt) - grok output DISCARDED" >> "$GAP_STATUS"
         echo "WARNING: grok gap-check TAINTED - the unsandboxed grok attempt changed $_REPO_ROOT (or it could not be re-fingerprinted); its output was discarded. Inspect the checkout (git status, .git/hooks, .git/config) before continuing." >&2
       fi
     fi
-    [ -n "$_snapf" ] && rm -f "$_snapf"
+    [ -n "$_snapf" ] && { rm "$_snapf" 2>/dev/null || true; }
     case "$_cwd" in .|'') ;; *) rm -rf "$_cwd" ;; esac
   ) &
   GPID=$!
@@ -318,7 +309,7 @@ else
   echo "=== CODEX ==="; cat "$CODEX_GAP" 2>/dev/null; echo "=== GROK ==="; cat "$GROK_GAP" 2>/dev/null
   echo "=== SHELL STATUS (from the shell, not model output) ==="; cat "$GAP_STATUS" 2>/dev/null
 fi
-rm -f "$GAP_PROMPT_FILE" "$CODEX_GAP" "$GROK_GAP" "$TMPERR" "$TMPERR_GROK" "$GAP_STATUS"   # these hold plan content — always clean up
+rm "$GAP_PROMPT_FILE" "$CODEX_GAP" "$GROK_GAP" "$TMPERR" "$TMPERR_GROK" "$GAP_STATUS" 2>/dev/null || true   # these hold plan content — always clean up
 ```
 
 **Error handling (both models):** all failures are non-blocking. Read `*_rc=` / `effort=` /

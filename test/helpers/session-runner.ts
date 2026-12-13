@@ -16,10 +16,12 @@ import { getProjectEvalDir } from './eval-store';
 import { hermeticChildEnv, isHermeticEnabled } from './hermetic-env';
 import { killProcessGroup } from '../../scripts/test-strict-output';
 import { resolveEvalModel } from '../../lib/eval-model';
+import { SessionObserver, appendSessionLedger, sessionKey, type SessionEnd } from './session-ledger';
+import { resolveEvalHost } from './e2e-hosts';
+import type { CodexTokenUsage } from './codex-session-runner';
 
 const GSTACK_DEV_DIR = path.join(os.homedir(), '.gstack-dev');
 const HEARTBEAT_PATH = path.join(GSTACK_DEV_DIR, 'e2e-live.json'); // heartbeat stays global
-const PROJECT_DIR = path.dirname(getProjectEvalDir()); // ~/.gstack/projects/$SLUG/
 
 /** Sanitize test name for use as filename: strip leading slashes, replace / with - */
 export function sanitizeTestName(name: string): string {
@@ -55,6 +57,12 @@ export interface SkillTestResult {
   firstResponseMs: number;
   /** Peak latency between consecutive tool calls, in ms */
   maxInterTurnMs: number;
+  /** Codex host: token classes behind costEstimate.estimatedCost. */
+  tokenUsage?: CodexTokenUsage;
+  /** Codex host: false when the session completed no turn or its model has no price row. */
+  costKnown?: boolean;
+  /** runSkillTest's testName: the registered case id the session ledger names, which recordE2E binds the record's cost to. */
+  testName?: string;
 }
 
 /** Local default startup grace: 90s covers observed API queue latency
@@ -75,6 +83,55 @@ const BROWSE_ERROR_PATTERNS = [
   /Server failed to start/,
   /no such file or directory.*\bbrowse(?:\.exe)?(?=$|[\s'":),])/i,
 ];
+
+/** First match of each browse failure pattern in tool output plus stderr. */
+export function scanBrowseErrors(text: string): string[] {
+  return BROWSE_ERROR_PATTERNS.flatMap(pattern => {
+    const match = text.match(pattern);
+    return match ? [match[0].slice(0, 200)] : [];
+  });
+}
+
+/**
+ * True when a Bash `goto` reached exactly this URL: it printed browse's success line for the URL with a 2xx status, or
+ * it sent its stdout to /dev/null (`$B goto "<url>" >/dev/null && $B html`) and the call proves it exited 0. That proof
+ * is a call that did not fail (no leading `Exit code N` or tool error, no `Error` or `net::ERR_` line) where no `||`
+ * directly before the goto's pipeline could skip it and every command after the goto is joined by `&&`, so none of them ran
+ * unless it succeeded. Only a file:// URL qualifies: goto exits 0 on any HTTP status, so exit 0 proves no 2xx load of
+ * an http URL. The goto's target must be the URL
+ * itself, or `$PWD`/`${PWD}` under a known working directory (`cwd`, followed through literal `cd <path>` commands in
+ * call order; any other `cd` makes it unknown). The goto must be the segment's own browse command (`$B goto`,
+ * `${B} goto` or `<path>/browse goto`), not text inside another command.
+ */
+export function browseNavigatedTo(toolCalls: Array<{ tool: string; input: any; output: string }>, url: string, cwd?: string): boolean {
+  let pwd = cwd;
+  for (const call of toolCalls) {
+    if (call.tool !== 'Bash') continue;
+    const command = String(call.input?.command ?? '');
+    const output = String(call.output ?? '');
+    if (/\bgoto\b/.test(command) && output.split('\n').some(line => {
+      const match = line.trim().match(/^Navigated to (\S+) \((\d+)\)$/);
+      return match?.[1] === url && match[2]!.startsWith('2');
+    })) return true;
+    const failed = /^\s*(?:Exit code [1-9]|<tool_use_error>)/.test(output) || /^\s*Error\b|net::ERR_/m.test(output);
+    const parts = command.replace(/\\\n/g, ' ').replace(/(&&|\|\|)\s*\n/g, '$1 ').trim().split(/(&&|\|\||(?<![>&])&(?![>&])|[;|\n])/);
+    for (let i = 0; i < parts.length; i += 2) {
+      const segment = parts[i]!.trim();
+      const cd = segment.match(/^cd\s+(\S+)$/);
+      if (cd) pwd = /^\/[^$`'"]*$/.test(cd[1]!) ? cd[1] : undefined;
+      const goto = segment.match(/^(?:\w+=\S*\s+)*(?:"?\$\{?B\}?"?|\S*\bbrowse)\s+goto\s+("[^"]*"|'[^']*'|[^\s'"]+)(.*)$/);
+      if (failed || !goto || !url.startsWith('file://') || !/(?:^|\s)(?:1?>|&>)\s*\/dev\/null(?:\s|$)/.test(goto[2]!)) continue;
+      if (parts.slice(i + 1).some((separator, j) => j % 2 === 0 && separator !== '&&')) continue;
+      const before = parts.slice(0, i).filter((_, j) => j % 2 === 1);
+      if (before[before.findLastIndex(separator => separator !== '|')] === '||') continue;
+      const raw = goto[1]!;
+      const target = raw.startsWith("'") ? raw.slice(1, -1)
+        : (raw.startsWith('"') ? raw.slice(1, -1) : raw).replace(/\$\{PWD\}|\$PWD\b/g, () => pwd ?? '\u0000');
+      if (target === url) return true;
+    }
+  }
+  return false;
+}
 
 // --- Testable NDJSON parser ---
 
@@ -227,7 +284,9 @@ export async function runSkillTest(options: {
   allowedTools?: string[];
   /** Optional built-in tool availability. Omit to preserve the CLI defaults. */
   tools?: string[];
-  /** Opt-in public block timing/input-size diagnostics; never completion evidence. */
+  /** Keep public block timing/input-size diagnostics in the transcript; never completion evidence.
+   *  Partial messages always stream for the session ledger's liveness summary; without
+   *  this flag their rows are observed and dropped, so transcripts keep their size. */
   publicStreamDiagnostics?: boolean;
   timeout?: number;
   testName?: string;
@@ -254,6 +313,8 @@ export async function runSkillTest(options: {
   };
 }): Promise<SkillTestResult> {
   const startTime = Date.now();
+  const startMono = performance.now();
+  const observer = new SessionObserver(startMono);
   options.signal?.throwIfAborted();
   const {
     prompt,
@@ -293,16 +354,17 @@ Runner entry UTC: ${new Date(startTime).toISOString()}
 Hard deadline UTC: ${new Date(deadline).toISOString()}
 Completion reserve starts UTC: ${new Date(deadline - reserve).toISOString()}
 Setup, CLI startup and API queueing consume this same window; it never resets.
-Before source Reads and after each saved checkpoint, use Bash to run exactly \`date -u +%Y-%m-%dT%H:%M:%SZ\`. Compare that observed UTC time with the times above. When remaining time is at most ${reserve / 1000} seconds, prioritize the remaining required completion outputs and verification. No required content or gate may be skipped. If the clock read fails, report timing unavailable; do not invent remaining time or restart the deadline.`;
+Before source Reads, use Bash to run exactly \`date -u +%Y-%m-%dT%H:%M:%SZ\`. After each saved checkpoint, compare the latest evidence capture's printed completedAt with the times above; run that clock read again only when no capture has completed since your last clock read. When remaining time is at most ${reserve / 1000} seconds, prioritize the remaining required completion outputs and verification. No required content or gate may be skipped. If the clock read fails, report timing unavailable; do not invent remaining time or restart the deadline.`;
     systemPrompt = systemPrompt ? `${systemPrompt}\n\n${notice}` : notice;
   }
+  if (resolveEvalHost() === 'codex') return (await import('./codex-host-runner')).runCodexHostSkillTest({ ...options, appendSystemPrompt: systemPrompt, completionReserveMs: undefined });
 
   // Set up per-run log directory if runId is provided
   let runDir: string | null = null;
   const safeName = testName ? sanitizeTestName(testName) : null;
   if (runId) {
     try {
-      runDir = path.join(PROJECT_DIR, 'e2e-runs', runId);
+      runDir = path.join(path.dirname(getProjectEvalDir()), 'e2e-runs', runId);
       fs.mkdirSync(runDir, { recursive: true });
     } catch { /* non-fatal */ }
   }
@@ -323,7 +385,7 @@ Before source Reads and after each saved checkpoint, use Bash to run exactly \`d
   // only --tools removes unrelated built-ins such as Agent, Bash, and Skill.
   // Keep this opt-in: existing workflow evals intentionally use CLI defaults.
   if (options.tools !== undefined) args.push('--tools', options.tools.join(','));
-  if (options.publicStreamDiagnostics) args.push('--include-partial-messages');
+  args.push('--include-partial-messages');
   // Hermetic children get zero MCP servers (no --mcp-config is passed).
   // Gated on the same call-time check as the env scrub so EVALS_HERMETIC=0
   // restores operator MCP along with the operator env.
@@ -500,8 +562,9 @@ Before source Reads and after each saved checkpoint, use Bash to run exactly \`d
         buf = lines.pop() || '';
         for (const rawLine of lines) {
           if (!rawLine.trim()) continue;
-          const line = projectLine(rawLine);
-          collectedLines.push(line);
+          let raw: any;
+          try { raw = JSON.parse(rawLine); } catch { /* projected below */ }
+          observer.observe(raw, performance.now());
 
           // Track time to first NDJSON line (measures latency from spawn to first Claude response)
           if (!workPhaseArmed) {
@@ -514,6 +577,9 @@ Before source Reads and after each saved checkpoint, use Bash to run exactly \`d
             // REMAINING budget (total wall stays <= timeout).
             armWorkPhase(firstResponseMs);
           }
+          if (!options.publicStreamDiagnostics && raw?.type === 'stream_event') continue;
+          const line = projectLine(rawLine);
+          collectedLines.push(line);
 
           // Real-time progress to stderr + persistent logs
           try {
@@ -573,7 +639,10 @@ Before source Reads and after each saved checkpoint, use Bash to run exactly \`d
     stdoutDone = true;
 
     // Flush remaining buffer
-    if (buf.trim()) {
+    let tail: any;
+    try { tail = buf.trim() ? JSON.parse(buf) : undefined; } catch { /* projected below */ }
+    observer.observe(tail, performance.now());
+    if (buf.trim() && (options.publicStreamDiagnostics || tail?.type !== 'stream_event')) {
       const line = projectLine(buf);
       collectedLines.push(line);
       if (options.publicStreamDiagnostics && runDir && safeName) {
@@ -636,19 +705,21 @@ Before source Reads and after each saved checkpoint, use Bash to run exactly \`d
   }
 
   const duration = Date.now() - startTime;
+  const structured = observer.verdict();
+  const end: SessionEnd = timedOut ? (signal?.aborted ? 'aborted' : 'session_timeout')
+    : structured?.end ?? (exitReason === 'success' ? 'completed' : 'error');
+  appendSessionLedger({ key: sessionKey('claude-p', testName), ...(testName ? { test_name: testName } : {}), runner: 'claude-p',
+    started_at: startedAt, budget_ms: timeout, elapsed_ms: performance.now() - startMono, end,
+    ...(timedOut ? { evidence: timedOutInStartup ? `no output within the ${startupGraceMs}ms startup grace` : `armed ${timeout}ms session timeout fired` }
+      : structured ? { evidence: structured.evidence } : {}),
+    liveness: observer.summary(performance.now()), billed: observer.billed });
 
   // Parse all collected NDJSON lines
   const parsed = parseNDJSON(collectedLines);
   const { transcript, resultLine, toolCalls } = parsed;
   const browseErrors: string[] = [];
 
-  const allText = toolCalls.filter(call => call.tool === 'Bash').map(call => call.output).join('\n') + '\n' + stderr;
-  for (const pattern of BROWSE_ERROR_PATTERNS) {
-    const match = allText.match(pattern);
-    if (match) {
-      browseErrors.push(match[0].slice(0, 200));
-    }
-  }
+  browseErrors.push(...scanBrowseErrors(toolCalls.filter(call => call.tool === 'Bash').map(call => call.output).join('\n') + '\n' + stderr));
 
   // Native Claude uses exit 1 for its structured max-turns result. Preserve
   // that existing semantic outcome only after a complete, uncancelled drain;
@@ -696,7 +767,8 @@ Before source Reads and after each saved checkpoint, use Bash to run exactly \`d
   }
 
   // Cost from result line (exact) or estimate from chars
-  const turnsUsed = resultLine?.num_turns || 0;
+  const turnsUsed = resultLine?.num_turns
+    || new Set(transcript.filter(event => event?.type === 'assistant' && !event.parent_tool_use_id).map(event => event.message?.id)).size;
   const estimatedCost = resultLine?.total_cost_usd || 0;
   const inputChars = prompt.length;
   const outputChars = (resultLine?.result || '').length;
@@ -712,5 +784,5 @@ Before source Reads and after each saved checkpoint, use Bash to run exactly \`d
     turnsUsed,
   };
 
-  return { toolCalls, browseErrors, exitReason, duration, output: resultLine?.result || '', costEstimate, transcript, model, firstResponseMs, maxInterTurnMs };
+  return { toolCalls, browseErrors, exitReason, duration, output: resultLine?.result || '', costEstimate, transcript, model, firstResponseMs, maxInterTurnMs, ...(testName ? { testName } : {}) };
 }

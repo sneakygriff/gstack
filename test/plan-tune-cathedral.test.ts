@@ -43,6 +43,8 @@ function scaffoldFixture(workDir: string): { workDir: string; stateRoot: string;
     'gstack-codex-session-import',
     'gstack-distill-free-text',
     'gstack-distill-apply',
+    'gstack-state-root.sh',
+    'gstack-remote-identity.sh',
   ]) {
     const src = path.join(ROOT, 'bin', script);
     if (fs.existsSync(src)) {
@@ -60,15 +62,16 @@ function scaffoldFixture(workDir: string): { workDir: string; stateRoot: string;
     'archetypes.ts',
     'one-way-doors.ts',
     'declared-annotation.ts',
+    'qid-marker.ts',
   ]) {
     const src = path.join(ROOT, 'scripts', f);
     if (fs.existsSync(src)) fs.copyFileSync(src, path.join(scriptsDir, f));
   }
 
-  // Both imports are resolved relative to the copied install, not the source checkout.
+  // These imports are resolved relative to the copied install, not the source checkout.
   const libDir = path.join(workDir, 'lib');
   fs.mkdirSync(libDir, { recursive: true });
-  for (const file of ['jsonl-store.ts', 'is-conductor.ts']) {
+  for (const file of ['jsonl-store.ts', 'is-conductor.ts', 'state-root.ts', 'bin-context.ts', 'remote-identity.ts', 'script-invocation.ts', 'spawn-sync.ts', 'bun-isolation.ts', 'result-codes.ts', 'result-codes-release.ts', 'result-codes-capy.ts', 'result-codes-budget.ts', 'result-codes-eval.ts', 'result-codes-plan.ts', 'result-codes-autoplan.ts', 'result-codes-browse.ts', 'result-codes-clean.ts', 'result-codes-plain.ts', 'result-codes-pregate.ts', 'result-codes-e2e.ts', 'result-codes-ci-audit.ts', 'result-codes-port.ts']) {
     fs.copyFileSync(path.join(ROOT, 'lib', file), path.join(libDir, file));
   }
 
@@ -168,6 +171,15 @@ describe('PlanTune cathedral E2E: enforcement', () => {
       path.join(fixture.stateRoot, 'projects', fixture.slug, 'question-preferences.json'),
       JSON.stringify({ 'ship-changelog-voice-polish': 'never-ask' }),
     );
+    // The skill preamble runs gstack-slug before any question; the hook reads
+    // the project bucket from the versioned slug-cache entry it writes (#2901).
+    const slugRun = spawnSync(path.join(fixture.workDir, 'bin', 'gstack-slug'), [], {
+      cwd: fixture.workDir,
+      env: { ...fixture.env, GSTACK_STATE_ROOT: fixture.stateRoot },
+      encoding: 'utf-8',
+      timeout: 30_000,
+    });
+    expect(slugRun.stdout).toContain(`SLUG=${fixture.slug}`);
     const hookPath = path.join(
       fixture.workDir,
       'hosts',

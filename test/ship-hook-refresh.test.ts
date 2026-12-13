@@ -5,7 +5,7 @@ import { join, resolve, dirname, basename, relative, isAbsolute } from 'node:pat
 import { spawnSync } from 'node:child_process';
 
 const ROOT = resolve(import.meta.dir, '..');
-const template = readFileSync(join(ROOT, 'ship/SKILL.md.tmpl'), 'utf8');
+const template = readFileSync(join(ROOT, 'ship/sections/verify-and-push.md.tmpl'), 'utf8');
 const guard = template.match(/```bash\n(_REDACT_PREPUSH=[\s\S]*?)```/)![1];
 let root: string;
 let repo: string;
@@ -43,6 +43,7 @@ beforeEach(() => {
   mkdirSync(bin, { recursive: true });
   writeFixture(join(bin, 'gstack-config'), `#!/bin/sh\nexec bash "${join(ROOT, 'bin/gstack-config')}" "$@"\n`);
   writeFixture(join(bin, 'gstack-redact'), `#!/bin/sh\nexec "${process.execPath}" "${join(ROOT, 'bin/gstack-redact')}" "$@"\n`);
+  writeFixture(join(bin, 'gstack-paths'), `#!/bin/sh\nexec bash "${join(ROOT, 'bin/gstack-paths')}" "$@"\n`);
   expect(shell('~/.claude/skills/gstack/bin/gstack-config set redact_prepush_hook true').status).toBe(0);
 });
 
@@ -57,7 +58,7 @@ printf '%s' "$_input" | "$_local" "$@"
 const refs = 'refs/heads/a aaaa refs/heads/a bbbb\nrefs/heads/b cccc refs/heads/b dddd\n';
 
 test('the generated ship caller matches the template block under test', () => {
-  const generated = readFileSync(join(ROOT, 'ship/SKILL.md'), 'utf8');
+  const generated = readFileSync(join(ROOT, 'ship/sections/verify-and-push.md'), 'utf8');
   expect(generated.match(/```bash\n(_REDACT_PREPUSH=[\s\S]*?)```/)![1]).toBe(guard);
 });
 

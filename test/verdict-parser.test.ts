@@ -137,7 +137,7 @@ describe('parseVerdict fallback: no usable answer means the regex verdict tagged
 });
 
 describe('verdict-parser CLI (the Workflow VM path)', () => {
-  const cli = (args: string[], env: NodeJS.ProcessEnv, input = 'body') => spawnSync('bun', [CLI, ...args], { input, encoding: 'utf8', env, cwd: tmp });
+  const cli = (args: string[], env: NodeJS.ProcessEnv, input = 'body') => spawnSync('bun', [CLI, ...args], { input, timeout: 30_000, encoding: 'utf8', env, cwd: tmp });
   test('prints one JSON line and logs to --run-dir', () => {
     const sb = sandbox(answers('BLOCKED'));
     const r = cli(['--mode', 'seatc', '--regex', 'READY', '--run-dir', sb.runDir], sb.env(), 'SEATC status=PRESENT p1=0');
@@ -293,6 +293,7 @@ describe('gstack-lane adjudicate seam', () => {
     const isolated = path.join(sb.dir, 'isolated', 'bin', 'gstack-lane');
     fs.mkdirSync(path.dirname(isolated), { recursive: true });
     fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-lane'), isolated);
+    fs.copyFileSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(path.dirname(isolated), 'gstack-state-root.sh'));
     fs.chmodSync(isolated, 0o755);
     const r = spawnSync(isolated, ['adjudicate', '--out', attempt(sb, CLEAN), '--seat', 'codex', '--gate-class', 'ordinary', '--reviewed-sha', SHA, '--requested-model', 'gpt-6.1-sol'], { cwd: sb.dir, encoding: 'utf8', env: { ...sb.env, ...on(stub) }, timeout: 25_000 });
     expect({ code: r.status, line: r.stdout.trim() }).toEqual({ code: 0, line: `${CLEAN_LINE} parser=fallback` });

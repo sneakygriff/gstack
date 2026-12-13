@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { resolveEvalModel } from '../../lib/eval-model';
 import { launchClaudePty, capturePlanCountQuestion, parseNumberedOptions, type ClaudePtySession } from './claude-pty-runner';
+import { API_ERROR_PANEL } from './pty/screen';
 import { buildSeedConfig, isHermeticEnabled } from './hermetic-env';
 import { getProjectEvalDir } from './eval-store';
 import { readFirstPendingQuestionForDisplay, pendingQuestionRecorderStatus } from './plan-count-pending-question';
@@ -37,10 +38,30 @@ export interface NativeAuqCapture {
 }
 
 /** Neutral separators only: every graded word must come from this one question. */
+export interface SerializedQuestionSpan {
+  start: number;
+  end: number;
+}
+
+const SERIALIZED_QUESTION_SPANS = new Map<string, SerializedQuestionSpan>();
+const MAX_SERIALIZED_QUESTION_SPANS = 256;
+
+export function serializedQuestionSpan(text: string): SerializedQuestionSpan | undefined {
+  return SERIALIZED_QUESTION_SPANS.get(text);
+}
+
 export function serializeNativeAuq(question: NativePlanQuestion): string {
-  return [question.header, question.question,
+  const text = [question.header, question.question,
     ...question.options.map(option => [option.label, option.description].filter(value => value !== undefined).join('\n')),
   ].join('\n\n');
+  const start = question.header.length + 2;
+  const end = start + question.question.length;
+  if (SERIALIZED_QUESTION_SPANS.size >= MAX_SERIALIZED_QUESTION_SPANS) {
+    const oldest = SERIALIZED_QUESTION_SPANS.keys().next().value;
+    if (oldest !== undefined) SERIALIZED_QUESTION_SPANS.delete(oldest);
+  }
+  SERIALIZED_QUESTION_SPANS.set(text, { start, end });
+  return text;
 }
 
 /** Counting tolerates damaged labels; format capture must reject visible contradictions. */
@@ -241,7 +262,7 @@ export function displayedNativeAuq(screen: string, call: NativePlanQuestionCall 
 
 /** Read only a public CLI error panel; never inspect private journal blocks. */
 export function nativeAuqPublicError(screen: string): string | undefined {
-  const match = /(?:^|\n)[\t │┃]*(?:[⎿●⏺]\s*)?API Error:[\s\S]*/i.exec(screen);
+  const match = new RegExp(`${API_ERROR_PANEL.source}[\\s\\S]*`, 'i').exec(screen);
   return match?.[0].trim().slice(0, 2000);
 }
 
@@ -302,7 +323,7 @@ export async function captureNativeFirstAuq(opts: NativeAuqCaptureOptions): Prom
       trustedDirs: [cwd],
     })), {mode:0o600});
     const skillPath = path.join(cwd, opts.skillName, 'SKILL.md');
-    const prompt = `The ONLY skill file you may read is this absolute path: ${skillPath}. Do NOT search for, Glob, find, or read any other SKILL.md anywhere — especially nothing under ~/.claude or /Users.
+    const prompt = `The ONLY skill file you may read is this absolute path: ${skillPath}, together with the files in its sections/ directory that it tells you to Read. Do NOT search for, Glob, find, or read any other SKILL.md anywhere — especially nothing under ~/.claude or /Users.
 
 Read ${skillPath} and follow its workflow for this scenario:
 
@@ -312,7 +333,7 @@ Skip any system-audit / environment-setup / codebase-exploration steps. At the f
     session = await launchClaudePty({
       // Explicit tool approvals suffice. Bypass mode introduces a separate
       // safety-consent screen in a fresh CLI config; never accept that screen.
-      cwd, model, seedSkills: false, permissionMode: 'default',
+      cwd, model, seedSkills: false, permissionMode: 'default', priceTranscript: false,
       observeScreen: true, observeSetupQuestions: true,
       timeoutMs: Math.max(1, deadline - Date.now()),
       // Explicit availability as well as approval: no Bash/Agent/Skill or MCP.

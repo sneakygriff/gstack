@@ -1,11 +1,11 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
 /** Validate all host renders and the freshness of repository-owned outputs.
  * Optional installed host caches are never read or changed. */
 
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { spawnSync } from 'child_process';
+import { spawnSync } from '../lib/spawn-sync';
 import { validateSkill, externalHostPathLeaks } from '../test/helpers/skill-parser';
 import { ALL_HOST_CONFIGS } from '../hosts/index';
 import {
@@ -49,7 +49,7 @@ export function validateGeneratedArtifact(renderRoot: string, artifact: Generate
     if (artifact.kind === 'skill') {
       for (const message of validateSkillFrontmatter(content)) invalid(message);
     }
-    if (artifact.kind === 'skill' || artifact.kind === 'section') {
+    if (artifact.kind === 'skill' || artifact.kind === 'section' || artifact.kind === 'preamble') {
       const validation = validateSkill(file);
       for (const command of validation.invalid) invalid(`line ${command.line}: unknown command '${command.command}'`);
       for (const error of validation.snapshotFlagErrors) invalid(`line ${error.command.line}: ${error.error}`);

@@ -17,8 +17,8 @@
       "source_start_line": 251,
       "source_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
       "target": "sections/run-setup.md.tmpl",
-      "target_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
-      "change": "verbatim"
+      "target_sha256": "f48ec7c6ea10c3ec23f95ef2d0ae2a436f0e4a6d1a7cdcbe9be692467e48c0b0",
+      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
     },
     {
       "id": "round1-1",
@@ -35,8 +35,8 @@
       "source_start_line": 98,
       "source_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
-      "change": "verbatim"
+      "target_sha256": "92c8985a91a0f45b489e3aae6c6a947c6a1843ff8ddc260ddf9c90b208968ee4",
+      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
     },
     {
       "id": "round1-3",
@@ -53,8 +53,8 @@
       "source_start_line": 907,
       "source_sha256": "a653327e1b9063e76b0173b70c84dfefde7cac2c3b7719f786b20fa5c07e9097",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "73821b763d614bcb4169c1f4e8a5f6dd6f8ae57a0bad516f696c181ff43e6d14",
-      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy."
+      "target_sha256": "4d0a5643c050eb6477f0909f206bd99eed1c7d2eac49337cc1a2fae27e0bf92c",
+      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy.; v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections"
     },
     {
       "id": "round1-5",
@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
-      "change": "verbatim"
+      "target_sha256": "bdb9aae4d6ec2d8441b1743b7a4d36e7489cb552d265cb9e6b622eb10a6a1b41",
+      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
     },
     {
       "id": "round1-6",
@@ -80,8 +80,8 @@
       "source_start_line": 610,
       "source_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
-      "change": "verbatim"
+      "target_sha256": "8868d82a50e7f01709a54a66052be3c7fbf6b8221c254f93b05ad4cca0d734ab",
+      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
     },
     {
       "id": "round1-8",
@@ -89,8 +89,8 @@
       "source_start_line": 683,
       "source_sha256": "528fd51bb007f43824d929c8aec3389f5c1af4820113af4cbbbbf3777af132d4",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "528fd51bb007f43824d929c8aec3389f5c1af4820113af4cbbbbf3777af132d4",
-      "change": "verbatim"
+      "target_sha256": "cb423ef43cfcda6e332f4dd9867db969c647c33099982e0746a8479fa52e9601",
+      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections"
     },
     {
       "id": "round1-9",
@@ -98,8 +98,8 @@
       "source_start_line": 705,
       "source_sha256": "a0535283d0412de46c0064e1335782a26b2af64b8e283ebb6affda81f4e82947",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "a0535283d0412de46c0064e1335782a26b2af64b8e283ebb6affda81f4e82947",
-      "change": "verbatim"
+      "target_sha256": "76d413e0c45f1547cb453deecfa3c61b27965f3cd25aa28f241a23a87b01fab2",
+      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
     },
     {
       "id": "round1-10",
@@ -107,8 +107,8 @@
       "source_start_line": 757,
       "source_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
       "target": "sections/workflow-reference.md.tmpl",
-      "target_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
-      "change": "verbatim"
+      "target_sha256": "75aa8fad8466a55f6100a61c2444a3eb2cfb0df16526eac81e4b15763b4c1fd9",
+      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections"
     }
   ]
 }

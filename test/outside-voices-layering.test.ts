@@ -84,7 +84,8 @@ describe('panel renders AFTER the upstream Outside Voice', () => {
     });
   }
 
-  for (const file of ['review/sections/adversarial.md', 'ship/sections/adversarial.md']) {
+  // Upstream renamed /review's adversarial section edge-case-audit (v1.110.3).
+  for (const file of ['review/sections/edge-case-audit.md', 'ship/sections/adversarial.md']) {
     test(`${file}: upstream adversarial step kept, panel appended`, () => {
       const md = read(file);
       const panel = md.indexOf(PANEL_HEADING);
@@ -95,7 +96,8 @@ describe('panel renders AFTER the upstream Outside Voice', () => {
   }
 
   test('design-review runs the panel automatically; plan-design-review keeps its opt-in gate', () => {
-    const auto = read('design-review/SKILL.md');
+    // Upstream moved design-review's outside voices into a lazy section (v1.110.3).
+    const auto = read('design-review/sections/outside-voices.md');
     expect(auto).toContain(PANEL_HEADING);
     expect(auto).not.toContain('Opt-in gate (this review only)');
     const optIn = read('plan-design-review/SKILL.md');

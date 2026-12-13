@@ -1471,6 +1471,8 @@ describe('plan-deliverables grok gap-check loop (behavioral, /bin/bash + stubs)'
     fs.symlinkSync(path.join(ROOT, 'bin', 'gstack-neutral-cwd'), path.join(binDir, 'gstack-neutral-cwd'));
     // The REAL inert snapshot brackets the opted-in unsandboxed attempt (taint check).
     fs.symlinkSync(path.join(ROOT, 'bin', 'gstack-lane'), path.join(binDir, 'gstack-lane'));
+    // gstack-lane sources its sibling state-root owner, as in an installed bin/ directory.
+    fs.symlinkSync(path.join(ROOT, 'bin', 'gstack-state-root.sh'), path.join(binDir, 'gstack-state-root.sh'));
     for (const f of [path.join(stubs, 'grok'), path.join(binDir, 'gstack-config')]) fs.chmodSync(f, 0o755);
     // $_REPO_ROOT — the user's checkout the unsandboxed attempt must not touch. A
     // separate dir (never an ancestor of TMPDIR: the neutral cwd lives there).

@@ -33,8 +33,8 @@ test('template preview includes structural checks and separate model reasons wit
     'carve-guard-completeness', 'carve-section-ordering', 'context-budget-ratchet', 'parity-suite']) {
     expect(files).toContain(`test/${name}.test.ts`);
   }
-  expect(report.model).toContainEqual(expect.objectContaining({ id: 'autobuilder-loop/SKILL.md workflow', kind: 'judge' }));
-  expect(report.model).toContainEqual(expect.objectContaining({ file: 'test/carve-section-loading-autobuilder-loop.test.ts', kind: 'section-read' }));
+  // The autobuilder workflow judge left with upstream's standalone LLM judges (test/skill-llm-eval.test.ts, GST-1403).
+  expect(report.model).toContainEqual(expect.objectContaining({ file: 'test/carve-section-loading.test.ts#carve-section-loading-autobuilder-loop', kind: 'section-read' }));
   for (const check of [...report.free, ...report.model]) expect(check.reasons.length).toBeGreaterThan(0);
 });
 
@@ -130,14 +130,15 @@ test('direct Bun preview accepts source paths even when Bun consumes its leading
 
 test('model dependencies remain listed but unexecuted during a successful free run', () => {
   const dir = fixture();
-  for (const name of ['autobuilder-efficiency', 'autobuilder-queue', 'autobuilder-launcher', 'autobuilder-ops']) {
+  for (const name of ['autobuilder-packaging', 'autobuilder-unit-harness', 'autobuilder-efficiency', 'autobuilder-queue', 'autobuilder-ops']) {
     file(dir, `test/${name}.test.ts`, `import {test,expect} from 'bun:test';test('free fixture',()=>expect(1).toBe(1));`);
   }
-  file(dir, 'test/skill-llm-eval.test.ts', `import {writeFileSync} from 'node:fs';writeFileSync('paid-started','yes');throw new Error('paid');`);
-  const result = run(['--run-free', '--', 'lib/autobuilder-ops-cli.ts'], dir);
+  // The paid case-sharded carve file must never start (upstream removed the standalone judges, GST-1403).
+  file(dir, 'test/carve-section-loading.test.ts', `import {writeFileSync} from 'node:fs';writeFileSync('paid-started','yes');throw new Error('paid');`);
+  const result = run(['--run-free', '--', 'autobuilder-loop/autobuilder-unit.js'], dir);
   expect(result.code, result.stderr).toBe(0);
   const report = JSON.parse(result.text);
-  expect(report.model).toContainEqual(expect.objectContaining({ kind: 'judge', id: 'autobuilder-loop/SKILL.md workflow' }));
+  expect(report.model).toContainEqual(expect.objectContaining({ kind: 'section-read', id: 'autobuilder-loop' }));
   expect(report).toMatchObject({ status: 'passed', coverageCredit: false, freeResult: { status: 'passed', coverageCredit: true } });
   expect(existsSync(join(dir, 'paid-started'))).toBe(false);
 });
@@ -176,7 +177,7 @@ test('a changed helper and its already-selected free test retain both reasons wi
 });
 
 test('native cost readers select their demonstrated free CLI consumers without inventing coverage for unknown files', () => {
-  const sources = ['scripts/eval-summary.ts', 'scripts/eval-list.ts', 'scripts/eval-watch.ts', 'scripts/eval-flake-rank.ts'];
+  const sources = ['scripts/eval-summary.ts', 'scripts/eval-list.ts', 'scripts/eval-flake-rank.ts'];
   const result = run(['--plan', '--', ...sources, 'scripts/new-unmapped-reader.ts'], root, true);
   expect(result.code, result.stderr).toBe(2);
   const report = JSON.parse(result.text);

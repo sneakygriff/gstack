@@ -1,6 +1,7 @@
 import type { TemplateContext } from './types';
+import { asideReplBin } from './aside';
 import { CODEX_MODEL_CONFIG_FLAG, CODEX_REVIEW_MODEL_CONFIG_FLAG, CODEX_WEB_SEARCH_FLAG } from './constants';
-import { CLAUDE_FRONTIER_EVAL_MODEL } from '../../lib/eval-model';
+import { CLAUDE_CAPTURE_EVAL_MODEL } from '../../lib/eval-model';
 
 /**
  * {{CODEX_WEB_SEARCH_FLAG}} — the non-deprecated codex web-search flag
@@ -25,15 +26,16 @@ export function generateCodexReviewModelConfigFlag(_ctx: TemplateContext): strin
 }
 
 export function generateClaudeModelFlag(_ctx: TemplateContext): string {
-  return `--model "\${GSTACK_CLAUDE_MODEL:-${CLAUDE_FRONTIER_EVAL_MODEL}}"`;
+  return `--model "\${GSTACK_CLAUDE_MODEL:-${CLAUDE_CAPTURE_EVAL_MODEL}}"`;
 }
 
 export function generateSlugEval(ctx: TemplateContext): string {
-  return `eval "$(${ctx.paths.binDir}/gstack-slug 2>/dev/null)"`;
+  return `SLUG=$(${ctx.paths.binDir}/gstack-slug --get SLUG 2>/dev/null)`;
 }
 
 export function generateSlugSetup(ctx: TemplateContext): string {
-  return `eval "$(${ctx.paths.binDir}/gstack-slug 2>/dev/null)" && mkdir -p ~/.gstack/projects/$SLUG`;
+  return `GSTACK_STATE_ROOT=$(${ctx.paths.binDir}/gstack-paths --get GSTACK_STATE_ROOT); : "\${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
+SLUG=$(${ctx.paths.binDir}/gstack-slug --get SLUG 2>/dev/null) && mkdir -p "$GSTACK_STATE_ROOT/projects/$SLUG" && echo "PROJECT_DIR: $GSTACK_STATE_ROOT/projects/$SLUG"`;
 }
 
 export function generateBaseBranchDetect(_ctx: TemplateContext): string {
@@ -77,6 +79,11 @@ branch name wherever the instructions say "the base branch" or \`<default>\`.
 ---`;
 }
 
+export function generateBaseBranchDetectCompact(_ctx: TemplateContext): string {
+  return `## Step 0: Detect platform and base branch
+Base: \`gh pr view --json baseRefName -q .baseRefName\` / \`gh repo view --json defaultBranchRef -q .defaultBranchRef.name\` (GH); \`glab mr view -F json\` \`target_branch\` / \`glab repo view -F json\` \`default_branch\` (GL); \`origin/HEAD\`→\`origin/main\`→\`origin/master\`→\`main\`. Use as base.`;
+}
+
 export function generateDeployBootstrap(_ctx: TemplateContext): string {
   return `\`\`\`bash
 # Check for persisted deploy config in CLAUDE.md
@@ -117,7 +124,7 @@ in the decision tree below.
 If you want to persist deploy settings for future runs, suggest the user run \`/setup-deploy\`.`;
 }
 
-export function generateQAMethodology(_ctx: TemplateContext): string {
+export function generateQAMethodology(ctx: TemplateContext): string {
   return `# Browser QA methodology
 
 Run only for selected browser surfaces. Map diffs with source before probes; discovery stays black-box, diagnosis caller-owned.
@@ -129,7 +136,7 @@ exact replay and additional evidence. Never batch across checkpoints.
 ## Modes
 
 For /qa and /qa-only, choose Full, Quick or Regression. Resolve conflicting depth flags
-by asking before probes. /review and /ship keep their caller's smoke and plan bounds.
+by asking before probes. /review and /gstack-ship keep their caller's smoke and plan bounds.
 Diff-aware selects scope, not another pass. Time caps include checkpoints and evidence.
 At exhaustion, stop probing and report unfinished coverage, never skip checkpoints.
 
@@ -168,10 +175,11 @@ Use the supplied URL or first responder/staging/preview; ask if none. Test chang
 Visit every reachable page (5-15 minutes). Score health; document 5-10 evidenced issues, never invent any.
 
 ### Quick (\`--quick\`)
-30 seconds: homepage + top 5 navigation targets. Check loads/console/broken links; score per Health Score Rubric; skip detailed issues/checklist, never the shared loop's gates.
+3 minutes: homepage + top 5 navigation targets. Check loads/console/broken links; score per Health Score Rubric; skip detailed issues/checklist, never the shared loop's gates.
 
 ### Regression (\`--regression <baseline>\`)
 Run Full; append fixed/new issues and score delta. Preserve the supplied prior baseline.
+A missing or unreadable baseline is a missing prerequisite: it blocks the comparison, not the Full run.
 
 ## Workflow
 
@@ -193,29 +201,28 @@ expected result/state, not merely a successful load.
 **Read/flow:** set \`flow = true\` and replace action/wait for interactions. Keep ONE script; tabs close at its end.
 
 \`\`\`bash
-aside repl '
+${asideReplBin(ctx)} --out "$REPORT_DIR/screenshots" '
 const flow = false;
 const HOOK = \`(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()\`;
 const pg = await openTab("about:blank");
 await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
 await pg.goto("<target-url>");
 console.log((await snapshot(pg, { interactive: true })).tree);
-await pg.screenshot({ path: flow ? "issue-001-step-1.jpg" : "initial.jpg", type: "jpeg", quality: 60, fullPage: !flow });
+saveArtifact(flow ? "issue-001-step-1.jpg" : "initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: !flow }));
 if (flow) {
   await pg.locator("e12").click();
   await sleep(500);
   console.log("DIFF_START"); console.log((await snapshot(pg)).diff); console.log("DIFF_END");
-  await pg.screenshot({ path: "issue-001-result.jpg", type: "jpeg", quality: 60 });
+  saveArtifact("issue-001-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 }
 console.log("URL=" + pg.url());
 console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");
-console.log("ASIDE_DIR=" + pwd);
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 \`\`\`
 
-EVERY screenshot: \`cp "<ASIDE_DIR>/initial.jpg" "$REPORT_DIR/screenshots/initial.jpg"\` (substitute names), then Read it. Never delete reports/screenshots.
+EVERY screenshot: the wrapper prints its \`SAVED=\` path; then Read it. Never delete reports/screenshots.
 
 **Links:** same-origin safe paths; HEAD only locally (requests carry cookies).
 
@@ -238,13 +245,13 @@ Framework: \`__next\`/\`_next/data\` = Next.js; \`csrf-token\` = Rails; \`wp-con
 Select the next candidate from the preceding result. For each page, use the read script with \`page-<name>.jpg\`. Check layout, controls, empty/invalid/edge-case forms, navigation and empty/loading/error/overflow states per \`qa/references/issue-taxonomy.md\`. Prioritize core flows over secondary pages; Quick skips this checklist. For mobile:
 
 \`\`\`bash
-aside repl '
+${asideReplBin(ctx)} --out "$REPORT_DIR/screenshots" '
 const pg = await openTab("<page-url>");
 await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width: 375, height: 812, deviceScaleFactor: 2, mobile: true });
 await sleep(300);
-await pg.screenshot({ path: "page-mobile.jpg", type: "jpeg", quality: 60, fullPage: true });
+saveArtifact("page-mobile.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
-console.log("ASIDE_DIR=" + pwd); await closeTab(pg); console.log("GSTACK_STEP_OK");
+await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 \`\`\`
 
@@ -260,11 +267,11 @@ or minimization unfinished.
 **Static** (copy/layout/images): one annotated screenshot and description.
 
 \`\`\`bash
-aside repl '
+${asideReplBin(ctx)} --out "$REPORT_DIR/screenshots" '
 const pg = await openTab("<page-url>");
 const a = await annotatedScreenshot(pg);
-await fs.writeFile(path.join(pwd, "issue-002.png"), Buffer.from(a.base64Image, "base64"));
-console.log("ASIDE_DIR=" + pwd); await closeTab(pg); console.log("GSTACK_STEP_OK");
+saveArtifact("issue-002.png", Buffer.from(a.base64Image, "base64"));
+await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 \`\`\`
 
@@ -346,7 +353,7 @@ Use \`[REDACTED]\` for credentials. Follow BROWSER SETUP safety/sentinel rules: 
 export function generateCoAuthorTrailer(ctx: TemplateContext): string {
   const { getHostConfig } = require('../../hosts/index');
   const hostConfig = getHostConfig(ctx.host);
-  return hostConfig.coAuthorTrailer || 'Co-Authored-By: Claude Opus 4.7 <noreply@anthropic.com>';
+  return hostConfig.coAuthorTrailer || 'Co-Authored-By: Claude <noreply@anthropic.com>';
 }
 
 export function generateSetupCommand(ctx: TemplateContext): string {
@@ -389,12 +396,12 @@ export function generateChangelogWorkflow(ctx: TemplateContext): string {
    - Write concise, descriptive bullet points
    - ${ctx.skillName === 'ship' ? 'Insert after the observed file header, before the first release entry, dated today' : 'Insert after the file header (line 5), dated today'}
    - Format: \`## [X.Y.Z.W] - YYYY-MM-DD\`
-   - **Voice:** Lead with what the user can now **do** that they couldn't before. Use plain language, not implementation details. Never mention TODOS.md, internal tracking, or contributor-facing details.
+   - **Voice:** Lead with what the user can now **do** that they couldn't before. Use plain language, not implementation details. Never mention TODOS.md, internal tracking, or contributor-facing details: no tracker codes (GST-123, R-numbers) anywhere in the entry, and a bold lead a user of the project understands without the repository's coined terms (docs/ship-policy.md#plain-titles).
 
 6. **Cross-check:** Compare your CHANGELOG entry against the commit list from step 2.
-   Every commit must map to at least one bullet point. If any commit is unrepresented,
-   add it now. If the branch has N commits spanning K themes, the CHANGELOG must
-   reflect all K themes.
+   Every user-facing change in that list must be represented; add any that is missing.
+   Commits with no user-facing effect (merges, version bumps, fixes to work introduced
+   earlier on this branch) need no bullet. The entry must reflect every user-facing theme.
 
 **Do NOT ask the user to describe changes.** Infer from the diff and commit history.`;
 }

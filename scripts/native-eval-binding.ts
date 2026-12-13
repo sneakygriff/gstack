@@ -7,8 +7,7 @@ type NativeCheck = { id: string; kind?: string; cases?: string[]; files: string[
   environment: string[]; scope: { status: string; note: string; unresolved: string[] }; record?: string };
 const engineRoot = path.resolve(import.meta.dir, '..');
 const engineFiles = ['scripts/native-eval-binding.ts', 'scripts/autobuilder-acceptance.ts',
-  'test/helpers/eval-store.ts', 'test/helpers/cookie-workflow-manual-review.ts',
-  'test/helpers/cookie-workflow-judge-input.ts', 'lib/eval-model.ts'];
+  'test/helpers/eval-store.ts', 'test/helpers/cookie-workflow-manual-review.ts', 'lib/eval-model.ts'];
 function stable(value: any): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
   if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';

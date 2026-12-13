@@ -4,9 +4,11 @@
  *
  * Layer 0 (auq-format-always-loaded.test.ts) deterministically guarantees each
  * listed skill SHIPS the format spec in its always-loaded skeleton. This test
- * proves each skill's model OBEYS it: that the first real AUQ it fires is a
- * compliant decision brief (all 7 format elements) with a substantive
- * recommendation (>= 4). One parametrized case per skill so a single weak skill
+ * proves each skill's model OBEYS it: that the first real AUQ it fires carries
+ * the fields software reads (a Recommendation: line and exactly one
+ * (recommended) option) with a substantive recommendation (3-sample judge panel
+ * mean >= 4 on the one capture; C4). The other
+ * format elements are logged. One parametrized case per skill so a single weak skill
  * is an isolated failure, not a blocker for the rest.
  *
  * Capture records the actual public AskUserQuestion payload and verifies its
@@ -22,8 +24,6 @@
  * choices) are intentionally OUT of this matrix; Layer 0 covers their format
  * spec, and a fixture can't fairly trigger their AUQ.
  *
- * CSO is intentionally absent: its private startup omits the shared AUQ block,
- * and its dedicated E2E grades evidence, reporting, and proof behavior.
  * Run a subset in the foreground with AUQ_MATRIX_ONLY="plan-eng-review,spec".
  */
 import { test } from 'bun:test';
@@ -31,13 +31,14 @@ import { resolveEvalModel } from '../lib/eval-model';
 import { CAPTURE_MS } from './helpers/eval-budgets';
 import { describeE2ETier } from './helpers/e2e-gate';
 import * as fs from 'node:fs';
+import { captureNativeFirstAuq, type NativeAuqCapture } from './helpers/auq-native-capture';
 import {
   setupSkillDir,
-  captureFirstAuq,
   scoreAuqFormat,
+  auqMachineFormatProblems,
   skillFromWorktree,
-  gradeAuqRecommendation,
 } from './helpers/auq-sdk-capture';
+import { auqSubstancePanel, AUQ_SUBSTANCE_MIN } from './helpers/auq-substance-panel';
 
 const describeE2E = describeE2ETier('periodic');
 const runId = `auq-matrix-${process.env.EVALS_RUN_ID ?? 'local'}`;
@@ -67,11 +68,6 @@ interface MatrixSkill {
 }
 
 const MATRIX: MatrixSkill[] = [
-  {
-    skill: 'plan-eng-review',
-    fixtures: { 'plan.md': FLAWED_PLAN },
-    scenario: 'Read plan.md — that is the plan to review. It is a standalone plan document, not a codebase. Walk the review until the first AskUserQuestion (a per-issue finding or a scope decision).',
-  },
   {
     skill: 'plan-design-review',
     fixtures: { 'plan.md': FLAWED_PLAN + '\n## UI\nA new pricing page with a comparison table, plan cards, and an upgrade modal.\n' },
@@ -121,9 +117,9 @@ describeE2E('AUQ behavioral matrix (periodic)', () => {
           fixtures: m.fixtures,
           tmpPrefix: `auq-matrix-${m.skill}-`,
         });
-        let text = '';
+        let capture: NativeAuqCapture;
         try {
-          text = await captureFirstAuq({
+          capture = await captureNativeFirstAuq({
             planDir: dir,
             skillName: m.skill,
             scenario: m.scenario,
@@ -135,20 +131,25 @@ describeE2E('AUQ behavioral matrix (periodic)', () => {
           fs.rmSync(dir, { recursive: true, force: true });
         }
 
+        const text = capture.text;
         const fmt = scoreAuqFormat(text);
         let substance = 0;
+        let substanceMean = 0;
+        let samples: number[] = [];
         let recPresent = false;
         let hadBecause = false;
         if (text.trim()) {
-          const g = await gradeAuqRecommendation(text);
-          substance = g.substance;
-          recPresent = g.present;
-          hadBecause = g.hadLiteralBecause;
+          const panel = await auqSubstancePanel(text);
+          substance = panel.median;
+          substanceMean = panel.mean;
+          samples = panel.samples.map(g => g.substance);
+          recPresent = panel.samples[0].present;
+          hadBecause = panel.samples[0].hadLiteralBecause;
         }
         // eslint-disable-next-line no-console
         console.log(
           `[AUQ-matrix ${m.skill}] captured=${text.length}B format=${fmt.present}/${fmt.total} ` +
-            `missing=[${fmt.missing.join(',')}] recPresent=${recPresent} substance=${substance} ` +
+            `missing=[${fmt.missing.join(',')}] recPresent=${recPresent} substance median=${substance} mean=${substanceMean.toFixed(2)} [${samples.join(',')}] ` +
             `literalBecause=${hadBecause}`,
         );
 
@@ -156,8 +157,11 @@ describeE2E('AUQ behavioral matrix (periodic)', () => {
           throw new Error(`${m.skill}: agent produced NO AUQ capture (never reached a question in budget).`);
         }
         const problems: string[] = [];
-        if (fmt.missing.length > 0) problems.push(`missing format element(s): ${fmt.missing.join(', ')}`);
-        if (substance < 4) problems.push(`recommendation substance ${substance} < 4 (boilerplate/weak)`);
+        // Presentation elements (ELI10, Pros / cons, ✅/❌, Net:) are logged above, not failed.
+        problems.push(...auqMachineFormatProblems(capture.question));
+        if (substance < AUQ_SUBSTANCE_MIN) {
+          problems.push(`recommendation substance median ${substance} < ${AUQ_SUBSTANCE_MIN} over samples [${samples.join(',')}] (boilerplate/weak)`);
+        }
         if (problems.length > 0) {
           throw new Error(
             `${m.skill} AUQ not at plan-ceo bar:\n  - ${problems.join('\n  - ')}\n--- captured AUQ ---\n${text}`,

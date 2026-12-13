@@ -19,8 +19,9 @@ import {
 } from './helpers/touchfiles';
 
 import { paidTestClosure, isCovered } from './helpers/touchfile-closure';
-import { readWorkflowExcerpt } from './helpers/workflow-excerpt';
+import { ASK_QUESTIONS_HEADING, readWorkflowExcerpt } from './helpers/workflow-excerpt';
 import { sharedLibsPlanExcerpt } from './helpers/shared-libs-plan-excerpt';
+import { readSkillEffective } from './helpers/skill-startup';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const SHIP_GUARD_ONLY = ['ship-managed-hook-refresh', 'ship-unmanaged-hook-consent', 'ship-local-hook-preservation'];
@@ -93,12 +94,6 @@ describe('selectTests', () => {
     expect(result.selected).not.toContain('outside-plan-disabled-no-fallback');
   });
 
-  test('learnings rendering selects the Eng judge that consumes the changed instruction', () => {
-    const result = selectTests(['scripts/resolvers/learnings.ts'], LLM_JUDGE_TOUCHFILES);
-    expect(result.reason).toBe('diff');
-    expect(result.selected).toEqual(['plan-eng-review/SKILL.md sections']);
-  });
-
   test.each(['bin/gstack-paths', 'bin/gstack-slug', 'scripts/resolvers/design.ts'])(
     'Design artifact dependencies select their native consumers: %s', (file) => {
       const result = selectTests([file], E2E_TOUCHFILES);
@@ -116,32 +111,12 @@ describe('selectTests', () => {
     },
   );
 
-  test.each(['lib/cso/cli.ts', 'lib/cso/state.ts'])(
-    'CSO runtime and report regressions select all three audit cases: %s', (file) => {
-      const result = selectTests([file], E2E_TOUCHFILES);
-      expect(result.reason).toBe('diff');
-      expect(result.selected.sort()).toEqual(['cso-diff-mode', 'cso-full-audit', 'cso-infra-scope']);
-      expect(E2E_TIERS['cso-diff-mode']).toBe('gate');
-      expect(E2E_TIERS['cso-full-audit']).toBe('periodic');
-      expect(E2E_TIERS['cso-infra-scope']).toBe('periodic');
-    },
-  );
-
-  test.each(['lib/redact-engine.ts', 'lib/redact-patterns.ts'])(
-    'shared redaction changes retain CSO audit consumers: %s', (file) => {
-      const result = selectTests([file], E2E_TOUCHFILES);
-      for (const id of ['cso-diff-mode', 'cso-full-audit', 'cso-infra-scope']) {
-        expect(result.selected).toContain(id);
-      }
-    },
-  );
-
   test('testing resolver source selects the same E2E consumers as its generated content', () => {
     const consumers = [
       ['plan-eng-review/sections/review-sections.md', 'TEST_COVERAGE_AUDIT_PLAN'],
       ['ship/sections/tests.md', 'TEST_BOOTSTRAP'],
       ['ship/sections/test-coverage.md', 'TEST_COVERAGE_AUDIT_SHIP'],
-      ['design-review/SKILL.md', 'TEST_BOOTSTRAP'],
+      ['design-review/sections/test-bootstrap.md', 'TEST_BOOTSTRAP'],
     ];
     for (const [output, token] of consumers) {
       expect(fs.readFileSync(path.join(ROOT, `${output}.tmpl`), 'utf8')).toContain(`{{${token}}}`);
@@ -152,8 +127,7 @@ describe('selectTests', () => {
     const actual = selectTests(['scripts/resolvers/testing.ts'], E2E_TOUCHFILES);
     expect(actual.reason).toBe('diff');
     expect(actual.selected.sort()).toEqual(expected);
-    for (const id of ['plan-eng-multi-finding-batching',
-      'plan-eng-review-format-coverage', 'ship-section-loading']) {
+    for (const id of ['plan-eng-multi-finding-batching', 'ship-section-loading']) {
       expect(actual.selected).toContain(id);
       expect(E2E_TIERS[id]).toBe('periodic');
     }
@@ -175,14 +149,8 @@ describe('selectTests', () => {
     }
   });
 
-  test('testing resolver source selects only judges that consume its generated workflow text', () => {
-    const result = selectTests(['scripts/resolvers/testing.ts'], LLM_JUDGE_TOUCHFILES);
-    expect(result.reason).toBe('diff');
-    expect(result.selected.sort()).toEqual(['autobuilder-loop/SKILL.md workflow', 'plan-eng-review/SKILL.md sections', 'ship/SKILL.md workflow']);
-  });
-
   test('bounded shared-code planning selects its consumed resolvers, excluding other Eng sections', () => {
-    const entrypoint = fs.readFileSync(path.join(ROOT, 'plan-eng-review/SKILL.md'), 'utf8');
+    const entrypoint = readSkillEffective(path.join(ROOT, 'plan-eng-review/SKILL.md'));
     const review = fs.readFileSync(path.join(ROOT, 'plan-eng-review/sections/review-sections.md'), 'utf8');
     const excerpt = sharedLibsPlanExcerpt(entrypoint, review);
     for (const [start, end] of [
@@ -207,36 +175,6 @@ describe('selectTests', () => {
       expect(selectTests([source], E2E_TOUCHFILES).selected).toContain('shared-libs-plan-callers');
     }
   });
-
-  test.each([
-    ['plan-eng-review/sections/review-sections.md', 'plan-eng-review/SKILL.md sections',
-      'plan-eng-review/SKILL.md', '## Scope gate', '## Section self-check', '### REGRESSION RULE (mandatory)'],
-    ['ship/sections/tests.md', 'ship/SKILL.md workflow',
-      'ship/SKILL.md', '# Ship:', '## Important Rules', '## Test Framework Bootstrap'],
-    ['ship/sections/test-coverage.md', 'ship/SKILL.md workflow',
-      'ship/SKILL.md', '# Ship:', '## Important Rules', '### REGRESSION RULE (mandatory)'],
-    ['plan-design-review/sections/review-sections.md', 'plan-design-review/SKILL.md passes',
-      'plan-design-review/SKILL.md', '## Review Sections', '## CRITICAL RULE',
-      '## Review Sections (7 passes, after scope is agreed)'],
-  ])('expanded judge content remains selected by its section alone: %s', (file, judge, skill, start, end, marker) => {
-    const body = fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/^<!--[^\n]*-->\n/gm, '').trim();
-    const paragraph = body.split(`${marker}\n\n`)[1]?.split('\n\n')[0];
-    expect(paragraph?.length).toBeGreaterThan(100);
-    expect(readWorkflowExcerpt(skill, start, end)).toContain(`${marker}\n\n${paragraph}`);
-    for (const changed of [file, `${file}.tmpl`]) {
-      const expected = changed === 'plan-eng-review/sections/review-sections.md.tmpl'
-        ? ['autobuilder-loop/SKILL.md workflow', judge] : [judge];
-      expect(selectTests([changed], LLM_JUDGE_TOUCHFILES).selected).toEqual(expected);
-    }
-  });
-
-  test.each(['scripts/resolvers/design.ts', 'scripts/resolvers/review.ts'])(
-    'Design rendering source selects its workflow judge: %s', (file) => {
-      const result = selectTests([file], LLM_JUDGE_TOUCHFILES);
-      expect(result.reason).toBe('diff');
-      expect(result.selected).toContain('plan-design-review/SKILL.md passes');
-    });
-
 
   test('browse/src change selects browse and qa tests', () => {
     const result = selectTests(['browse/src/commands.ts'], E2E_TOUCHFILES);
@@ -279,9 +217,7 @@ describe('selectTests', () => {
     const result = selectTests(['plan-ceo-review/SKILL.md'], E2E_TOUCHFILES);
     expect(result.selected).toContain('plan-ceo-review');
     expect(result.selected).toContain('plan-ceo-review-selective');
-    expect(result.selected).toContain('plan-ceo-review-benefits');
     expect(result.selected).toContain('plan-ceo-review-expansion-energy');
-    expect(result.selected).toContain('codex-offered-ceo-review');
     expect(result.selected).toContain('plan-ceo-review-format-mode');
     expect(result.selected).toContain('plan-ceo-review-format-approach');
     // v1.10.2.0 plan-mode handshake entries also depend on plan-ceo-review/**
@@ -309,8 +245,13 @@ describe('selectTests', () => {
     // v2 plan Phase B carve: the section-loading E2E depends on plan-ceo-review/**.
     expect(result.selected).toContain('plan-ceo-section-loading');
     expect(result.selected).toContain('outside-plan-disabled-no-fallback');
-    expect(result.selected.length).toBe(21);
-    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 21);
+    // The formerly keyless periodic AUQ probes drive the CEO skill too.
+    expect(result.selected).toContain('auq-consistency');
+    expect(result.selected).toContain('auq-verbose-vs-carved-ab');
+    // /autoplan --ceo-only runs plan-ceo-review's Phase 1 and its 0E mode rule.
+    expect(result.selected).toContain('autoplan-ceo-only');
+    expect(result.selected.length).toBe(22);
+    expect(result.skipped.length).toBe(Object.keys(E2E_TOUCHFILES).length - 22);
   });
 
   test('global touchfile triggers ALL tests', () => {
@@ -341,11 +282,10 @@ describe('selectTests', () => {
     expect(result.reason).toBe('diff');
     // Should include tests that depend on gen-skill-docs.ts
     expect(result.selected).toContain('skillmd-setup-discovery');
-    expect(result.selected).toContain('session-awareness');
+    expect(result.selected).toContain('skillmd-outside-git');
     expect(result.selected).toContain('journey-ideation');
     // Should NOT include tests that don't depend on it
     expect(result.selected).not.toContain('retro');
-    expect(result.selected).not.toContain('cso-full-audit');
   });
 
   test.each(['test/helpers/ceo-finding-fixture.ts'])('mode input dependency selects its periodic eval: %s', file => {
@@ -378,20 +318,12 @@ describe('selectTests', () => {
     expect(result.selected.length).toBeGreaterThanOrEqual(4);
   });
 
-  test('works with LLM_JUDGE_TOUCHFILES', () => {
-    const result = selectTests(['qa/SKILL.md'], LLM_JUDGE_TOUCHFILES);
-    expect(result.selected.sort()).toEqual([
-      'qa/SKILL.md workflow', 'qa/SKILL.md health rubric', 'qa/SKILL.md anti-refusal',
-      'qa-only/SKILL.md workflow', 'review/SKILL.md workflow', 'ship/SKILL.md workflow',
-    ].sort());
-  });
-
   test('SKILL.md.tmpl root template selects root-dependent tests and routing tests', () => {
     const result = selectTests(['SKILL.md.tmpl'], E2E_TOUCHFILES);
     // Should select the 7 tests that depend on root SKILL.md
     expect(result.selected).toContain('skillmd-setup-discovery');
-    expect(result.selected).toContain('session-awareness');
-    expect(result.selected).toContain('session-awareness');
+    expect(result.selected).toContain('skillmd-no-local-binary');
+    expect(result.selected).toContain('skillmd-outside-git');
     // Also selects journey routing tests (SKILL.md.tmpl in their touchfiles)
     expect(result.selected).toContain('journey-ideation');
     // Should NOT select unrelated non-routing tests
@@ -512,7 +444,7 @@ describe('TOUCHFILES completeness', () => {
   });
 
   test('E2E_TIERS only contains valid tier values', () => {
-    const validTiers = ['gate', 'periodic'];
+    const validTiers = ['gate', 'periodic', 'marathon'];
     for (const [name, tier] of Object.entries(E2E_TIERS)) {
       if (!validTiers.includes(tier)) {
         throw new Error(`E2E_TIERS['${name}'] has invalid tier '${tier}'. Valid: ${validTiers.join(', ')}`);
@@ -521,13 +453,8 @@ describe('TOUCHFILES completeness', () => {
   });
 
   test('every LLM-judge test has a TOUCHFILES entry', () => {
-    const llmContent = fs.readFileSync(
-      path.join(ROOT, 'test', 'skill-llm-eval.test.ts'),
-      'utf-8',
-    );
-
-    const unique = registeredJudgeTestNames(llmContent);
-    expect(unique).toHaveLength(25);
+    const judgeFiles = fs.readdirSync(path.join(ROOT, 'test')).filter(name => /^skill-llm-eval.*\.test\.ts$/.test(name));
+    const unique = judgeFiles.flatMap(name => registeredJudgeTestNames(fs.readFileSync(path.join(ROOT, 'test', name), 'utf-8')));
 
     const missing = unique.filter(name => !(name in LLM_JUDGE_TOUCHFILES));
     if (missing.length > 0) {
@@ -539,14 +466,13 @@ describe('TOUCHFILES completeness', () => {
   });
 
   test('judge inventory ignores error names and catches an unmapped registration', () => {
-    const source = fs.readFileSync(path.join(ROOT, 'test', 'skill-llm-eval.test.ts'), 'utf8');
-    const withUnmappedCase = `${source}\n
+    const withUnmappedCase = `
       Object.assign(new Error('deadline'), { name: 'WorkflowJudgeDeadline' });
       Object.assign(new Error('retry'), { name: 'WorkflowJudgeSuperseded' });
       testIfSelected('unmapped judge case', async () => {}, 120_000);
     `;
     const names = registeredJudgeTestNames(withUnmappedCase);
-    expect(names).toHaveLength(26);
+    expect(names).toEqual(['unmapped judge case']);
     expect(names.filter(name => !(name in LLM_JUDGE_TOUCHFILES))).toEqual(['unmapped judge case']);
   });
 
@@ -686,9 +612,8 @@ describe('derived touchfile closure', () => {
   const maps = [['E2E_TOUCHFILES', E2E_TOUCHFILES], ['LLM_JUDGE_TOUCHFILES', LLM_JUDGE_TOUCHFILES]] as const;
   /** Paid files no key selects; they run only by tier or census. */
   const KEYLESS_PAID: Record<string, string> = {
-    'test/codex-e2e-recommendation-substance.test.ts': 'census-only Codex case; PERIODIC_CI_EXCLUDE (no codex CLI in CI)',
-    'test/skill-e2e-auq-consistency.test.ts': 'periodic tier gate only (describeE2ETier), never diff-selected',
-    'test/skill-e2e-auq-verbose-vs-carved-ab.test.ts': 'periodic tier gate only (describeE2ETier), never diff-selected',
+    // Template-literal ids (auq-matrix-${skill}) and no E2E map key; it runs on every periodic sweep. It only looked keyed while its plan-eng-review row quoted that SDK key (row retired with the skill, GST-1698).
+    'test/skill-e2e-auq-matrix.test.ts': 'periodic self-gated matrix with template-literal ids',
     // Fork: outside-voices panel canaries spawn the real codex/grok/gemini CLIs.
     'test/outside-voices-reviewer-e2e.test.ts': 'fork panel canary; periodic tier gate only, never diff-selected',
     'test/outside-voices-sandbox.test.ts': 'fork panel canary; periodic tier gate only, never diff-selected',
@@ -719,5 +644,100 @@ describe('derived touchfile closure', () => {
   test('keyless paid files are exactly the declared exemptions', () => {
     const keyed = (file: string) => maps.some(([, map]) => Object.entries(map).some(([key, deps]) => deps.includes(file) || quotes(file, key)));
     expect(paid.filter(file => !keyed(file))).toEqual(Object.keys(KEYLESS_PAID).sort());
+  });
+});
+
+// Touchfile coverage for moved code. Each JSON file in
+// test/fixtures/touchfile-moved-code/ records, before a refactor moved code,
+// the paid evals that touching each source file selected ("global" when the
+// source was a global touchfile). Touching any module the code moved into must
+// select a superset, so a move never silently drops eval coverage. A module
+// key ending in "/" covers every .ts file under it.
+const GOLDEN_DIR = 'test/fixtures/touchfile-moved-code';
+const LANES = ['e2e', 'llmJudge'] as const;
+
+type Lane = typeof LANES[number];
+type Selection = 'global' | string[];
+type Maps = Record<Lane, Record<string, string[]>>;
+interface Golden {
+  workstream: string;
+  recordedAt: string;
+  sources: Record<string, Record<Lane, Selection>>;
+  modules: Record<string, string[]>;
+}
+
+const MAPS: Maps = { e2e: E2E_TOUCHFILES, llmJudge: LLM_JUDGE_TOUCHFILES };
+
+function expandModule(key: string): string[] {
+  if (!key.endsWith('/')) return [key];
+  return fs.readdirSync(path.join(ROOT, key), { recursive: true })
+    .map(String).filter(file => file.endsWith('.ts')).map(file => key + file.replace(/\\/g, '/'));
+}
+
+function selectionGaps(golden: Golden, maps: Maps, globals: string[], modulesFor = expandModule): string[] {
+  const gaps: string[] = [];
+  for (const [key, sources] of Object.entries(golden.modules)) {
+    for (const module of modulesFor(key)) {
+      for (const lane of LANES) {
+        const result = selectTests([module], maps[lane], globals);
+        if (result.reason.startsWith('global')) continue;
+        const selected = new Set(result.selected);
+        for (const source of sources) {
+          const recorded = golden.sources[source]?.[lane];
+          if (recorded === undefined) { gaps.push(`${module}  no recorded ${lane} selection for source ${source}`); continue; }
+          const missing = recorded === 'global' ? ['(every eval: source was a global touchfile)'] : recorded.filter(name => !selected.has(name));
+          if (missing.length) gaps.push(`${module}  ${lane} misses ${missing.join(', ')} (selected by ${source} before the move)`);
+        }
+      }
+    }
+  }
+  return gaps;
+}
+
+function formatGaps(gaps: string[], file: string): string {
+  return [
+    `Touchfile move coverage: ${gaps.length} gap(s):`,
+    ...gaps.map(gap => `  ${gap}`),
+    'Rule: code moved out of a file keeps that file\'s paid-eval selection, so an edit to the new module still runs the evals the old file ran.',
+    'Fix: add the new module (or a directory glob such as \'test/helpers/pty/**\') to every touchfile entry that lists its source file in test/helpers/touchfiles-data.ts (E2E, LLM judge, or GLOBAL_TOUCHFILES).',
+    `Golden: ${GOLDEN_DIR}/${file}; re-record a source's selection only for a deliberate, reviewed touchfile change.`,
+  ].join('\n');
+}
+
+const goldens = fs.readdirSync(path.join(ROOT, GOLDEN_DIR)).filter(file => file.endsWith('.json')).sort();
+
+describe('touchfile coverage for moved code', () => {
+  test('at least one golden is recorded', () => {
+    expect(goldens.length).toBeGreaterThan(0);
+  });
+
+  test.each(goldens)('%s: every moved module exists and selects a superset of its sources', file => {
+    const golden = JSON.parse(fs.readFileSync(path.join(ROOT, GOLDEN_DIR, file), 'utf8')) as Golden;
+    for (const key of Object.keys(golden.modules)) {
+      const modules = expandModule(key);
+      expect(modules.length, `${key} in ${GOLDEN_DIR}/${file} names no files`).toBeGreaterThan(0);
+      for (const module of modules) expect(fs.existsSync(path.join(ROOT, module)), `${module} is listed in ${GOLDEN_DIR}/${file} but does not exist`).toBe(true);
+    }
+    const gaps = selectionGaps(golden, MAPS, GLOBAL_TOUCHFILES);
+    if (gaps.length) throw new Error(formatGaps(gaps, file));
+  });
+
+  test('a planted module missing one source entry, or a dropped global source, is reported with the fix', () => {
+    const golden: Golden = {
+      workstream: 'planted', recordedAt: 'test',
+      sources: {
+        'src/old.ts': { e2e: ['eval-a', 'eval-b'], llmJudge: [] },
+        'src/global.ts': { e2e: 'global', llmJudge: [] },
+      },
+      modules: { 'src/new/': ['src/old.ts'], 'src/moved-global.ts': ['src/global.ts'] },
+    };
+    const maps: Maps = { e2e: { 'eval-a': ['src/old.ts', 'src/new/**'], 'eval-b': ['src/old.ts'] }, llmJudge: {} };
+    const gaps = selectionGaps(golden, maps, ['src/global.ts'], key => key.endsWith('/') ? ['src/new/module.ts'] : [key]);
+    expect(gaps).toEqual([
+      'src/new/module.ts  e2e misses eval-b (selected by src/old.ts before the move)',
+      'src/moved-global.ts  e2e misses (every eval: source was a global touchfile) (selected by src/global.ts before the move)',
+    ]);
+    expect(formatGaps(gaps, 'planted.json')).toContain('Fix: add the new module');
+    expect(formatGaps(gaps, 'planted.json')).toContain(`Golden: ${GOLDEN_DIR}/planted.json`);
   });
 });
