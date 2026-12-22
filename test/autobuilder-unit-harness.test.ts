@@ -506,3 +506,52 @@ describe.skipIf(!POSIX || !hasJq())('Seat C L2 required-reference failures', () 
     })
   }
 })
+
+// The model that RAN decides Seat C on both lanes. L2 runs the shell block the relay is given, then the workflow's re-check.
+describe.skipIf(!POSIX || !hasJq())('Seat C runtime model on L1 and L2', () => {
+  for (const lane of ['L1', 'L2']) {
+    for (const [model, status] of [
+      ['claude-fable-5-1', 'PRESENT'], ['claude-fable-5-2', 'PRESENT'],
+      ['claude-fable-5-9', 'INVALID'], ['claude-opus-5', 'INVALID'],
+    ]) {
+      test(`${lane}: a review that ran on ${model} is ${status}`, async () => {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abu-seatc-model-'))
+        const name = `seatc-model-${lane}-${model}`
+        const final_line = 'REVIEW_COMPLETE: findings=0'
+        let reviews = 0
+        scenarios[name] = {
+          args: { maxRounds: 1, autoFourth: false },
+          override(label: string, opts: { model: string }, prompt: string) {
+            if (!/seat C/.test(label) || /shadow/.test(label)) return
+            if (/seat C \(L2/.test(label)) {
+              reviews++
+              const out = path.join(dir, 'review.json')
+              fs.writeFileSync(out, JSON.stringify({ result: `No findings.\n${final_line}\n` }))
+              fs.writeFileSync(`${out}.status.json`, JSON.stringify({ class: 'ok', exit: 0, exit_code: 0, runtime_model: model, tainted: false }))
+              const block = prompt.match(/\n(S="\$OUT\.status\.json"; TXT="\$ADIR\/review\.txt"[\s\S]*?)\n6\. cp/)![1]
+              const run = spawnSync('bash', ['-c', block], { encoding: 'utf8', env: { ...process.env, OUT: out, ADIR: dir }, timeout: SUB_TIMEOUT_MS })
+              const verdict_line = run.stdout.trim()
+              expect(verdict_line).toContain(`SEATC status=${status} class=ok`)
+              return { member: 'seat_c', status: 'PRESENT', verdict: 'PASS', class: 'ok', verdict_line }
+            }
+            if (opts.model === 'haiku') return
+            if (lane === 'L2') return null // both L1 models unavailable
+            reviews++
+            return { member: 'seat_c', status: 'PRESENT', verdict: 'PASS', p1: [], final_line, actual_model: model }
+          },
+          expect: () => true,
+        }
+        try {
+          const run = await runScenario(name, SCRIPT)
+          if (!run.ok) throw new Error(run.detail)
+          expect(reviews).toBeGreaterThan(0)
+          expect(run.res.rounds.find((r: { round?: number }) => r.round).members_present.seat_c).toBe(status)
+          expect(run.res.status).toBe(status === 'PRESENT' ? 'READY' : 'BLOCKED')
+        } finally {
+          delete scenarios[name]
+          fs.rmSync(dir, { recursive: true, force: true })
+        }
+      })
+    }
+  }
+})
