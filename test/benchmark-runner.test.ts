@@ -36,6 +36,13 @@ for (const model of [CLAUDE_FRONTIER_EVAL_MODEL, CODEX_FRONTIER_MODEL]) {
   });
 }
 
+test('estimateCostUsd prices Opus 5.6 input, output and cache reads at their explicit rates', () => {
+  // $4 input + $20 output + $0.20 cache reads per MTok, not the legacy 10% cache rate ($0.40).
+  expect(estimateCostUsd({ input: 1_000_000, output: 0 }, 'claude-opus-5-6')).toBe(4);
+  expect(estimateCostUsd({ input: 0, output: 1_000_000 }, 'claude-opus-5-6')).toBe(20);
+  expect(estimateCostUsd({ input: 0, output: 0, cached: 1_000_000 }, 'claude-opus-5-6')).toBe(0.2);
+});
+
 test('Fable cache reads use its explicit rate alongside uncached input and output', () => {
   expect(estimateCostUsd({ input: 0, output: 0, cached: 1_000_000 }, 'claude-fable-5-1')).toBe(0.25);
   // $0.01 uncached + $0.01 output + $0.001 cache reads, not the legacy 10% rate.

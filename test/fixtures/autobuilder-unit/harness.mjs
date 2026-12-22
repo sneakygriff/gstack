@@ -58,6 +58,7 @@ const PSET = { repo_slug: 'acme/app', lane_slug: 'acme/app', recorded_pr: 12, re
 const SEATC_OK = { member: 'seat_c', status: 'PRESENT', verdict: 'PASS', p1: [], final_line: 'REVIEW_COMPLETE: findings=0', actual_model: 'claude-fable-5-1' }
 const SEATX_OK = { member: 'seat_x', status: 'PRESENT', verdict: 'PASS', class: 'ok', report: '/r.md', verdict_line: 'VERDICT=PRESENT_CLEAN reason=no_p1 p1_count=0 runtime_model=gpt-6-astra' }
 const CONS_CLEAN = { verdict: 'CLEAN', members_present: { seat_c: 'PRESENT', seat_x: 'PRESENT' }, p1: [], fixes: [], deferred_p2: [{ finding: 'minor naming', owner: 'T-A' }], members: 'all' }
+const INTEGRATION_P1 = { verdict: 'FAIL', members_present: {}, p1: ['broken merge'], fixes: [{ owner: 'integration', item: 'broken merge', severity: 'P1', checks: [{ name: 'unit', command: 'bun test a' }] }], deferred_p2: [], members: 'x', new_p1: true }
 const CONS_P1 = { verdict: 'FAIL', members_present: { seat_c: 'PRESENT', seat_x: 'PRESENT' }, p1: ['bug'], fixes: [{ owner: 'T-A', item: 'fix bug', severity: 'P1', checks: [{ name: 'unit', command: 'bun test a' }] }], deferred_p2: [], members: 'x', new_p1: true }
 
 function makeAgent(sc, calls, ctx) {
@@ -194,6 +195,17 @@ const scenarios = {
       if (/r2 consolidate/.test(L)) return { verdict: 'CLEAN', members_present: {}, p1: [], fixes: [{ owner: 'integration', item: 'doc cite', severity: 'P2', checks: [] }], deferred_p2: [], members: 'x' }
     },
     expect: (r, c) => r.status === 'READY' && has(c, /r2-p2 delta review/) && !has(c, /r2 seat C/) && has(c, /r2 seat X/),
+  },
+  integrationP1Opus56: { // a P1 no task owns: the integration owner row starts on L1 Opus 5.6
+    override(L) { if (/r1 consolidate/.test(L)) return INTEGRATION_P1 },
+    expect: (r, c) => r.status === 'READY' && c.some(x => /^fix-r1 integration/.test(x.label) && !/\(l[23]/.test(x.label) && x.model === 'claude-opus-5-6' && x.effort === 'high') && !has(c, /^fix-r1 integration \(l[23]/),
+  },
+  integrationP1Spill: { // ... then L2 Opus 5.6, before L3
+    override(L) {
+      if (/r1 consolidate/.test(L)) return INTEGRATION_P1
+      if (/^fix-r1 integration/.test(L) && !/\(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' }
+    },
+    expect: (r, c) => r.status === 'READY' && has(c, /^fix-r1 integration \(l2 claude-opus-5-6\)/) && !has(c, /^fix-r1 integration \(l3/),
   },
   astraQuotaOrdinaryWaits: { // R1: no Sol after an Astra quota; ordinary gate waits without acceptDegraded
     override(L) { if (/seat X \(gpt-6-astra\)/.test(L)) return { member: 'seat_x', status: 'ABSENT', verdict: 'ABSENT', class: 'quota', reset_at: '2026-10-19T22:00:00Z' } },
@@ -463,6 +475,11 @@ const scenarios = {
   shipDeltaScopedToOwnChanges: { codeChanged: true, deltaFiles: ['src/conflict.ts', 'VERSION'], expect: (r, c) => r.status === 'READY' && /Review ONLY the changes to these paths: \["src\/conflict\.ts"\]/.test((c.find(x => /ship delta review/.test(x.label)) || {}).prompt || '') },
   reviewedTreeMissing: { override(L) { if (/\/ship prepare/.test(L)) return { status: 'COMMITTED', head: SHA('f'), code_changed: false } }, expect: (r, c) => r.status === 'BLOCKED' && /reviewed-tree snapshot/.test(r.stopped) && !has(c, /publish/) },
   publishBlockedPrExists: { override(L) { if (/\/ship publish/.test(L)) return { status: 'BLOCKED', pushed: false, head: SHA('f'), notes: 'git push failed' } }, expect: (r, c) => r.status === 'BLOCKED' && /publish not confirmed/.test(r.stopped) && !has(c, /find PR|wait CI/) },
+  shipOpenPreparesOnOpus56: { // both seats PRESENT, P1 kept by the operator: a non-clean gate prepares on Opus 5.6, not Haiku
+    args: { maxRounds: 1, autoFourth: false, shipOpenP1: 'ship anyway' },
+    override(L) { if (/consolidate/.test(L)) return CONS_P1 },
+    expect: (r, c) => r.status === 'READY' && c.some(x => x.label === 'U1 /ship prepare' && x.model === 'claude-opus-5-6' && x.effort === 'high'),
+  },
   shipOpenAbsentSeat: {
     args: { maxRounds: 1, autoFourth: false, shipOpenP1: 'ship anyway' },
     override(L) {
@@ -815,6 +832,10 @@ const scenarios = {
   routeT3Opus55Override: {
     args: { waves: [[{ id: 'T-C', impl: 'claude', model: 'claude-opus-5-5', tier: 'T3' }]] }, wt: [],
     expect: (r, c) => r.status === 'READY' && has(c, /^build T-C \(l2 claude-opus-5-5\)/) && !r.incidents.some(i => i.class === 'override_refused'),
+  },
+  routeT1Opus55Override: { // low tier takes its own path (lowModel): the explicit 5.5 override is honoured there too
+    args: { waves: [[{ id: 'T-A', impl: 'claude', model: 'claude-opus-5-5', tier: 'T1' }]] }, wt: [],
+    expect: (r, c) => r.status === 'READY' && c.some(x => x.label === 'build T-A (claude-opus-5-5)' && x.model === 'claude-opus-5-5' && x.effort === 'high'),
   },
   routeT3L2Unavailable: {
     args: { waves: [[{ id: 'T-C', impl: 'claude', tier: 'T3' }]] }, wt: [],

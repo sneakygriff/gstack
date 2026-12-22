@@ -58,7 +58,10 @@ describe('autobuilder-unit.js static checks', () => {
     expect(lines.filter(l => !allowed.some(a => a.test(l)))).toEqual([])
     expect(lines).toHaveLength(allowed.length)
     const l2 = workflowSource.match(/const L2_MODEL = (\{[^}]+\})/)![1]
-    expect(Object.entries(new Function(`return ${l2}`)() as Record<string, string>).filter(([, to]) => to === 'claude-opus-5-5')).toEqual([['claude-opus-5-5', 'claude-opus-5-5']])
+    expect(new Function(`return ${l2}`)()).toEqual({
+      haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', fable: 'claude-opus-5-6',
+      'claude-opus-5-6': 'claude-opus-5-6', 'claude-opus-5-5': 'claude-opus-5-5', 'claude-opus-4-8': 'claude-opus-5-6',
+    })
   })
   test('sensitive-path classifier samples', () => {
     const r = runClassifierSamples(SCRIPT)
