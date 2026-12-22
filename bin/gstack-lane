@@ -324,7 +324,7 @@
 #   gstack-lane summary --out <f>
 #       Prints ONE line from <f>.status.json — attempt_id lane model runtime_model class
 #       exit duration result_sha (+ reviewed_sha / tainted / model_mismatch /
-#       lane_update / skipped / rejected when present; l3: `bucket=<pct>% resets=<iso>`,
+#       runtime_model_conflict / lane_update / skipped / rejected when present; l3: `bucket=<pct>% resets=<iso>`,
 #       `credit_guard=<state>`, `credits spent: <d>`, `warning: <text>` when known) — never the
 #       CLI transcript.
 #       Exits with the recorded exit_code (1 when the status file is missing/invalid).
@@ -356,7 +356,8 @@
 #           review text → empty_body; no completion marker → no-completion-marker (V4: the
 #           review text's LAST non-empty line must be exactly `REVIEW_COMPLETE: findings=<n>`,
 #           n = its [P0]–[P3] finding count, optionally wrapped in ` ** or __ — an "I could
-#           not review / no diff" answer has none); codex runtime_model null → runtime_model_unverified,
+#           not review / no diff" answer has none); codex runtime_model null, or
+#           any seat with a runtime_model_conflict → runtime_model_unverified,
 #           or not policy-compatible (critical: gpt-6-astra; ordinary: gpt-6.1-sol or
 #           gpt-6-astra; always ∈ {--requested-model, gpt-6-astra}) → runtime_model_not_allowed
 #                                                                        → INVALID
@@ -477,7 +478,9 @@
 #                               of the final invocation; l2/l4 = that invocation's stdout JSON.
 #   <out>.status.json           FLAT top-level keys: attempt_id, task, lane, mode, tier,
 #                               requested_model (+_source), requested_effort, effort (final),
-#                               runtime_model (+_source, runtime_models[]), runtime_effort
+#                               runtime_model (+_source, runtime_models[]),
+#                               runtime_model_conflict (l2/l4 review: mixed | zero_output,
+#                               then runtime_model is null; else null), runtime_effort
 #                               (l3, from the rollout), model_mismatch (bool), exit (CLI),
 #                               class, class_detail, exit_code, duration_s,
 #                               attempt_started_at, sandbox, reviewed_sha (review HEAD, else
@@ -511,7 +514,8 @@
 #                               calls (H2); removed when the helper exits
 #
 # runtime_model comes only from the CLI's own records: l2/l4 = the JSON modelUsage key
-# (requested-model prefix match, else highest cost/output); l3 (E2) = the `turn_context`
+# (review: the ONLY model with output, else null + runtime_model_conflict; other modes:
+# requested-model prefix match among the models with output, else highest cost/output); l3 (E2) = the `turn_context`
 # record (payload.model / payload.effort) of <CODEX_HOME>/sessions/**/rollout-*<thread_id>.jsonl
 # (thread_id from the `thread.started` event; copied to inv-<n>/rollout.jsonl before the
 # per-invocation home is removed; source "rollout"), else null (source "none").
@@ -1001,8 +1005,17 @@ function runtimeModel() {
   const keys = usage ? Object.keys(usage) : [];
   if (!keys.length) return none;
   const num = (k, f) => (usage[k] && typeof usage[k][f] === "number" ? usage[k][f] : 0);
-  let pick = req ? keys.find((k) => k === req || k.startsWith(req)) : undefined;
-  if (!pick) pick = keys.slice().sort((a, b) => (num(b, "costUSD") - num(a, "costUSD")) || (num(b, "outputTokens") - num(a, "outputTokens")))[0];
+  const wrote = keys.filter((k) => num(k, "outputTokens") > 0);
+  // A review has ONE author. A model that wrote nothing is not it, even when it is the requested one; two authors (or a
+  // count that cannot be read beside one) or none leave the reviewer unknown: null, so every seat check fails closed.
+  if (E.GL_RUN_MODE === "review") {
+    const maybe = keys.filter((k) => !(usage[k] && usage[k].outputTokens === 0));
+    const conflict = !wrote.length ? "zero_output" : maybe.length > 1 ? "mixed" : null;
+    return { model: conflict ? null : wrote[0], effort: null, source: "modelUsage", all: keys, conflict };
+  }
+  const pool = wrote.length ? wrote : keys;
+  let pick = req ? pool.find((k) => k === req || k.startsWith(req)) : undefined;
+  if (!pick) pick = pool.slice().sort((a, b) => (num(b, "costUSD") - num(a, "costUSD")) || (num(b, "outputTokens") - num(a, "outputTokens")))[0];
   return { model: pick, effort: null, source: "modelUsage", all: keys };
 }
 function family(id) {
@@ -1430,6 +1443,7 @@ function finalize() {
     runtime_model: rm.model,
     runtime_model_source: rm.source,
     runtime_models: rm.all,
+    runtime_model_conflict: rm.conflict || null,
     runtime_effort: rm.effort,
     model_mismatch: !!(fr && ft && fr !== ft),
     exit: int(E.GL_EXIT),
@@ -1495,6 +1509,7 @@ function lineFor(s) {
   if (s.mode === "review") parts.push(`reviewed_sha=${v(s.reviewed_sha)}`);
   if (s.tainted) parts.push("tainted=true");
   if (s.model_mismatch) parts.push("model_mismatch=true");
+  if (s.runtime_model_conflict) parts.push(`runtime_model_conflict=${v(s.runtime_model_conflict)}`);
   if (s.lane_update === "pending") parts.push("lane_update=pending");
   if (s.skipped) parts.push(`skipped=${v(s.skipped)}`);
   if (s.rejected) parts.push("rejected=true");
@@ -1612,6 +1627,7 @@ function adjudicate() {
   const marker = lastLine.match(REVIEW_MARKER);
   if (!marker) { shadowVerdict("INVALID"); return say("INVALID", "no-completion-marker", 0, rm); }
   const notes = [];
+  if (s.runtime_model_conflict) return say("INVALID", "runtime_model_unverified", 0, rm); // any seat: author unknown
   if (seat === "codex") {
     if (!rm) return say("INVALID", "runtime_model_unverified", 0, rm);
     const policy = E.GL_GATE_CLASS === "critical" ? ["gpt-6-astra"] : ["gpt-6.1-sol", "gpt-6-astra"];
