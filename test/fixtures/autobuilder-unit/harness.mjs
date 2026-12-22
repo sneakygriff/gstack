@@ -172,7 +172,8 @@ const scenarios = {
     },
     expect: (r, c) => {
       const p = c.find(x => /verdict shadow r1 seat C L2/.test(x.label)).prompt
-      return /--mode seatc --regex BLOCKED /.test(p) && p.includes("printf '%s\\n' 'SEATC status=PRESENT") && c.some(x => /consolidate/.test(x.label) && /"parser":"shadow"/.test(x.prompt))
+      const l2 = c.find(x => /^r1 seat C \(L2/.test(x.label)).prompt
+      return /--lane l2 --mode review --model claude-opus-5-6 --effort high /.test(l2) && /--mode seatc --regex BLOCKED /.test(p) && p.includes("printf '%s\\n' 'SEATC status=PRESENT") && c.some(x => /consolidate/.test(x.label) && /"parser":"shadow"/.test(x.prompt))
     },
   },
   verdictParserRelayDead: { // the shadow relay dying is a fallback tag; the unit still reaches READY
@@ -229,7 +230,7 @@ const scenarios = {
     override(L) { if (/seat X \(gpt-6-astra\)/.test(L)) return { member: 'seat_x', status: 'ABSENT', verdict: 'ABSENT', class: 'quota', reset_at: 'R' } },
     expect: (r, c) => r.status === 'BLOCKED' && r.wait_until === 'R' && !has(c, /seat X \(gpt-6\.1-sol\)/),
   },
-  fableQuota: { override(L, o) { if (o.model === 'fable') return null }, expect: (r, c) => r.status === 'READY' && has(c, /r1 seat C \[claude-opus-5-6\]/) },
+  fableQuota: { override(L, o) { if (o.model === 'fable') return null }, expect: (r, c) => r.status === 'READY' && has(c, /r1 seat C \[claude-opus-5-6\]/) && c.some(x => /r1 consolidate/.test(x.label) && x.model === 'claude-opus-5-6') },
   seatCAllDown: {
     override(L, o) {
       if (/seat C \(L2/.test(L)) return { member: 'seat_c', status: 'ABSENT', verdict: 'ABSENT', class: 'quota' }
@@ -375,8 +376,8 @@ const scenarios = {
   seatXModelAstraExplicit: { args: { seatXModel: 'gpt-6-astra' }, expect: (r, c) => r.status === 'READY' && has(c, /^r1 seat X \(gpt-6-astra\)/) && !has(c, /seat X \(gpt-6\.1-sol\)/) },
   seatXDefaultAstraFirst: { expect: (r, c) => r.status === 'READY' && c.filter(x => /seat X/.test(x.label)).every(x => /gpt-6-astra/.test(x.label)) },
   seatCModelNotExact: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-6-preview' }) }, expect: (r) => r.rounds[0].verdict === 'RERUN_INVALID' },
-  seatCModelOpus56: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-6' }) }, expect: (r) => r.status === 'READY' },
-  seatCModelOpus55StillAllowed: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-5' }) }, expect: (r) => r.status === 'READY' },
+  seatCModelOpus56: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-6' }) }, expect: (r, c) => r.status === 'READY' && r.rounds[0].verdict === 'CLEAN' && c.filter(x => /seat C/.test(x.label)).length === 1 },
+  seatCModelOpus55StillAllowed: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-5' }) }, expect: (r, c) => r.status === 'READY' && r.rounds[0].verdict === 'CLEAN' && c.filter(x => /seat C/.test(x.label)).length === 1 },
   seatCModelOpus5Refused: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5' }) }, expect: (r) => r.rounds[0].verdict === 'RERUN_INVALID' },
   seatCModelLookalike: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'not-fable' }) }, expect: (r) => r.rounds[0].verdict === 'RERUN_INVALID' },
   seatCL2ModelNotAllowed: {
@@ -688,6 +689,15 @@ const scenarios = {
   stateWriteFailShip: { override(L) { if (/^state: Ship/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && /state\.json write failed/.test(r.stopped) && !has(c, /ship prepare/) },
   gateStartGuardRefused: { override(L) { if (/r1 gate start/.test(L)) return { guard_exit: 1, guard_lines: ['filter_path=big.bin filter=lfs'], reviewed_sha: '', files_since_base: [], files_since_prev: [] } }, expect: (r, c) => r.status === 'BLOCKED' && /filter_path/.test(r.stopped) && !has(c, /seat/) },
   gatedHeadMoved: { override(L) { if (L === 'gated head') return SHA('6') }, expect: (r, c) => r.status === 'BLOCKED' && /not the gated head/.test(r.stopped) },
+  shipMergeConflictAlreadyOpus56: { // prepare aborts a conflicted merge whatever its model, so the resolving retry must still run
+    args: { shipModel: 'claude-opus-5-6' },
+    override(L, o) { if (L === 'U1 /ship prepare') return { status: 'BLOCKED', merge_conflict: true, notes: 'conflict' } },
+    expect: (r, c) => r.status === 'READY' && c.filter(x => /prepare \(merge conflict\)/.test(x.label) && x.model === 'claude-opus-5-6').length === 1,
+  },
+  shipMergeConflictUnresolved: { // one bounded retry: a second conflict stops the unit
+    override(L, o) { if (/^U1 \/ship prepare/.test(L)) return { status: 'BLOCKED', merge_conflict: true, notes: 'conflict' } },
+    expect: (r, c) => r.status === 'BLOCKED' && c.filter(x => /prepare \(merge conflict\)/.test(x.label)).length === 1,
+  },
   shipMergeConflictOpus: {
     override(L, o) { if (L === 'U1 /ship prepare') return { status: 'BLOCKED', merge_conflict: true, notes: 'conflict' } },
     expect: (r, c) => r.status === 'READY' && c.some(x => /prepare \(merge conflict\)/.test(x.label) && x.model === 'claude-opus-5-6'),
@@ -802,6 +812,16 @@ const scenarios = {
     args: { waves: [[{ id: 'T-C', impl: 'claude', tier: 'T3' }]] }, wt: [],
     override(L) { if (/^build T-C \(l2/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
     expect: (r, c) => r.status === 'READY' && idx(c, /^build T-C \(l3 gpt-6-astra\)/) > idx(c, /^build T-C \(l2/),
+  },
+  routeT3FinalSpill: { // L2 and L3 both down: T3 lands on L1 Opus 5.6
+    args: { waves: [[{ id: 'T-C', impl: 'claude', tier: 'T3' }]] }, wt: [],
+    override(L) { if (/^build T-C \(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
+    expect: (r, c) => r.status === 'READY' && c.some(x => /^build T-C/.test(x.label) && !/\(l[23]/.test(x.label) && x.model === 'claude-opus-5-6'),
+  },
+  routeT2FinalSpill: {
+    args: { waves: [[{ id: 'T-B', impl: 'codex', tier: 'T2' }]] },
+    override(L) { if (/^build T-B \(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
+    expect: (r, c) => r.status === 'READY' && c.some(x => /^build T-B/.test(x.label) && !/\(l[23]/.test(x.label) && x.model === 'claude-opus-5-6'),
   },
   routeT2CodexUnavailable: {
     args: { waves: [[{ id: 'T-B', impl: 'codex', model: 'gpt-6-luna', tier: 'T2' }]] },

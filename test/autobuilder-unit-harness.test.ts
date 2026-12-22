@@ -52,6 +52,13 @@ describe('autobuilder-unit.js static checks', () => {
     expect(js).toContain('claude-opus-5-6')
     expect([...sh].sort()).toEqual([...js].sort())
   })
+  test('Opus 5.5 survives only as an explicit override and in the Seat C runtime allowlists', () => {
+    const lines = workflowSource.split('\n').filter(l => /opus[- ]5[-.]5/i.test(l)).map(l => l.trim())
+    const allowed = [/^const L2_MODEL = /, /^const CLAUDE_HI = /, /^if \(m === 'claude-opus-5-5' \|\| m === 'claude-opus-4-8'\)/, /^else case "\$RMN" in /, /^const SEATC_MODELS = /]
+    expect(lines.filter(l => !allowed.some(a => a.test(l)))).toEqual([])
+    expect(lines).toHaveLength(allowed.length)
+    expect(workflowSource).toContain("const TRAILER = 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>'")
+  })
   test('sensitive-path classifier samples', () => {
     const r = runClassifierSamples(SCRIPT)
     expect(r.lines.filter((l: string) => l.startsWith('FAIL'))).toEqual([])

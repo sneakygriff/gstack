@@ -378,7 +378,7 @@ NOT read the plan into your own context.
 **Chunk into ship-units (BEFORE the freeze — this is a hard requirement, not a preference).**
 <!-- retro-2026-10-19 item 6 --> Unchunked runs balloon: past runs ended at 10-20k lines of diff in one
 deploy, where nobody still holds full context. So: an **orchestration-class** subagent (Fable / Opus
-5.6 / Opus 5.5 / Opus 4.8-max) estimates production LOC per milestone and decides any split — judgment, never R
+5.6 / Opus 4.8-max) estimates production LOC per milestone and decides any split — judgment, never R
 work. Group consecutive milestones into **ship-units of ≤2,500 projected production LOC** (tests do
 not count toward the cap). A SINGLE milestone projected over the cap is split here, at resolution,
 with the split shown to the user — never silently, never after the freeze. Pre-agreed cut boundaries

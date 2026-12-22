@@ -24,6 +24,8 @@ export const PRICING: Record<string, ModelPricing> = {
   // Claude (Anthropic)
   // https://platform.claude.com/docs/en/models/fable-5-1/overview#pricing
   'claude-fable-5-1':  { input_per_mtok: 10.00, output_per_mtok: 50.00, cached_input_per_mtok: 0.25, as_of: '2026-09' },
+  // https://platform.claude.com/docs/en/about-claude/pricing
+  'claude-opus-5-6':    { input_per_mtok: 4.00,  output_per_mtok: 20.00, cached_input_per_mtok: 0.20, as_of: '2026-12' },
   'claude-opus-4-7':    { input_per_mtok: 15.00, output_per_mtok: 75.00, as_of: '2026-04' },
   'claude-sonnet-4-6':  { input_per_mtok: 3.00,  output_per_mtok: 15.00, as_of: '2026-04' },
   'claude-haiku-4-5':   { input_per_mtok: 1.00,  output_per_mtok: 5.00,  as_of: '2026-04' },

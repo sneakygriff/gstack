@@ -80,8 +80,8 @@ launch, outcome classification, worktrees, commits) live in `~/.claude/skills/gs
 
 | Lane | Account / transport | Models | Role |
 |---|---|---|---|
-| **L0** root | this session | Fable 5.1 / Opus 5.6 / Opus 5.5 / Opus 4.8 | Orchestration ONLY. Never implements. |
-| **L1** in-session | Agent tool (shares L0's quota) | `fable`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-opus-4-8`, `sonnet`, `haiku` | Decomposition, synthesis, integration, gate Seat C, Haiku dev (R/T0/T1). Opus/Sonnet implement only as LAST spillover. |
+| **L0** root | this session | Fable 5.1 / Opus 5.6 / Opus 4.8 (Opus 5.5 only when the session already runs on it) | Orchestration ONLY. Never implements. |
+| **L1** in-session | Agent tool (shares L0's quota) | `fable`, `claude-opus-5-6`, `claude-opus-4-8`, `sonnet`, `haiku` (`claude-opus-5-5` only as an explicit per-task override) | Decomposition, synthesis, integration, gate Seat C, Haiku dev (R/T0/T1). Opus/Sonnet implement only as LAST spillover. |
 | **L2** Claude #2 | second Claude account: `CLAUDE_CONFIG_DIR=<claude_overflow_dir> claude -p`, hooks/MCP off, explicit `--tools` (review: Read/Grep/Glob, no Bash), inherited tokens unset | `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5` — NEVER Fable (`claude -p` bills Fable to usage credits; the helper rejects it without `--allow-credit-billing`, which this skill never passes) | Primary for T3; Haiku spill; Seat C fallback (adds QUOTA, not vendor diversity — L2 is still Claude). |
 | **L3** Codex | ChatGPT subscription, hermetic `CODEX_HOME` kept OUTSIDE the run tree (`${GSTACK_HOME:-~/.gstack}/lane-codex-home/<run-id>/`, no MCP servers, config rewritten per use) | `gpt-6.1-sol`, `gpt-6-luna`, `gpt-6-astra` (fastest drain of the ONE shared Codex quota) | Primary implementation pool T2; T0/T1 escalation; gate Seat X (Astra); the per-milestone plan review. |
 | **L4** | — | — | Not used by this skill since v1.8 (operator decision 2026-10-19); `gstack-lane` keeps its L4 support and security contract unchanged. <!-- v1.8 decision D-A --> |
@@ -166,8 +166,8 @@ This skill explicitly authorizes setting `effort: "low"` on R dispatches and `ef
 
 **Orchestration class.** Fable (`claude-fable-5-1`), **Opus 4.8-max** (`claude-opus-4-8` at
 `max`/`xhigh` where exposed, else `high` — the orchestration floor), **Opus 5.6** (`claude-opus-5-6`) and **Opus 5.5** (`claude-opus-5-5`)
-may orchestrate, decompose, synthesize and consolidate. Dispatches use Opus 5.6; Opus 5.5 stays valid
-for a session already running on it and as an explicit override. **Earlier Opus 5 builds
+may orchestrate, decompose, synthesize and consolidate. Orchestration dispatches use Opus 5.6, never
+Opus 5.5: 5.5 stays valid only for a session already running on it and as an explicit per-task T2/T3 override. **Earlier Opus 5 builds
 (`claude-opus-5`, any Opus 5 id other than 5.5 or 5.6) NEVER orchestrate** — T2/T3 coding only.
 
 **Fable availability — probe once at loop start, never attempt-and-catch per dispatch** (hosts
@@ -178,8 +178,8 @@ error → cache "unavailable", route orchestration/synthesis/Seat C to **Opus 5.
 and print "Fable unavailable in this runtime (probe returned <id>); routing synthesis to Opus 5.6."
 
 **Resolve the bare `opus` alias in the same step** (one probe, `model: opus`) only if you will use
-it: → Opus 5.6 or 5.5: orchestration AND T2/T3; → an earlier Opus 5: T2/T3 ONLY; → Opus 4.8: the
-orchestration floor. No Fable / Opus 4.8 / Opus 5.5 / Opus 5.6 route for orchestration → STOP (`BLOCKED` /
+it: → Opus 5.6: orchestration AND T2/T3; → Opus 5.5: pass `claude-opus-5-6` by full id instead; → an earlier Opus 5: T2/T3 ONLY; → Opus 4.8: the
+orchestration floor. No Fable / Opus 5.6 / Opus 4.8 route for orchestration → STOP (`BLOCKED` /
 `NEEDS_CONTEXT`); never quietly orchestrate below the Opus class.
 
 **Check YOURSELF too — the top-level session is the primary orchestrator.** At loop start, state
