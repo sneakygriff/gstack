@@ -167,7 +167,8 @@ This skill explicitly authorizes setting `effort: "low"` on R dispatches and `ef
 **Orchestration class.** Fable (`claude-fable-5-1`), **Opus 4.8-max** (`claude-opus-4-8` at
 `max`/`xhigh` where exposed, else `high` — the orchestration floor), **Opus 5.6** (`claude-opus-5-6`) and **Opus 5.5** (`claude-opus-5-5`)
 may orchestrate, decompose, synthesize and consolidate. Orchestration dispatches use Opus 5.6, never
-Opus 5.5: 5.5 stays valid only for a session already running on it and as an explicit per-task T2/T3 override. **Earlier Opus 5 builds
+Opus 5.5. 5.5 is dispatched only by an explicit per-task `model` override; a session already running on it
+may keep orchestrating, and Seat C accepts a review the runtime reports as 5.5. **Earlier Opus 5 builds
 (`claude-opus-5`, any Opus 5 id other than 5.5 or 5.6) NEVER orchestrate** — T2/T3 coding only.
 
 **Fable availability — probe once at loop start, never attempt-and-catch per dispatch** (hosts

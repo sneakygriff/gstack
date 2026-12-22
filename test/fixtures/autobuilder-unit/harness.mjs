@@ -690,9 +690,17 @@ const scenarios = {
   gateStartGuardRefused: { override(L) { if (/r1 gate start/.test(L)) return { guard_exit: 1, guard_lines: ['filter_path=big.bin filter=lfs'], reviewed_sha: '', files_since_base: [], files_since_prev: [] } }, expect: (r, c) => r.status === 'BLOCKED' && /filter_path/.test(r.stopped) && !has(c, /seat/) },
   gatedHeadMoved: { override(L) { if (L === 'gated head') return SHA('6') }, expect: (r, c) => r.status === 'BLOCKED' && /not the gated head/.test(r.stopped) },
   shipMergeConflictAlreadyOpus56: { // prepare aborts a conflicted merge whatever its model, so the resolving retry must still run
-    args: { shipModel: 'claude-opus-5-6' },
+    args: { shipModel: 'claude-opus-5-6' }, codeChanged: true, deltaFiles: ['src/conflict.ts', 'VERSION'],
     override(L, o) { if (L === 'U1 /ship prepare') return { status: 'BLOCKED', merge_conflict: true, notes: 'conflict' } },
-    expect: (r, c) => r.status === 'READY' && c.filter(x => /prepare \(merge conflict\)/.test(x.label) && x.model === 'claude-opus-5-6').length === 1,
+    expect: (r, c) => {
+      const p = c.filter(x => /\/ship prepare/.test(x.label))
+      return r.status === 'READY' && p.length === 2 && p.every(x => x.model === 'claude-opus-5-6') && / merge --abort /.test(p[0].prompt) && !/resolve every conflict/.test(p[0].prompt)
+        && !/ merge --abort /.test(p[1].prompt) && /resolve every conflict/.test(p[1].prompt) && /src\/conflict\.ts/.test(c.find(x => /ship delta review/.test(x.label)).prompt)
+    },
+  },
+  opus56OwnsMergeAndIntegration: { // the single integration owner, and the commit trailer in every prompt that commits
+    expect: (r, c) => r.status === 'READY' && [/^merge wave/, /^integrate U1/].every(re => c.some(x => re.test(x.label)) && c.filter(x => re.test(x.label)).every(x => x.model === 'claude-opus-5-6'))
+      && [/^build T-A/, /^build T-B \(l3/, /^merge wave/, /^integrate U1/, /\/ship prepare/].every(re => c.filter(x => re.test(x.label)).every(x => x.prompt.includes('Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>')) && c.some(x => re.test(x.label))),
   },
   shipMergeConflictUnresolved: { // one bounded retry: a second conflict stops the unit
     override(L, o) { if (/^U1 \/ship prepare/.test(L)) return { status: 'BLOCKED', merge_conflict: true, notes: 'conflict' } },
@@ -816,12 +824,12 @@ const scenarios = {
   routeT3FinalSpill: { // L2 and L3 both down: T3 lands on L1 Opus 5.6
     args: { waves: [[{ id: 'T-C', impl: 'claude', tier: 'T3' }]] }, wt: [],
     override(L) { if (/^build T-C \(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
-    expect: (r, c) => r.status === 'READY' && c.some(x => /^build T-C/.test(x.label) && !/\(l[23]/.test(x.label) && x.model === 'claude-opus-5-6'),
+    expect: (r, c) => r.status === 'READY' && idx(c, /^build T-C \(l2 claude-opus-5-6\)/) >= 0 && idx(c, /^build T-C \(l3 gpt-6-astra\)/) > idx(c, /^build T-C \(l2/) && c.findIndex(x => /^build T-C/.test(x.label) && !/\(l[23]/.test(x.label) && x.model === 'claude-opus-5-6') > idx(c, /^build T-C \(l3/),
   },
   routeT2FinalSpill: {
     args: { waves: [[{ id: 'T-B', impl: 'codex', tier: 'T2' }]] },
     override(L) { if (/^build T-B \(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
-    expect: (r, c) => r.status === 'READY' && c.some(x => /^build T-B/.test(x.label) && !/\(l[23]/.test(x.label) && x.model === 'claude-opus-5-6'),
+    expect: (r, c) => r.status === 'READY' && idx(c, /^build T-B \(l3 gpt-6\.1-sol\)/) >= 0 && idx(c, /^build T-B \(l2 claude-opus-5-6\)/) > idx(c, /^build T-B \(l3/) && c.findIndex(x => /^build T-B/.test(x.label) && !/\(l[23]/.test(x.label) && x.model === 'claude-opus-5-6') > idx(c, /^build T-B \(l2/),
   },
   routeT2CodexUnavailable: {
     args: { waves: [[{ id: 'T-B', impl: 'codex', model: 'gpt-6-luna', tier: 'T2' }]] },
