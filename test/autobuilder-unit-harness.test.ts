@@ -50,6 +50,7 @@ describe('autobuilder-unit.js static checks', () => {
     const js = workflowSource.match(/const SEATC_MODELS = \[([^\]]+)\]/)![1].split(',').map(s => s.trim().replace(/'/g, ''))
     const sh = workflowSource.match(/case "\$RMN" in ([^)]+)\) R="" ;;/)![1].split('|')
     expect(js).toContain('claude-opus-5-6')
+    expect(js).toContain('claude-fable-5-2')
     expect([...sh].sort()).toEqual([...js].sort())
   })
   test('Opus 5.5 survives only as an explicit override and in the Seat C runtime allowlists', () => {

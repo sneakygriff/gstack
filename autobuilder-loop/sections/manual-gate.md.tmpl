@@ -123,7 +123,7 @@ Agent (subagent_type: general-purpose):
     last non-empty line, verbatim), p1_count, p2_count, report_path, follow_ups.
 ```
 Seat C is PRESENT only when `final_line` is the marker and `actual_model` is on the exact allowlist
-(`claude-fable-5-1`/`fable`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-opus-4-8`; same check on L1 and L2); otherwise
+(`claude-fable-5-1`/`claude-fable-5-2`/`fable`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-opus-4-8`; same check on L1 and L2); otherwise
 INVALID; a limit on every fallback → ABSENT.
 
 After both seats return: `gstack-lane worktree rm --run-dir "$RUN_DIR" --task gate-<m>-codex`

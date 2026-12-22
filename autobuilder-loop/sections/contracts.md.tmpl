@@ -162,7 +162,7 @@ boundary, migration, untrusted input). Unsure between two tiers → the higher o
 it, drop the key and put the effort instruction ("work at maximum reasoning effort") in the prompt.
 This skill explicitly authorizes setting `effort: "low"` on R dispatches and `effort: "max"` on Haiku dev.
 
-**Orchestration class.** Fable (`claude-fable-5-1`), **Opus 4.8-max** (`claude-opus-4-8` at
+**Orchestration class.** Fable (`claude-fable-5-1`, `claude-fable-5-2`), **Opus 4.8-max** (`claude-opus-4-8` at
 `max`/`xhigh` where exposed, else `high` — the orchestration floor), **Opus 5.6** (`claude-opus-5-6`) and **Opus 5.5** (`claude-opus-5-5`)
 may orchestrate, decompose, synthesize and consolidate. Orchestration dispatches use Opus 5.6, never
 Opus 5.5. 5.5 is dispatched only by an explicit per-task `model` override; a session already running on it
@@ -190,7 +190,7 @@ the model you are running as. Fable, Opus 4.8, Opus 5.5 or Opus 5.6 → proceed.
 orchestration set, in order `fable → claude-opus-5-6 → claude-opus-4-8`; a `quota` on a Claude
 synthesis call switches that step's model down this chain and re-runs it (the unit script's
 `synModel`/`synGateFrom`/`synConsFrom` args; `synModel`, `deltaModel` and `seatCModel` accept only
-`fable`, `claude-fable-5-1`, `claude-opus-5-6` or `claude-opus-4-8`, anything else stops the unit). There is no L2
+`fable`, `claude-fable-5-1`, `claude-fable-5-2`, `claude-opus-5-6` or `claude-opus-4-8`, anything else stops the unit). There is no L2
 step: L2 reviews are read-only with no Bash, and synthesis edits briefs and the rulings register. All three
 models out → stop with that limit's class and resume at the reset. T2/T3 work falls back only WITHIN its tier — the Opus
 class or the cross-vendor equivalent of rule 1 — and only when the requested model is actually

@@ -274,7 +274,7 @@ const SYN_CHAIN = ['fable', 'claude-opus-5-6', 'claude-opus-4-8']
 // The only models the synModel / deltaModel / seatCModel args may name. Shorter than CLAUDE_HI and SEATC_MODELS on
 // purpose: the per-task implementer override and the Seat C runtime allowlist accept one older Opus that is never dispatched
 // to orchestrate or review.
-const ORCH_MODELS = ['fable', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-4-8']
+const ORCH_MODELS = ['fable', 'claude-fable-5-1', 'claude-fable-5-2', 'claude-opus-5-6', 'claude-opus-4-8']
 const synFirst = (from, round) => ((A.synModel && round >= from) ? A.synModel : 'fable')
 const synChain = first => uniq([first].concat(SYN_CHAIN))
 
@@ -316,7 +316,7 @@ jq -er 'if type=="object" then (if (.result|type)=="string" then .result elif (.
 LAST=$(grep -v '^[[:space:]]*$' "$TXT" 2>/dev/null | tail -n 1)
 P1N=$(grep -c -E '^[[:space:]>|*_-]*([0-9]+[.)][[:space:]]*)?\[P[01]\]' "$TXT" 2>/dev/null); [ -n "$P1N" ] || P1N=0
 if [ "$EX" != "0/0" ]; then R=nonzero_exit
-else case "$RMN" in claude-fable-5-1|fable|claude-opus-5-6|claude-opus-5-5|claude-opus-4-8) R="" ;; *) R=runtime_model_not_allowed ;; esac; fi
+else case "$RMN" in claude-fable-5-1|claude-fable-5-2|fable|claude-opus-5-6|claude-opus-5-5|claude-opus-4-8) R="" ;; *) R=runtime_model_not_allowed ;; esac; fi
 if [ -z "$R" ] && ! printf '%s\n' "$LAST" | grep -q -E '^[[:space:]]*(\*\*|__)?REVIEW_COMPLETE: findings=[0-9]+(\*\*|__)?[[:space:]]*$'; then R=no-completion-marker; fi
 if [ -n "$R" ]; then echo "SEATC status=INVALID class=ok reason=$R p1=$P1N runtime_model=$RM"; else echo "SEATC status=PRESENT class=ok reason=complete p1=$P1N runtime_model=$RM"; fi`
 // retro-2026-10-19 item 6: SHIP_METER — the skill's step-f meter (tracked diff + untracked files, the same exclusions,
@@ -787,7 +787,7 @@ Write the full report to ${R}/gate-${U}-r${round}-seat-c.md.`
 const MARKER_RULE = 'End the report with exactly this final line and nothing after it: REVIEW_COMPLETE: findings=<n> (n = the number of [P1]/[P2] findings; 0 if none) — but ONLY if you actually read and reviewed the whole RANGE diff; if you could not, end instead with REVIEW_INCOMPLETE: <reason>.'
 const MARKER_RE = /^\s*(?:\*\*|__|`)?REVIEW_COMPLETE: findings=\d{1,4}(?:\*\*|__|`)?\s*$/
 // ruling S3: an EXACT, anchored allowlist of normalized full ids, the same set on L1 and L2 (SEATC_L2_ADJ)
-const SEATC_MODELS = ['claude-fable-5-1', 'fable', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-4-8']
+const SEATC_MODELS = ['claude-fable-5-1', 'claude-fable-5-2', 'fable', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-4-8']
 const seatCModelOk = m => SEATC_MODELS.includes(String(m || '').trim().toLowerCase())
 function seatCL1Check(env, chainModel, first) {
   const e = Object.assign({}, env, { member: 'seat_c', requested_model: chainModel, runtime_model: env.actual_model || null })

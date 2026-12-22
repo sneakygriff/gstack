@@ -72,4 +72,6 @@ test('the documented synthesis fallback and override list are the ones the workf
  expect(contract).toContain(`in order \`${chain.join(' → ')}\``);
  const doc=contract.match(/`seatCModel` accept only\s+([^;]+?), anything else stops the unit/)![1];
  expect([...doc.matchAll(/`([^`]+)`/g)].map(m=>m[1])).toEqual(list('ORCH_MODELS'));
+ const seatC=read('sections/manual-gate.md.tmpl').match(/on the exact allowlist\s+\(([^;]+);/)![1];
+ expect([...seatC.matchAll(/`([^`]+)`/g)].map(m=>m[1]).sort()).toEqual(list('SEATC_MODELS').sort());
 });
