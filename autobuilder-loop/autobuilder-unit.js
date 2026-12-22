@@ -49,8 +49,8 @@ export const meta = {
 //   gateClass          'ordinary' | 'critical' (T3-containing or FINAL milestone)   default 'ordinary'
 //   prNumber           PATCH only: the open PR whose branch receives the fix
 //   waves              [[{id, impl:'claude'|'codex', model, effort, tier:'T0'..'T3', note}]]
-//                      routing follows the skill's table (T0/T1 Haiku max; T2 L3 Sol -> L2 Opus 5.5 -> L1 Opus 5.5;
-//                      T3 L2 Opus 5.5 -> L3 Astra -> L1 Opus 5.5). The tier guard runs BEFORE a `model` override:
+//                      routing follows the skill's table (T0/T1 Haiku max; T2 L3 Sol -> L2 Opus 5.6 -> L1 Opus 5.6;
+//                      T3 L2 Opus 5.6 -> L3 Astra -> L1 Opus 5.6). The tier guard runs BEFORE a `model` override:
 //                      a Sonnet / Haiku / Luna override on a T2/T3 task, Sol on a T3 Codex task, or Luna on any Codex
 //                      task is refused (recorded) and the tier default runs.
 //   verdictParser      'jev' turns on the lib/verdict-parser.ts shadow (GSTACK_VERDICT_PARSER=jev; this VM has no process.env, so
@@ -69,7 +69,7 @@ export const meta = {
 //   seatCModel         Seat C first model (L1)                                     default 'fable'
 //   seatXModel         Seat X Codex model (L3): accepted ONLY as 'gpt-6-astra' (any other value stops the unit);
 //                      Sol is reachable only through the R1 substitution                default 'gpt-6-astra'
-//   shipModel          model for the /ship dispatches (default: haiku max with the skip list, else claude-opus-5-5)
+//   shipModel          model for the /ship dispatches (default: haiku max with the skip list, else claude-opus-5-6)
 //   deltaModel         first model of the one-Claude-seat scoped delta review (default: synthesis chain)
 //   extraFixes         [{owner, item, severity?, checks?:[{name, command}]}] operator-ordered fixes (PATCH: the fixes
 //                      to apply); `checks` = the targeted tests / typecheck the fix must pass (enforced via checks[]);
@@ -165,7 +165,7 @@ const VERDICT_JEV = A.verdictParser === 'jev'
 const PROD_WARN = 2000, PROD_CAP = 2500, PROD_LINEAR_CAP = 3000, TEST_WARN = 5000
 const GL = '~/.claude/skills/gstack/bin/gstack-lane'
 const SK = '~/.claude/skills/gstack'
-const TRAILER = 'Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'
+const TRAILER = 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>'
 const PR_FOOTER = '🤖 Generated with [Claude Code](https://claude.com/claude-code)'
 const DB = `ab_${U}`
 
@@ -213,12 +213,12 @@ let BRIEFS = IDS.map(id => `${B}/${id}.md`).join(', ')
 const tierOf = t => { const x = String((t && t.tier) || '').toUpperCase(); if (/^T[0-3]$/.test(x)) return x; return /haiku/.test(String((t && t.model) || '')) ? 'T1' : 'T2' }
 const isLow = t => ['T0', 'T1'].includes(tierOf(t))
 const HAIKU = { model: 'haiku', effort: 'max' } // v1.8 decision D-C: Haiku 5.5 at MAX effort for dev work
-const OPUS = { model: 'claude-opus-5-5', effort: 'high' }
-const L2_MODEL = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', 'claude-opus-5-5': 'claude-opus-5-5', 'claude-opus-4-8': 'claude-opus-5-5', fable: 'claude-opus-5-5' }
+const OPUS = { model: 'claude-opus-5-6', effort: 'high' }
+const L2_MODEL = { haiku: 'claude-haiku-5-5', sonnet: 'claude-sonnet-5-5', 'claude-opus-5-6': 'claude-opus-5-6', 'claude-opus-5-5': 'claude-opus-5-5', 'claude-opus-4-8': 'claude-opus-5-6', fable: 'claude-opus-5-6' }
 const l3Effort = e => (['none', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(e) ? e : (e === 'max' ? 'xhigh' : 'high'))
 // Rule 1 tier guard, applied BEFORE any `model` override: T2/T3 never run on Sonnet, Haiku or Luna; T3 Codex is Astra
 // only (Sol is legal up to T2); Luna is never a dev model (D-C: R-lane spillover only), on any tier.
-const CLAUDE_HI = ['claude-opus-5-5', 'claude-opus-4-8', 'fable']
+const CLAUDE_HI = ['claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-4-8', 'fable']
 const CODEX_BY_TIER = { T0: ['gpt-6.1-sol', 'gpt-6-astra'], T1: ['gpt-6.1-sol', 'gpt-6-astra'], T2: ['gpt-6.1-sol', 'gpt-6-astra'], T3: ['gpt-6-astra'] }
 function tierGuard(t) {
   const m = String((t && t.model) || '').toLowerCase()
@@ -233,13 +233,13 @@ function lowModel(t) {
   const eff = t.effort || 'high'
   if (!m || m === 'haiku' || m === 'claude-haiku-5-5') return HAIKU
   if (m === 'sonnet' || m === 'claude-sonnet-5-5') return { model: 'sonnet', effort: eff }
-  if (m === 'claude-opus-4-8') return { model: 'claude-opus-4-8', effort: eff }
-  return { model: 'claude-opus-5-5', effort: eff }
+  if (m === 'claude-opus-5-5' || m === 'claude-opus-4-8') return { model: m, effort: eff }
+  return { model: 'claude-opus-5-6', effort: eff }
 }
 // The skill's routing table as an ordered lane chain (first available lane wins; LANE_UNAVAILABLE -> next).
 //   T0/T1 claude: L1 Haiku max (-> L2 Haiku spill; check gap -> escalation)   T0/T1 codex: L3 <model> -> L1 Haiku max
-//   T2 codex: L3 Sol -> L2 Opus 5.5 -> L1 Opus 5.5                             T2 claude: L2 Opus 5.5 -> L1 Opus 5.5
-//   T3 claude: L2 Opus 5.5 -> L3 Astra xhigh -> L1 Opus 5.5                    T3 codex: L3 Astra xhigh -> L2 Opus 5.5 -> L1 Opus 5.5
+//   T2 codex: L3 Sol -> L2 Opus 5.6 -> L1 Opus 5.6                             T2 claude: L2 Opus 5.6 -> L1 Opus 5.6
+//   T3 claude: L2 Opus 5.6 -> L3 Astra xhigh -> L1 Opus 5.6                    T3 codex: L3 Astra xhigh -> L2 Opus 5.6 -> L1 Opus 5.6
 function implChain(t) {
   if (isLow(t)) {
     const l1 = { lane: 'l1', low: true, m: lowModel(t) }
@@ -250,17 +250,17 @@ function implChain(t) {
   const T3 = tierOf(t) === 'T3'
   if (t.impl === 'codex') {
     const cm = g.model || (T3 ? 'gpt-6-astra' : 'gpt-6.1-sol')
-    return [{ lane: 'l3', model: cm, effort: t.effort || (cm === 'gpt-6-astra' ? 'xhigh' : 'high') }, { lane: 'l2', model: 'claude-opus-5-5', effort: 'high' }, { lane: 'l1', model: 'claude-opus-5-5', effort: 'high' }]
+    return [{ lane: 'l3', model: cm, effort: t.effort || (cm === 'gpt-6-astra' ? 'xhigh' : 'high') }, { lane: 'l2', model: 'claude-opus-5-6', effort: 'high' }, { lane: 'l1', model: 'claude-opus-5-6', effort: 'high' }]
   }
-  const l1m = g.model || 'claude-opus-5-5'
-  const l2 = { lane: 'l2', model: L2_MODEL[l1m] || 'claude-opus-5-5', effort: eff }
+  const l1m = g.model || 'claude-opus-5-6'
+  const l2 = { lane: 'l2', model: L2_MODEL[l1m] || 'claude-opus-5-6', effort: eff }
   const l1 = { lane: 'l1', model: l1m, effort: eff }
   return T3 ? [l2, { lane: 'l3', model: 'gpt-6-astra', effort: 'xhigh' }, l1] : [l2, l1]
 }
 const routeDesc = t => implChain(t).map(s => (s.low ? `L1 ${s.m.model} ${s.m.effort}` : `${s.lane.toUpperCase()} ${s.model}`)).join(' -> ')
 
-// synthesis tier: fable -> claude-opus-5-5 -> claude-opus-4-8 (retro-2026-10-19 item 5)
-const SYN_CHAIN = ['fable', 'claude-opus-5-5', 'claude-opus-4-8']
+// synthesis tier: fable -> claude-opus-5-6 -> claude-opus-4-8 (retro-2026-10-19 item 5)
+const SYN_CHAIN = ['fable', 'claude-opus-5-6', 'claude-opus-4-8']
 const synFirst = (from, round) => ((A.synModel && round >= from) ? A.synModel : 'fable')
 const synChain = first => uniq([first].concat(SYN_CHAIN))
 
@@ -302,7 +302,7 @@ jq -er 'if type=="object" then (if (.result|type)=="string" then .result elif (.
 LAST=$(grep -v '^[[:space:]]*$' "$TXT" 2>/dev/null | tail -n 1)
 P1N=$(grep -c -E '^[[:space:]>|*_-]*([0-9]+[.)][[:space:]]*)?\[P[01]\]' "$TXT" 2>/dev/null); [ -n "$P1N" ] || P1N=0
 if [ "$EX" != "0/0" ]; then R=nonzero_exit
-else case "$RMN" in claude-fable-5-1|fable|claude-opus-5-5|claude-opus-4-8) R="" ;; *) R=runtime_model_not_allowed ;; esac; fi
+else case "$RMN" in claude-fable-5-1|fable|claude-opus-5-6|claude-opus-5-5|claude-opus-4-8) R="" ;; *) R=runtime_model_not_allowed ;; esac; fi
 if [ -z "$R" ] && ! printf '%s\n' "$LAST" | grep -q -E '^[[:space:]]*(\*\*|__)?REVIEW_COMPLETE: findings=[0-9]+(\*\*|__)?[[:space:]]*$'; then R=no-completion-marker; fi
 if [ -n "$R" ]; then echo "SEATC status=INVALID class=ok reason=$R p1=$P1N runtime_model=$RM"; else echo "SEATC status=PRESENT class=ok reason=complete p1=$P1N runtime_model=$RM"; fi`
 // retro-2026-10-19 item 6: SHIP_METER — the skill's step-f meter (tracked diff + untracked files, the same exclusions,
@@ -708,7 +708,7 @@ async function claudeImpl(job, where, from, m, why, ph) {
   if (!env) {
     const cls = await classify(m.model, label, ph)
     if (cls === 'quota') {
-      ran = L2_MODEL[m.model] || 'claude-opus-5-5'
+      ran = L2_MODEL[m.model] || 'claude-opus-5-6'
       env = await laneImpl({ lane: 'l2', model: ran, effort: m.effort, job, where, why: `L1 ${m.model} unavailable (${cls})`, tag: `spill-${ph}`, ph })
     } else env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: m.model, effort: m.effort, schema: ENV })
   }
@@ -764,7 +764,7 @@ Write the full report to ${R}/gate-${U}-r${round}-seat-c.md.`
 const MARKER_RULE = 'End the report with exactly this final line and nothing after it: REVIEW_COMPLETE: findings=<n> (n = the number of [P1]/[P2] findings; 0 if none) — but ONLY if you actually read and reviewed the whole RANGE diff; if you could not, end instead with REVIEW_INCOMPLETE: <reason>.'
 const MARKER_RE = /^\s*(?:\*\*|__|`)?REVIEW_COMPLETE: findings=\d{1,4}(?:\*\*|__|`)?\s*$/
 // ruling S3: an EXACT, anchored allowlist of normalized full ids, the same set on L1 and L2 (SEATC_L2_ADJ)
-const SEATC_MODELS = ['claude-fable-5-1', 'fable', 'claude-opus-5-5', 'claude-opus-4-8']
+const SEATC_MODELS = ['claude-fable-5-1', 'fable', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-opus-4-8']
 const seatCModelOk = m => SEATC_MODELS.includes(String(m || '').trim().toLowerCase())
 function seatCL1Check(env, chainModel, first) {
   const e = Object.assign({}, env, { member: 'seat_c', requested_model: chainModel, runtime_model: env.actual_model || null })
@@ -789,11 +789,11 @@ async function shadowVerdict(mode, regex, input, label, ph) {
   return (String((r && r.line) || '').match(/"parser":"(shadow|fallback)"/) || [])[1] || 'fallback'
 }
 
-// v1.8 decision D-B: Seat C = Fable high (L1) -> claude-opus-5-5 high (L1) -> claude-opus-5-5 high (L2)
+// v1.8 decision D-B: Seat C = Fable high (L1) -> claude-opus-5-6 high (L1) -> claude-opus-5-6 high (L2)
 async function seatC(round, seatScope, gs, prev) {
   const core = seatCCore(round, seatScope, gs, prev)
   const first = (A.synModel && round >= (A.synGateFrom || 99)) ? A.synModel : SEATC
-  const c = await callChain(`r${round} seat C`, uniq([first, 'claude-opus-5-5']), `${core}\n${MARKER_RULE}\nReturn the envelope (member=seat_c; status PRESENT only when you completed the review and the report ends with the REVIEW_COMPLETE line, else INVALID; final_line = the report's last non-empty line, verbatim; actual_model = the literal model id you are running as, from your own system context (never the name you were asked for); verdict PASS or FAIL, FAIL iff any [P1]; p1 = one line per [P1]; p2_count; report).`, { label: `r${round} seat C`, phase: 'Gate', effort: 'high', schema: GATE })
+  const c = await callChain(`r${round} seat C`, uniq([first, 'claude-opus-5-6']), `${core}\n${MARKER_RULE}\nReturn the envelope (member=seat_c; status PRESENT only when you completed the review and the report ends with the REVIEW_COMPLETE line, else INVALID; final_line = the report's last non-empty line, verbatim; actual_model = the literal model id you are running as, from your own system context (never the name you were asked for); verdict PASS or FAIL, FAIL iff any [P1]; p1 = one line per [P1]; p2_count; report).`, { label: `r${round} seat C`, phase: 'Gate', effort: 'high', schema: GATE })
   if (c.r) {
     const e = seatCL1Check(c.r, c.model, first)
     // only the content verdict is shadowed: a wrong runtime model is INVALID whatever the review says
@@ -804,23 +804,23 @@ async function seatC(round, seatScope, gs, prev) {
     return e
   }
   const T = safe(`gate-${U}-r${round}-c-l2`)
-  const label = `r${round} seat C (L2 claude-opus-5-5)`
+  const label = `r${round} seat C (L2 claude-opus-5-6)`
   const rng = seatScope === 'delta' ? `${prev}..${gs.reviewed_sha}` : `${BASE}...${gs.reviewed_sha}`
-  const p = `Rote relay for Seat C on lane L2 (second Claude account, claude-opus-5-5 at high effort; never Fable here, never --allow-credit-billing). Use Bash, every call with timeout 600000; run commands and copy their outputs; never read, judge or summarize review text yourself. Use the literal ADIR / OUT paths in every later call.
+  const p = `Rote relay for Seat C on lane L2 (second Claude account, claude-opus-5-6 at high effort; never Fable here, never --allow-credit-billing). Use Bash, every call with timeout 600000; run commands and copy their outputs; never read, judge or summarize review text yourself. Use the literal ADIR / OUT paths in every later call.
 1. ${GL} worktree add --run-dir ${RUN} --task ${T} --base ${gs.reviewed_sha} --detach --repo ${REPO} (reuse ${RUN}/wt/${T} if it exists). On failure return status ABSENT, verdict ABSENT, class error.
 2. AID=$(date -u +%Y%m%dT%H%M%SZ)-$$; ADIR=${RUN}/attempts/${T}/$AID; mkdir -p "$ADIR"; OUT="$ADIR/review.json".
 3. Write "$ADIR/prompt.txt" = the review brief between the markers, then a line "THE DIFF (you cannot run git; it is ${rng}):" and the output of git -C ${LANE} diff ${rng}, then "Already adjudicated in this unit (do not re-file without new facts):" and the content of ${RULINGS}. Append to the brief: "You cannot write files: reply with the full review text instead of writing the report. If the required rubric or checklist is missing or unreadable, end with REVIEW_INCOMPLETE: <reason>; never substitute remembered methodology or emit REVIEW_COMPLETE. Tag every finding [P1] or [P2] at the start of its line. ${MARKER_RULE}"
 <<<BRIEF
 ${core}
 BRIEF>>>
-4. The helper command is: ${GL} run --run-dir ${RUN} --lane l2 --mode review --model claude-opus-5-5 --effort high --timeout 1200 --retry-timeout 600 --cwd ${RUN}/wt/${T} --prompt-file "$ADIR/prompt.txt" --out "$OUT". ${POLL('<that command>', '$OUT', 2100)} Then SUMMARY=$(${GL} summary --out "$OUT" 2>&1).
+4. The helper command is: ${GL} run --run-dir ${RUN} --lane l2 --mode review --model claude-opus-5-6 --effort high --timeout 1200 --retry-timeout 600 --cwd ${RUN}/wt/${T} --prompt-file "$ADIR/prompt.txt" --out "$OUT". ${POLL('<that command>', '$OUT', 2100)} Then SUMMARY=$(${GL} summary --out "$OUT" 2>&1).
 5. Decode and adjudicate mechanically: write this block verbatim to "$ADIR/adj.sh" with a quoted heredoc (cat > "$ADIR/adj.sh" <<'ABU_ADJ_EOF' ... ABU_ADJ_EOF), then run OUT="$OUT" ADIR="$ADIR" bash "$ADIR/adj.sh" and copy its one SEATC line:
 ${SEATC_L2_ADJ}
 6. cp "$ADIR/review.txt" ${R}/gate-${U}-r${round}-seat-c.md 2>/dev/null; ${GL} worktree rm --run-dir ${RUN} --task ${T} --force.
-Envelope: member=seat_c; requested_model=claude-opus-5-5; runtime_model = the runtime_model= token of the SEATC line; summary_line=$SUMMARY verbatim; verdict_line = the SEATC line verbatim; class = its class= token; report=${R}/gate-${U}-r${round}-seat-c.md; status = its status= token (PRESENT, INVALID or ABSENT, copied, never upgraded); p1_count = its p1= token; verdict FAIL if status PRESENT and p1_count > 0, PASS if status PRESENT and p1_count = 0, INVALID if status INVALID, else ABSENT; p1=[].`
+Envelope: member=seat_c; requested_model=claude-opus-5-6; runtime_model = the runtime_model= token of the SEATC line; summary_line=$SUMMARY verbatim; verdict_line = the SEATC line verbatim; class = its class= token; report=${R}/gate-${U}-r${round}-seat-c.md; status = its status= token (PRESENT, INVALID or ABSENT, copied, never upgraded); p1_count = its p1= token; verdict FAIL if status PRESENT and p1_count > 0, PASS if status PRESENT and p1_count = 0, INVALID if status INVALID, else ABSENT; p1=[].`
   let e = await ask(p, { label, phase: 'Gate', model: 'haiku', effort: 'low', schema: GATE })
   if (!e) e = { status: 'ABSENT', verdict: 'ABSENT', class: await classify('haiku', label, 'Gate'), notes: 'the L2 relay died; Seat C never ran (not a reviewer verdict)' }
-  e = Object.assign({}, e, { member: 'seat_c', requested_model: 'claude-opus-5-5', substituted: `${first}->L2 claude-opus-5-5` })
+  e = Object.assign({}, e, { member: 'seat_c', requested_model: 'claude-opus-5-6', substituted: `${first}->L2 claude-opus-5-6` })
   // re-check the relay's copy against its own SEATC line (fail closed: a status the line does not show is INVALID)
   const vl = String(e.verdict_line || '')
   const st = String(e.status || '').toUpperCase()
@@ -830,7 +830,7 @@ Envelope: member=seat_c; requested_model=claude-opus-5-5; runtime_model = the ru
   if (tok) Object.assign(e, { status: tok, verdict: tok === 'PRESENT' ? (p1n > 0 ? 'FAIL' : 'PASS') : tok, p1_count: p1n, runtime_model: (vl.match(/\bruntime_model=(\S+)/) || [])[1] || null })
   else if (st !== 'ABSENT') Object.assign(e, { status: 'INVALID', verdict: 'INVALID', notes: `relay reported ${st || 'no status'} without a SEATC line (${vl.slice(0, 120)})` })
   if (String(e.status).toUpperCase() === 'PRESENT' && !seatCModelOk(e.runtime_model)) Object.assign(e, { status: 'INVALID', verdict: 'INVALID', notes: `runtime model ${e.runtime_model || 'null'} is not on the Seat C allowlist` })
-  if (String(e.status).toUpperCase() !== 'PRESENT') incidents.push({ step: `r${round} seat C`, model: 'claude-opus-5-5 (L2)', status: e.status, class: e.class || 'error' })
+  if (String(e.status).toUpperCase() !== 'PRESENT') incidents.push({ step: `r${round} seat C`, model: 'claude-opus-5-6 (L2)', status: e.status, class: e.class || 'error' })
   if (VERDICT_JEV && tok) e.parser = await shadowVerdict('seatc', tok === 'PRESENT' && p1n === 0 ? 'READY' : 'BLOCKED', { line: vl, source: `${UNIT}-r${round}-seat-c-l2` }, `verdict shadow r${round} seat C L2`, 'Gate')
   return e
 }
@@ -956,7 +956,7 @@ async function fixPass(fixes, tag, findings, ph) {
     if (t && !isLow(t)) env = await runChain(job, where, '', implChain(t), ph) // T2/T3 owner: its tier row, P1 or P2
     else if (t && t.impl === 'codex' && hasP1) env = await runChain(job, where, '', [{ lane: 'l3', model: tierGuard(t).model || 'gpt-6.1-sol', effort: t.effort || 'high' }, { lane: 'l1', low: true, m: HAIKU }], ph)
     else if (t) env = await claudeImpl(job, where, '', HAIKU, '', ph) // v1.8 D-C: T0/T1 owner -> Haiku max
-    else if (hasP1) env = await runChain(job, where, '', [{ lane: 'l1', model: 'claude-opus-5-5', effort: 'high' }, { lane: 'l2', model: 'claude-opus-5-5', effort: 'high' }, { lane: 'l3', model: 'gpt-6.1-sol', effort: 'high' }], ph) // integration owner row
+    else if (hasP1) env = await runChain(job, where, '', [{ lane: 'l1', model: 'claude-opus-5-6', effort: 'high' }, { lane: 'l2', model: 'claude-opus-5-6', effort: 'high' }, { lane: 'l3', model: 'gpt-6.1-sol', effort: 'high' }], ph) // integration owner row
     else env = await claudeImpl(job, where, '', HAIKU, '', ph)
     out[owner] = env
     if (!env || !/^DONE/.test(String(env.status || ''))) return { stop: { stopped: `fix ${tag} owner ${owner} not DONE${env && env.failure_class ? ` (${env.failure_class})` : ''}`, fix: env, failure_class: env && env.failure_class } }
@@ -1649,7 +1649,7 @@ async function runWave(wi) {
   if (bad.length) return { stop: { stopped: `wave ${wi + 1} not DONE: ${bad.join(', ')}`, built } }
   if (wtTasks.length) {
     const branches = wtTasks.map(x => ({ task: x, branch: wtInfo[x].branch }))
-    const m = await callChain(`merge wave ${wi + 1}`, ['claude-opus-5-5', 'claude-opus-4-8'], `In lane ${LANE} (branch ${BR}), merge these task branches in this order: ${J(branches)} (git -C ${LANE} merge --no-ff <branch> -m "integrate <task> into ${UNIT}" with the trailer "${TRAILER}"); resolve conflicts preserving each brief's intent (${BRIEFS}).${opt(A.mergeNotes, x => ' ' + x)} Verify typecheck, lint and the wave's named checks${PRIV(DB, LANE)} ${CONC} Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line; a secret_path= / filter_path= refusal = status RED with the lines in notes). ${EDIT_NOTE} Then remove each merged task worktree: ${GL} worktree rm --run-dir ${RUN} --task <task>. Return the envelope (status GREEN or RED, head, notes).`, { label: `merge wave ${wi + 1}`, phase: 'Build', effort: 'high', schema: MERGE })
+    const m = await callChain(`merge wave ${wi + 1}`, ['claude-opus-5-6', 'claude-opus-4-8'], `In lane ${LANE} (branch ${BR}), merge these task branches in this order: ${J(branches)} (git -C ${LANE} merge --no-ff <branch> -m "integrate <task> into ${UNIT}" with the trailer "${TRAILER}"); resolve conflicts preserving each brief's intent (${BRIEFS}).${opt(A.mergeNotes, x => ' ' + x)} Verify typecheck, lint and the wave's named checks${PRIV(DB, LANE)} ${CONC} Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line; a secret_path= / filter_path= refusal = status RED with the lines in notes). ${EDIT_NOTE} Then remove each merged task worktree: ${GL} worktree rm --run-dir ${RUN} --task <task>. Return the envelope (status GREEN or RED, head, notes).`, { label: `merge wave ${wi + 1}`, phase: 'Build', effort: 'high', schema: MERGE })
     if (!m.r || m.r.status !== 'GREEN') return { stop: { stopped: `wave ${wi + 1} merge ${m.r ? 'RED' : `failed (${m.class})`}`, built, merge: m.r, failure_class: m.r ? '' : m.class } }
   }
   return { built }
@@ -1694,11 +1694,11 @@ Return the ids you wrote, one per line (or "none").`
   if (!gatedHead) return finish({ stopped: 'BLOCKED: gated head unreadable', final: cons })
   if (g.gatedSha && gatedHead !== g.gatedSha) return finish({ stopped: `BLOCKED: lane HEAD ${gatedHead} is not the gated head ${g.gatedSha} (ungated commits)`, final: cons })
   if (shippedOpen && has(A.shipOpenP1Markers)) {
-    await ask(`Comment-only commit in ${LANE} (branch ${BR}), operator decision: ${A.shipOpenP1} Add exactly these shortcut comments, each directly above the code it names, with NO behaviour change and NO user-facing string: ${J(A.shipOpenP1Markers)}. If an accuracy test quotes a shifted line, re-point it by content (never weaken it). Run typecheck, lint and the touched files' tests. ${EDIT_NOTE} Commit via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; report a refusal verbatim). Return: head, files, tests.`, { label: `${UNIT} shortcut markers`, phase: 'Ship', model: 'claude-opus-5-5', effort: 'high' })
+    await ask(`Comment-only commit in ${LANE} (branch ${BR}), operator decision: ${A.shipOpenP1} Add exactly these shortcut comments, each directly above the code it names, with NO behaviour change and NO user-facing string: ${J(A.shipOpenP1Markers)}. If an accuracy test quotes a shifted line, re-point it by content (never weaken it). Run typecheck, lint and the touched files' tests. ${EDIT_NOTE} Commit via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; report a refusal verbatim). Return: head, files, tests.`, { label: `${UNIT} shortcut markers`, phase: 'Ship', model: 'claude-opus-5-6', effort: 'high' })
   }
 
   // /ship as a subagent reading ship/SKILL.md from disk; prepare (no push) -> fact-check -> publish (retro item 8)
-  const shipModel = A.shipModel || (skip ? 'haiku' : 'claude-opus-5-5')
+  const shipModel = A.shipModel || (skip ? 'haiku' : 'claude-opus-5-6')
   const shipEffort = /haiku/.test(shipModel) ? 'max' : 'high'
   const gateLine = shippedOpen
     ? `Gate NOT clean (latest ${R}/gate-${U}-r*-consolidated.md); the operator ships anyway: ${A.shipOpenP1}`
@@ -1707,11 +1707,11 @@ Return the ids you wrote, one per line (or "none").`
   // PR and every gh call target it (ghRule: no bare gh anywhere in the ship flow)
   const rid = await repoIdentity('ship', 'Ship')
   if (rid.why) return finish({ stopped: `BLOCKED: ${rid.why}`, final: cons, failure_class: 'error' })
-  const prepP = `Ship ship-unit ${UNIT} from ${LANE}, branch ${BR}, part 1 of 2 (prepare). ${gateLine} Read ${SK}/ship/SKILL.md from disk and execute its flow against the repository's default branch (the branch ${BASE} came from), taking the recommended option wherever it would ask and listing those choices. Repository: ${rid.arg}. ${ghRule(rid)}${skip ? ` ${SHIP_SKIP} Do ONLY: merge the base branch, save the reviewed-tree snapshot, version bump, CHANGELOG entry, commit.` : ''} STOP before any push: do not push, do not create the PR (part 2 does that after the CHANGELOG fact-check). If merging the base branch conflicts beyond VERSION / CHANGELOG ordering, run git -C ${LANE} merge --abort and return status BLOCKED with merge_conflict true (an Opus 5.5 dispatch resolves it). Commit trailers "${TRAILER}". CHANGELOG prose states only what the code does. code_changed = true only when, because of a conflict resolution or an edit YOU made, a path's content now differs from the gated head ${gatedHead} (VERSION, CHANGELOG and .md/.txt/.rst prose excepted; any package.json change, a version bump included, counts); code that arrived cleanly from the base branch does not count.${opt(A.shipExtra, x => ' ' + x)} Do not merge. Return the envelope (status COMMITTED or BLOCKED; head; version; code_changed; changed_files; decisions_auto_taken;${skip ? ' reviewed_tree = the gstack-wtree output you saved;' : ''} failure_class when BLOCKED).`
+  const prepP = `Ship ship-unit ${UNIT} from ${LANE}, branch ${BR}, part 1 of 2 (prepare). ${gateLine} Read ${SK}/ship/SKILL.md from disk and execute its flow against the repository's default branch (the branch ${BASE} came from), taking the recommended option wherever it would ask and listing those choices. Repository: ${rid.arg}. ${ghRule(rid)}${skip ? ` ${SHIP_SKIP} Do ONLY: merge the base branch, save the reviewed-tree snapshot, version bump, CHANGELOG entry, commit.` : ''} STOP before any push: do not push, do not create the PR (part 2 does that after the CHANGELOG fact-check). If merging the base branch conflicts beyond VERSION / CHANGELOG ordering, run git -C ${LANE} merge --abort and return status BLOCKED with merge_conflict true (an Opus 5.6 dispatch resolves it). Commit trailers "${TRAILER}". CHANGELOG prose states only what the code does. code_changed = true only when, because of a conflict resolution or an edit YOU made, a path's content now differs from the gated head ${gatedHead} (VERSION, CHANGELOG and .md/.txt/.rst prose excepted; any package.json change, a version bump included, counts); code that arrived cleanly from the base branch does not count.${opt(A.shipExtra, x => ' ' + x)} Do not merge. Return the envelope (status COMMITTED or BLOCKED; head; version; code_changed; changed_files; decisions_auto_taken;${skip ? ' reviewed_tree = the gstack-wtree output you saved;' : ''} failure_class when BLOCKED).`
   let prep = await callChain(`${UNIT} /ship prepare`, uniq([shipModel, skip ? 'sonnet' : 'claude-opus-4-8']), prepP, { label: `${UNIT} /ship prepare`, phase: 'Ship', effort: shipEffort, schema: SHIPPREP })
-  if (prep.r && prep.r.status === 'BLOCKED' && prep.r.merge_conflict && prep.model !== 'claude-opus-5-5') { // the skill: Opus 5.5 when /ship must resolve a merge conflict
-    incidents.push({ step: `${UNIT} /ship prepare`, class: 'merge_conflict', note: 'base merge conflicted; re-dispatched on claude-opus-5-5' })
-    prep = await callChain(`${UNIT} /ship prepare (conflict)`, ['claude-opus-5-5', 'claude-opus-4-8'], `${prepP} The base merge conflicted on the previous attempt (merge_conflict): resolve every conflict preserving both sides' intent, re-run typecheck and the affected tests, and set code_changed true.`, { label: `${UNIT} /ship prepare (merge conflict)`, phase: 'Ship', effort: 'high', schema: SHIPPREP })
+  if (prep.r && prep.r.status === 'BLOCKED' && prep.r.merge_conflict && prep.model !== 'claude-opus-5-6') { // the skill: Opus 5.6 when /ship must resolve a merge conflict
+    incidents.push({ step: `${UNIT} /ship prepare`, class: 'merge_conflict', note: 'base merge conflicted; re-dispatched on claude-opus-5-6' })
+    prep = await callChain(`${UNIT} /ship prepare (conflict)`, ['claude-opus-5-6', 'claude-opus-4-8'], `${prepP} The base merge conflicted on the previous attempt (merge_conflict): resolve every conflict preserving both sides' intent, re-run typecheck and the affected tests, and set code_changed true.`, { label: `${UNIT} /ship prepare (merge conflict)`, phase: 'Ship', effort: 'high', schema: SHIPPREP })
   }
   if (!prep.r || prep.r.status !== 'COMMITTED') return finish({ stopped: `BLOCKED: /ship prepare ${prep.r ? 'BLOCKED: ' + (prep.r.notes || '') : 'failed'}`, failure_class: (prep.r && prep.r.failure_class) || prep.class || 'error', final: cons })
   // the skip list replaces "Bind the reviews" with the reviewed-tree snapshot; without it "Verification Gate" cannot compare
@@ -1849,7 +1849,7 @@ async function unitFlow() {
   await writeState('Integrate')
   // retro-2026-10-19 item 6: SHIP_METER on production LOC, the skill's step-f meter (METER) + the R7 linear rule (LINEAR)
   const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test${PRIV(DB, LANE)} ${CONC} ${flow === 'LITE' ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any; the FULL suite once (shards on fresh databases if needed).'} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
-  const ic = await callChain(`integrate ${UNIT}`, ['claude-opus-5-5', 'claude-opus-4-8'], intP, { label: `integrate ${UNIT}`, phase: 'Integrate', effort: 'high', schema: INT })
+  const ic = await callChain(`integrate ${UNIT}`, ['claude-opus-5-6', 'claude-opus-4-8'], intP, { label: `integrate ${UNIT}`, phase: 'Integrate', effort: 'high', schema: INT })
   const integ = ic.r
   if (!integ) return finish({ stopped: `BLOCKED: integration agent failed (${ic.class})`, failure_class: ic.class, refresh, built })
   if (integ.status !== 'GREEN') return finish({ stopped: 'integration RED', refresh, built, integ })

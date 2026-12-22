@@ -39,7 +39,7 @@ the mutants the round's fixes name plus any brief-named mutant whose target file
 concurrency suites (e.g. a 5x multi-connection run) re-run only when a touched file has one.
 
 **Consolidate, with the rulings register.** <!-- retro-2026-10-19 item 2 --> Consolidation is
-synthesis-tier work (the script's consolidator, Fable → Opus 5.5 → Opus 4.8; never a forum member,
+synthesis-tier work (the script's consolidator, Fable → Opus 5.6 → Opus 4.8; never a forum member,
 never an earlier Opus 5). `$RUN_DIR/gates/<m>/rulings.json` holds one entry per adjudicated claim:
 `claim_id` (short hash of file + one-line gist), `disposition` (kept-P1 / downgraded-P2 / refuted /
 deferred-to <id> / out-of-scope), `reason` (one sentence, code-cited), `round`, `member`. The
@@ -55,7 +55,7 @@ fixes[], deferred_p2[]}`; a seat missing from `members_present` forces `DEGRADED
 - The verdict is `CLEAN` when every PRESENT member returned a completed review with zero kept `[P1]`
   and both seats are PRESENT. P2 fix-now items never block `CLEAN` and never trigger a full round.
 - P2 fix-now items get ONE owner-routed fix pass (Haiku max unless a T2/T3 task owns the file),
-  verified by a **scoped delta review**: ONE Claude seat (Fable or Opus 5.5) over the fix delta plus a
+  verified by a **scoped delta review**: ONE Claude seat (Fable or Opus 5.6) over the fix delta plus a
   re-run of the mutants the fixes name. Its verdict closes the gate.
 - An INVALID seat is re-run at the same `REVIEWED_SHA` BEFORE any fix pass, even when kept `[P1]`s exist.
 - A full re-round happens only after a kept `[P1]` fix, and re-runs only the members that FAILed plus any

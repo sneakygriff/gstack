@@ -46,6 +46,12 @@ describe('autobuilder-unit.js static checks', () => {
     expect(src).not.toContain('gh pr merge')
     expect(src.replace(/never --allow-credit-billing/g, '')).not.toContain('--allow-credit-billing')
   })
+  test('Seat C model allowlist is the same set in the L1 check and the L2 shell adjudication', () => {
+    const js = workflowSource.match(/const SEATC_MODELS = \[([^\]]+)\]/)![1].split(',').map(s => s.trim().replace(/'/g, ''))
+    const sh = workflowSource.match(/case "\$RMN" in ([^)]+)\) R="" ;;/)![1].split('|')
+    expect(js).toContain('claude-opus-5-6')
+    expect([...sh].sort()).toEqual([...js].sort())
+  })
   test('sensitive-path classifier samples', () => {
     const r = runClassifierSamples(SCRIPT)
     expect(r.lines.filter((l: string) => l.startsWith('FAIL'))).toEqual([])
@@ -450,7 +456,7 @@ describe.skipIf(!POSIX || !hasJq())('Seat C L2 required-reference failures', () 
               }
               const out = path.join(dir, 'review.json')
               fs.writeFileSync(out, JSON.stringify({ result: review }))
-              fs.writeFileSync(`${out}.status.json`, JSON.stringify({ class: 'ok', exit: 0, exit_code: 0, runtime_model: 'claude-opus-5-5', tainted: false }))
+              fs.writeFileSync(`${out}.status.json`, JSON.stringify({ class: 'ok', exit: 0, exit_code: 0, runtime_model: 'claude-opus-5-6', tainted: false }))
               // Execute the adjudication block actually supplied to the L2 relay, not a copied validator.
               const block = prompt.match(/\n(S="\$OUT\.status\.json"; TXT="\$ADIR\/review\.txt"[\s\S]*?)\n6\. cp/)
               expect(block).not.toBeNull()

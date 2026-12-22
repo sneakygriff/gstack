@@ -27,7 +27,7 @@ any lane was absent/cooling in the last roster, run `gstack-lane probe --run-dir
 - **PATCH** — a fix to the OPEN PR that `prs[<unit>]` of `state.json` (else `state.final.json`)
   recorded (any other PR is refused): CI failure, review comment, post-gate P2 follow-up, CHANGELOG
   correction. Owner-routed fix (Haiku max for T0/T1) → targeted tests → scoped delta review by one
-  Claude seat (Fable or Opus 5.5) → push to the SAME PR branch → CI wait. No refresh, no new gate round, no /ship rerun, no version bump, no new PR. Prose-only deltas (`.md`,
+  Claude seat (Fable or Opus 5.6) → push to the SAME PR branch → CI wait. No refresh, no new gate round, no /ship rerun, no version bump, no new PR. Prose-only deltas (`.md`,
   `.txt`, `.rst` — `.mdx` is code) skip the delta review and get the Haiku fact-check. Fixes go in as
   `extraFixes [{owner, item, checks, tier?, impl?, model?}]`: an owner that is a task of `waves` routes
   by its tier row; any other owner needs `tier`, else PATCH stops. Every check fails closed (step f).
@@ -38,7 +38,7 @@ any lane was absent/cooling in the last roster, run `gstack-lane probe --run-dir
 run the step-f meter. At ≥ 2,000 production LOC: checkpoint FIRST (step f), then start the milestone
 against the fresh base. Never begin a milestone that cannot plausibly finish inside the cap.
 
-**a. Decompose.** A **Fable / Opus-5.5 / Opus-4.8-max** subagent (L1) decomposes the milestone into
+**a. Decompose.** A **Fable / Opus-5.6 / Opus-4.8-max** subagent (L1) decomposes the milestone into
 tasks, classifies each by tier, and returns `{tasks[]: {id, summary, tier: T0|T1|T2|T3, deps[],
 owns[], lane}}`. `owns` is the task's WRITE SET including shared surfaces — interfaces, lockfiles,
 schemas, generated outputs, CHANGELOG/VERSION. The decomposition, briefs and any T3 design analysis
@@ -87,7 +87,7 @@ ready tasks into the script's `waves`.
   brief. Codex cooling is lane-wide: a cooling L3 cools all its models.
 - **Per-task review (T1+):** no separate pass — the unit gate is each task's other-vendor review
   (rule 3); its findings route to the author lane.
-- **Integration:** ONE integration worker (L1 Opus 5.5, owning the milestone worktree) merges task
+- **Integration:** ONE integration worker (L1 Opus 5.6, owning the milestone worktree) merges task
   branches in dependency order, runs the affected checks after EACH merge, resolves conflicts with
   semantic revalidation, then `gstack-lane worktree rm` the task worktree. A schema-valid envelope and
   `test_result: pass` are claims, not verification — the integration worker's own check run counts.

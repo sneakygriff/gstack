@@ -167,7 +167,7 @@ const scenarios = {
     args: { verdictParser: 'jev' },
     override(L, o) {
       if (/verdict shadow/.test(L)) return { line: '{"verdict":"BLOCKED","parser":"shadow","jev":"READY"}' }
-      if (/^r1 seat C \(L2/.test(L)) return { member: 'seat_c', status: 'PRESENT', verdict: 'FAIL', class: 'ok', p1_count: 2, verdict_line: 'SEATC status=PRESENT class=ok reason=complete p1=2 runtime_model=claude-opus-5-5' }
+      if (/^r1 seat C \(L2/.test(L)) return { member: 'seat_c', status: 'PRESENT', verdict: 'FAIL', class: 'ok', p1_count: 2, verdict_line: 'SEATC status=PRESENT class=ok reason=complete p1=2 runtime_model=claude-opus-5-6' }
       if (/^r1 seat C/.test(L) && o.model !== 'haiku') return null
     },
     expect: (r, c) => {
@@ -229,7 +229,7 @@ const scenarios = {
     override(L) { if (/seat X \(gpt-6-astra\)/.test(L)) return { member: 'seat_x', status: 'ABSENT', verdict: 'ABSENT', class: 'quota', reset_at: 'R' } },
     expect: (r, c) => r.status === 'BLOCKED' && r.wait_until === 'R' && !has(c, /seat X \(gpt-6\.1-sol\)/),
   },
-  fableQuota: { override(L, o) { if (o.model === 'fable') return null }, expect: (r, c) => r.status === 'READY' && has(c, /r1 seat C \[claude-opus-5-5\]/) },
+  fableQuota: { override(L, o) { if (o.model === 'fable') return null }, expect: (r, c) => r.status === 'READY' && has(c, /r1 seat C \[claude-opus-5-6\]/) },
   seatCAllDown: {
     override(L, o) {
       if (/seat C \(L2/.test(L)) return { member: 'seat_c', status: 'ABSENT', verdict: 'ABSENT', class: 'quota' }
@@ -374,7 +374,10 @@ const scenarios = {
   seatXModelSolRefused: { args: { seatXModel: 'gpt-6.1-sol' }, expect: (r, c) => r.status === 'STOPPED' && /seatXModel must be gpt-6-astra/.test(r.stopped) && c.length === 0 },
   seatXModelAstraExplicit: { args: { seatXModel: 'gpt-6-astra' }, expect: (r, c) => r.status === 'READY' && has(c, /^r1 seat X \(gpt-6-astra\)/) && !has(c, /seat X \(gpt-6\.1-sol\)/) },
   seatXDefaultAstraFirst: { expect: (r, c) => r.status === 'READY' && c.filter(x => /seat X/.test(x.label)).every(x => /gpt-6-astra/.test(x.label)) },
-  seatCModelNotExact: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-5-preview' }) }, expect: (r) => r.rounds[0].verdict === 'RERUN_INVALID' },
+  seatCModelNotExact: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-6-preview' }) }, expect: (r) => r.rounds[0].verdict === 'RERUN_INVALID' },
+  seatCModelOpus56: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-6' }) }, expect: (r) => r.status === 'READY' },
+  seatCModelOpus55StillAllowed: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5-5' }) }, expect: (r) => r.status === 'READY' },
+  seatCModelOpus5Refused: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'claude-opus-5' }) }, expect: (r) => r.rounds[0].verdict === 'RERUN_INVALID' },
   seatCModelLookalike: { override(L) { if (/^r1 seat C/.test(L)) return Object.assign({}, SEATC_OK, { actual_model: 'not-fable' }) }, expect: (r) => r.rounds[0].verdict === 'RERUN_INVALID' },
   seatCL2ModelNotAllowed: {
     override(L, o) {
@@ -397,14 +400,14 @@ const scenarios = {
   },
   seatCL2Invalid: {
     override(L, o) {
-      if (/seat C \(L2/.test(L)) return { member: 'seat_c', status: 'INVALID', verdict: 'INVALID', class: 'ok', runtime_model: 'claude-opus-5-5', verdict_line: 'SEATC status=INVALID class=ok reason=no-completion-marker p1=0' }
+      if (/seat C \(L2/.test(L)) return { member: 'seat_c', status: 'INVALID', verdict: 'INVALID', class: 'ok', runtime_model: 'claude-opus-5-6', verdict_line: 'SEATC status=INVALID class=ok reason=no-completion-marker p1=0' }
       if (/seat C/.test(L) && o.model !== 'haiku') return null
     },
     expect: (r) => r.status === 'BLOCKED' && /INVALID again/.test(r.stopped),
   },
   seatCL2LiesPresent: {
     override(L, o) {
-      if (/seat C \(L2/.test(L)) return { member: 'seat_c', status: 'PRESENT', verdict: 'PASS', class: 'ok', runtime_model: 'claude-opus-5-5', verdict_line: 'SEATC status=INVALID class=ok reason=no-completion-marker p1=0' }
+      if (/seat C \(L2/.test(L)) return { member: 'seat_c', status: 'PRESENT', verdict: 'PASS', class: 'ok', runtime_model: 'claude-opus-5-6', verdict_line: 'SEATC status=INVALID class=ok reason=no-completion-marker p1=0' }
       if (/seat C/.test(L) && o.model !== 'haiku') return null
     },
     expect: (r) => r.status === 'BLOCKED' && /INVALID/.test(r.stopped),
@@ -687,7 +690,7 @@ const scenarios = {
   gatedHeadMoved: { override(L) { if (L === 'gated head') return SHA('6') }, expect: (r, c) => r.status === 'BLOCKED' && /not the gated head/.test(r.stopped) },
   shipMergeConflictOpus: {
     override(L, o) { if (L === 'U1 /ship prepare') return { status: 'BLOCKED', merge_conflict: true, notes: 'conflict' } },
-    expect: (r, c) => r.status === 'READY' && c.some(x => /prepare \(merge conflict\)/.test(x.label) && x.model === 'claude-opus-5-5'),
+    expect: (r, c) => r.status === 'READY' && c.some(x => /prepare \(merge conflict\)/.test(x.label) && x.model === 'claude-opus-5-6'),
   },
 
   // ---- R4: PATCH ----
@@ -702,12 +705,12 @@ const scenarios = {
   patchCrossRepo: { args: PATCH, override(L) { if (/PATCH #12 setup/.test(L)) return SETL(Object.assign({}, PSET, { cross_repo: true, head_repo: 'evil/app' })) }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^fix/) },
   patchGhRepoScoped: { args: PATCH, expect: (r, c) => r.status === 'READY' && /N=12 X='github\.com\/acme\/app' L='\/lane' B='feat\/u1' bash/.test(c.find(x => /setup/.test(x.label)).prompt) && /env -u GH_REPO -u GH_HOST gh pr view "\$N" --repo "\$X"/.test(c.find(x => /setup/.test(x.label)).prompt) && /git -C "\$L" fetch --quiet origin "\$B" >\/dev\/null 2>"\$E"/.test(c.find(x => /setup/.test(x.label)).prompt) && !/gh repo view/.test(c.find(x => /setup/.test(x.label)).prompt) },
   patchUnknownOwnerNoTier: { args: Object.assign({}, PATCH, { waves: [], extraFixes: [{ owner: 'core', item: 'x' }] }), expect: (r, c) => r.status === 'BLOCKED' && /carries no tier/.test(r.stopped) && !has(c, /setup/) },
-  patchOwnerTierT2: { args: Object.assign({}, PATCH, { waves: [], extraFixes: [{ owner: 'core', item: 'x', tier: 'T2', checks: [{ name: 'unit', command: 'bun test a' }] }] }), expect: (r, c) => r.status === 'READY' && has(c, /^fix-patch core \(l2 claude-opus-5-5\)/) && !has(c, /^fix-patch core \(haiku/) },
+  patchOwnerTierT2: { args: Object.assign({}, PATCH, { waves: [], extraFixes: [{ owner: 'core', item: 'x', tier: 'T2', checks: [{ name: 'unit', command: 'bun test a' }] }] }), expect: (r, c) => r.status === 'READY' && has(c, /^fix-patch core \(l2 claude-opus-5-6\)/) && !has(c, /^fix-patch core \(haiku/) },
   patchMdxIsCode: { args: PATCH, patchFiles: ['docs/page.mdx'], expect: (r, c) => r.status === 'READY' && has(c, /patch delta review/) && !has(c, /fact-check/) },
   patchNotRecorded: { args: PATCH, override(L) { if (/PATCH #12 setup/.test(L)) return SETL(Object.assign({}, PSET, { recorded_pr: 0, recorded_branch: '' })) }, expect: (r, c) => r.status === 'BLOCKED' && /not recorded/.test(r.stopped) && !has(c, /^fix/) },
   patchOtherPrRecorded: { args: PATCH, override(L) { if (/PATCH #12 setup/.test(L)) return SETL(Object.assign({}, PSET, { recorded_pr: 13 })) }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^fix/) },
   patchIntegrationNoTier: { args: Object.assign({}, PATCH, { waves: [], extraFixes: [{ owner: 'integration', item: 'x' }] }), expect: (r, c) => r.status === 'BLOCKED' && /carries no tier/.test(r.stopped) },
-  patchIntegrationT3: { args: Object.assign({}, PATCH, { waves: [], extraFixes: [{ owner: 'integration', item: 'x', tier: 'T3', checks: [{ name: 'unit', command: 'bun test a' }] }] }), expect: (r, c) => r.status === 'READY' && has(c, /^fix-patch integration \(l2 claude-opus-5-5\)/) && !c.some(x => /^fix-patch/.test(x.label) && x.model === 'haiku') },
+  patchIntegrationT3: { args: Object.assign({}, PATCH, { waves: [], extraFixes: [{ owner: 'integration', item: 'x', tier: 'T3', checks: [{ name: 'unit', command: 'bun test a' }] }] }), expect: (r, c) => r.status === 'READY' && has(c, /^fix-patch integration \(l2 claude-opus-5-6\)/) && !c.some(x => /^fix-patch/.test(x.label) && x.model === 'haiku') },
   patchStateWriteFail: { args: PATCH, override(L) { if (/^state: PATCH push/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^PATCH #12 push$/) },
   patchCiOldHead: { args: PATCH, override(L) { if (/wait CI/.test(L)) return CIL('READY', SHA('1')) }, expect: (r) => r.status === 'BLOCKED' },
 
@@ -789,7 +792,11 @@ const scenarios = {
   // ---- routing (Astra U:723, U:165; Fable F15) ----
   routeT3Claude: {
     args: { waves: [[{ id: 'T-C', impl: 'claude', model: 'sonnet', tier: 'T3' }]] }, wt: [],
-    expect: (r, c) => r.status === 'READY' && has(c, /^build T-C \(l2 claude-opus-5-5\)/) && !c.some(x => /^build T-C/.test(x.label) && x.model === 'sonnet' && !/l2|l3/.test(x.label)) && r.incidents.some(i => i.class === 'override_refused'),
+    expect: (r, c) => r.status === 'READY' && has(c, /^build T-C \(l2 claude-opus-5-6\)/) && !c.some(x => /^build T-C/.test(x.label) && x.model === 'sonnet' && !/l2|l3/.test(x.label)) && r.incidents.some(i => i.class === 'override_refused'),
+  },
+  routeT3Opus55Override: {
+    args: { waves: [[{ id: 'T-C', impl: 'claude', model: 'claude-opus-5-5', tier: 'T3' }]] }, wt: [],
+    expect: (r, c) => r.status === 'READY' && has(c, /^build T-C \(l2 claude-opus-5-5\)/) && !r.incidents.some(i => i.class === 'override_refused'),
   },
   routeT3L2Unavailable: {
     args: { waves: [[{ id: 'T-C', impl: 'claude', tier: 'T3' }]] }, wt: [],
@@ -799,7 +806,7 @@ const scenarios = {
   routeT2CodexUnavailable: {
     args: { waves: [[{ id: 'T-B', impl: 'codex', model: 'gpt-6-luna', tier: 'T2' }]] },
     override(L) { if (/^build T-B \(l3/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
-    expect: (r, c) => r.status === 'READY' && has(c, /^build T-B \(l3 gpt-6\.1-sol\)/) && has(c, /^build T-B \(l2 claude-opus-5-5\)/) && !has(c, /^build T-B \(L1/),
+    expect: (r, c) => r.status === 'READY' && has(c, /^build T-B \(l3 gpt-6\.1-sol\)/) && has(c, /^build T-B \(l2 claude-opus-5-6\)/) && !has(c, /^build T-B \(L1/),
   },
 
   // ---- mid-milestone meter, resume base ----

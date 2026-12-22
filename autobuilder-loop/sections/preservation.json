@@ -17,8 +17,8 @@
       "source_start_line": 251,
       "source_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
       "target": "sections/run-setup.md.tmpl",
-      "target_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
-      "change": "verbatim"
+      "target_sha256": "6a6e0b90e67e5a6f11e4e3b3e561d94cf0163cda23b73e047831b4b9a255045e",
+      "change": "Opus 5.6 takes over the Opus 5.5 dispatch routes; Opus 5.5 stays an allowed orchestrator and override."
     },
     {
       "id": "round1-1",
@@ -35,8 +35,8 @@
       "source_start_line": 98,
       "source_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
-      "change": "verbatim"
+      "target_sha256": "d2466084bc14a74130aa3a5b65cb8bf5117395742bff6ce2884792335659eb9e",
+      "change": "Opus 5.6 takes over the Opus 5.5 dispatch routes; Opus 5.5 stays an allowed orchestrator and override."
     },
     {
       "id": "round1-3",
@@ -53,8 +53,8 @@
       "source_start_line": 907,
       "source_sha256": "a653327e1b9063e76b0173b70c84dfefde7cac2c3b7719f786b20fa5c07e9097",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "73821b763d614bcb4169c1f4e8a5f6dd6f8ae57a0bad516f696c181ff43e6d14",
-      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy."
+      "target_sha256": "fadaafd77da61c249b49ad3dd12d2b83c299946c0076c40193ab5525ca2df8e7",
+      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy. Opus 5.6 takes over the Opus 5.5 dispatch routes; Opus 5.5 stays an allowed orchestrator and override."
     },
     {
       "id": "round1-5",
@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
-      "change": "verbatim"
+      "target_sha256": "4293dfccb9d351c4f221b293d0e88618a68eff1c582b8e5366c78b2edf40d731",
+      "change": "Opus 5.6 takes over the Opus 5.5 dispatch routes; Opus 5.5 stays an allowed orchestrator and override."
     },
     {
       "id": "round1-6",
@@ -71,8 +71,8 @@
       "source_start_line": 497,
       "source_sha256": "5e24ea011cb3bc2bdfb070bb2e5fc57c9ef41b4fe936e804e7fb8a06db9929cf",
       "target": "sections/gate.md.tmpl",
-      "target_sha256": "4b22c3e16210614b3a7d1c46744e630c44d6407aea6df9e7455fbca95de35bec",
-      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references."
+      "target_sha256": "28b6bed2d6cc3352948481e065db343fdb0c63c97fbedc19a9be4a5f268d0fcc",
+      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references. Opus 5.6 takes over the Opus 5.5 dispatch routes; Opus 5.5 stays an allowed orchestrator and override."
     },
     {
       "id": "round1-7",
@@ -80,8 +80,8 @@
       "source_start_line": 610,
       "source_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
-      "change": "verbatim"
+      "target_sha256": "f687f19bf33a99b0182863da1f4ad79b39bf08951e09fd6703d5b119ef4a6b66",
+      "change": "Opus 5.6 takes over the Opus 5.5 dispatch routes; Opus 5.5 stays an allowed orchestrator and override."
     },
     {
       "id": "round1-8",
@@ -107,8 +107,8 @@
       "source_start_line": 757,
       "source_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
       "target": "sections/workflow-reference.md.tmpl",
-      "target_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
-      "change": "verbatim"
+      "target_sha256": "bf6d54abfec8e35dee6801a69d4187ae7747f7b395980be9937bb7c18332063f",
+      "change": "Opus 5.6 takes over the Opus 5.5 dispatch routes; Opus 5.5 stays an allowed orchestrator and override."
     }
   ]
 }

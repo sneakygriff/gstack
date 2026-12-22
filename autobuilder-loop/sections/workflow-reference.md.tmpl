@@ -5,7 +5,7 @@
 ```
 Agent (subagent_type: general-purpose):
   description: "<one-line task>"
-  model: <fable|claude-opus-4-8|claude-opus-5-5|sonnet|haiku>   # REQUIRED; bare `opus` only after the alias probe; `claude-opus-5` = T2/T3 coding ONLY, never orchestration/review
+  model: <fable|claude-opus-4-8|claude-opus-5-5|claude-opus-5-6|sonnet|haiku>   # REQUIRED; bare `opus` only after the alias probe; `claude-opus-5` = T2/T3 coding ONLY, never orchestration/review
   run_in_background: <true|false> # true = parallel / long work
   isolation: "worktree"           # every L1 implementer that runs concurrently with another task
   prompt: |

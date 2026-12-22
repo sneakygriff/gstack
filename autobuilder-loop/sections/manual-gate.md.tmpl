@@ -104,7 +104,7 @@ esac
 *Seat C — ONE Claude subagent, both review methodologies in one pass (run in parallel with Seat X):*
 ```
 Agent (subagent_type: general-purpose):
-  model: fable            # fallback ONLY on unavailable/quota: claude-opus-5-5 (L1), then L2 claude-opus-5-5
+  model: fable            # fallback ONLY on unavailable/quota: claude-opus-5-6 (L1), then L2 claude-opus-5-6
   effort: "high"          #   via gstack-lane run --lane l2 --mode review (no Bash: its brief names a diff
                           #   file an R worker wrote). NEVER Fable via `claude -p`.
   prompt: |
@@ -123,7 +123,7 @@ Agent (subagent_type: general-purpose):
     last non-empty line, verbatim), p1_count, p2_count, report_path, follow_ups.
 ```
 Seat C is PRESENT only when `final_line` is the marker and `actual_model` is on the exact allowlist
-(`claude-fable-5-1`/`fable`, `claude-opus-5-5`, `claude-opus-4-8`; same check on L1 and L2); otherwise
+(`claude-fable-5-1`/`fable`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-opus-4-8`; same check on L1 and L2); otherwise
 INVALID; a limit on every fallback → ABSENT.
 
 After both seats return: `gstack-lane worktree rm --run-dir "$RUN_DIR" --task gate-<m>-codex`

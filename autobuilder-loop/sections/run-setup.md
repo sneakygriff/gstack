@@ -357,7 +357,7 @@ lane's rows spill to the next lane in the routing table; absent/cooling lanes ar
 milestone and gate start. Operator notes, printed
 once, never blocking: **L2 needs a one-time interactive login** (`CLAUDE_CONFIG_DIR=~/.claude-overflow
 claude` → `/login` with the second account; until then L2 is ABSENT and T3 spills to L3 Astra → L1
-Opus 5.5); pooling two subscriptions is the operator's call (plan terms assume individual use).
+Opus 5.6); pooling two subscriptions is the operator's call (plan terms assume individual use).
 
 **Permissions (auto mode).** The operator needs ONE allow rule for `~/.claude/skills/gstack/bin/gstack-lane`.
 A denied lane launch → that lane is ABSENT for the run; spill. NEVER work around the denial (no inlined
@@ -378,7 +378,7 @@ NOT read the plan into your own context.
 **Chunk into ship-units (BEFORE the freeze — this is a hard requirement, not a preference).**
 <!-- retro-2026-10-19 item 6 --> Unchunked runs balloon: past runs ended at 10-20k lines of diff in one
 deploy, where nobody still holds full context. So: an **orchestration-class** subagent (Fable / Opus
-5.5 / Opus 4.8-max) estimates production LOC per milestone and decides any split — judgment, never R
+5.6 / Opus 5.5 / Opus 4.8-max) estimates production LOC per milestone and decides any split — judgment, never R
 work. Group consecutive milestones into **ship-units of ≤2,500 projected production LOC** (tests do
 not count toward the cap). A SINGLE milestone projected over the cap is split here, at resolution,
 with the split shown to the user — never silently, never after the freeze. Pre-agreed cut boundaries

@@ -78,9 +78,9 @@ launch, outcome classification, worktrees, commits) live in `~/.claude/skills/gs
 
 | Lane | Account / transport | Models | Role |
 |---|---|---|---|
-| **L0** root | this session | Fable 5.1 / Opus 5.5 / Opus 4.8 | Orchestration ONLY. Never implements. |
-| **L1** in-session | Agent tool (shares L0's quota) | `fable`, `claude-opus-5-5`, `claude-opus-4-8`, `sonnet`, `haiku` | Decomposition, synthesis, integration, gate Seat C, Haiku dev (R/T0/T1). Opus/Sonnet implement only as LAST spillover. |
-| **L2** Claude #2 | second Claude account: `CLAUDE_CONFIG_DIR=<claude_overflow_dir> claude -p`, hooks/MCP off, explicit `--tools` (review: Read/Grep/Glob, no Bash), inherited tokens unset | `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-haiku-5-5` — NEVER Fable (`claude -p` bills Fable to usage credits; the helper rejects it without `--allow-credit-billing`, which this skill never passes) | Primary for T3; Haiku spill; Seat C fallback (adds QUOTA, not vendor diversity — L2 is still Claude). |
+| **L0** root | this session | Fable 5.1 / Opus 5.6 / Opus 5.5 / Opus 4.8 | Orchestration ONLY. Never implements. |
+| **L1** in-session | Agent tool (shares L0's quota) | `fable`, `claude-opus-5-6`, `claude-opus-5-5`, `claude-opus-4-8`, `sonnet`, `haiku` | Decomposition, synthesis, integration, gate Seat C, Haiku dev (R/T0/T1). Opus/Sonnet implement only as LAST spillover. |
+| **L2** Claude #2 | second Claude account: `CLAUDE_CONFIG_DIR=<claude_overflow_dir> claude -p`, hooks/MCP off, explicit `--tools` (review: Read/Grep/Glob, no Bash), inherited tokens unset | `claude-opus-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5` — NEVER Fable (`claude -p` bills Fable to usage credits; the helper rejects it without `--allow-credit-billing`, which this skill never passes) | Primary for T3; Haiku spill; Seat C fallback (adds QUOTA, not vendor diversity — L2 is still Claude). |
 | **L3** Codex | ChatGPT subscription, hermetic `CODEX_HOME` kept OUTSIDE the run tree (`${GSTACK_HOME:-~/.gstack}/lane-codex-home/<run-id>/`, no MCP servers, config rewritten per use) | `gpt-6.1-sol`, `gpt-6-luna`, `gpt-6-astra` (fastest drain of the ONE shared Codex quota) | Primary implementation pool T2; T0/T1 escalation; gate Seat X (Astra); the per-milestone plan review. |
 | **L4** | — | — | Not used by this skill since v1.8 (operator decision 2026-10-19); `gstack-lane` keeps its L4 support and security contract unchanged. <!-- v1.8 decision D-A --> |
 
@@ -104,29 +104,29 @@ boundary, migration, untrusted input). Unsure between two tiers → the higher o
 |---|---|---|---|
 | **R** rote / no-reasoning | L1 Haiku 5.5 — `model: haiku` (read-only search: `subagent_type: Explore`) | L2 `claude-haiku-5-5 --effort low` → L3 `gpt-6-luna` (Luna's only role); Sonnet-low ONLY on a host with no Haiku; never Opus/Fable/Sol/Astra | low |
 | Root orchestration | L0 | — | session |
-| Decomposition, synthesis, forum consolidation | L1 Fable | L1 Opus 5.5 → L1 Opus 4.8 → L2 Opus 5.5 | high/max |
+| Decomposition, synthesis, forum consolidation | L1 Fable | L1 Opus 5.6 → L1 Opus 4.8 → L2 Opus 5.6 | high/max |
 | **T0** / **T1** | L1 Haiku 5.5 (`model: haiku`, `effort: max`) → spill L2 `claude-haiku-5-5 --effort max` | ONCE, after a failed or missing named check: L3 `gpt-6.1-sol` medium → L2 Sonnet → L1 Sonnet | max (Sol medium) |
-| **T2** | L3 `gpt-6.1-sol` | L2 Opus 5.5 → L1 Opus 5.5 | high |
-| **T3** | L2 Opus 5.5 | L3 `gpt-6-astra` → L1 Opus 5.5 → L1 Fable (escalation only) | high/xhigh (Astra xhigh) |
+| **T2** | L3 `gpt-6.1-sol` | L2 Opus 5.6 → L1 Opus 5.6 | high |
+| **T3** | L2 Opus 5.6 | L3 `gpt-6-astra` → L1 Opus 5.6 → L1 Fable (escalation only) | high/xhigh (Astra xhigh) |
 | Test writing | the task's implementer | that TASK's tier row (never Haiku/Sonnet for T2/T3) | by tier |
-| Debugging / root cause | L3 `gpt-6.1-sol` | L2 Opus 5.5 → L3 `gpt-6-astra` | high (Astra xhigh) |
+| Debugging / root cause | L3 `gpt-6.1-sol` | L2 Opus 5.6 → L3 `gpt-6-astra` | high (Astra xhigh) |
 | Per-task review (T1+) | the unit gate: the seat of the other vendor than the task's author reviews it in the unit diff (no separate pass) | — | — |
-| Gate Seat C (Claude) | L1 Fable (`effort: high`), ONE pass = eng-review + /review | L1 `claude-opus-5-5` high → L2 `claude-opus-5-5` high | high |
+| Gate Seat C (Claude) | L1 Fable (`effort: high`), ONE pass = eng-review + /review | L1 `claude-opus-5-6` high → L2 `claude-opus-5-6` high | high |
 | Gate Seat X (other vendor) | L3 `gpt-6-astra` via `gstack-lane run --mode review` | ordinary gate, Astra `timeout`/`error` only: ONE `gpt-6.1-sol` high run; `quota`/cooling: wait (Quick reference) | high → medium |
 | P2 fix-now pass | Haiku max (a file owned by a T2/T3 task → that task's tier row) | that tier row | max |
 | Fix rounds | original author lane/model | same-tier other vendor → +1 tier after diagnosis | original tier |
-| Integration / merge conflicts | L1 Opus 5.5 (single integration owner) | L2 Opus 5.5 → L3 Sol for integration FIXES (known exception: the wave merge itself is L1-only) | high |
+| Integration / merge conflicts | L1 Opus 5.6 (single integration owner) | L2 Opus 5.6 → L3 Sol for integration FIXES (known exception: the wave merge itself is L1-only) | high |
 | Ship bookkeeping (ledger, version, CI relay) / CHANGELOG fact-check | Haiku (low for relays; max for CHANGELOG prose and the fact-check) | Sonnet | low / max |
 
 **Rules:**
-0. **Fable is an escalation, not a default implementer** — in-session (L1) only, after Opus 5.5 at
+0. **Fable is an escalation, not a default implementer** — in-session (L1) only, after Opus 5.6 at
    xhigh/max fell short, or for decomposition/synthesis/Seat C (its first-choice roles).
-1. **Never downgrade tier to spill.** Cross-vendor tier equivalents are legal (T2: Opus 5.5 ≡ Sol
-   high; T3: Opus 5.5/Fable ≡ Astra). Sonnet / Luna / Haiku are NEVER a T2/T3 implementer or
+1. **Never downgrade tier to spill.** Cross-vendor tier equivalents are legal (T2: Opus 5.6 ≡ Sol
+   high; T3: Opus 5.6/Fable ≡ Astra). Sonnet / Luna / Haiku are NEVER a T2/T3 implementer or
    fallback without an explicit user waiver.
 2. **L1 reserve.** The orchestrator's own subscription implements only when L2/L3 are all
    cooling or absent for that tier. Before admitting new implementation work, reserve the next
-   gate's reviewer seats. **Exemption: R, T0 and T1 work on L1 Haiku** (≈1/40 of Opus 5.5 per token —
+   gate's reviewer seats. **Exemption: R, T0 and T1 work on L1 Haiku** (≈1/40 of Opus 5.6 per token —
    the operator wants small models used). R workers have their own cap (default 4 concurrent), do
    NOT consume `autobuilder_max_parallel` slots, and the heavy-check limits (≤2 focused + 1
    full-suite) still bind R runs that execute test suites.
@@ -140,7 +140,7 @@ boundary, migration, untrusted input). Unsure between two tiers → the higher o
 5. **One planning round, then one Astra review of the final version.** <!-- v1.8 decision D-D -->
    No best-of-N, no dual-vendor option sets. Planning artifacts (milestone decomposition, T3 design
    analysis, the brief set, cut plans, decision-packet option sets) get ONE internal round by the
-   synthesis tier (Fable → Opus 5.5 → Opus 4.8), then ONE `gpt-6-astra` high review of the final
+   synthesis tier (Fable → Opus 5.6 → Opus 4.8), then ONE `gpt-6-astra` high review of the final
    version, once per milestone, over the whole artifact set as one review. The planner applies its
    findings; there is no second Astra round; a rejected Astra `[P1]` goes into the operator's next
    decision packet (it blocks only the tasks it touches). No brief cross-check pass: the planner
@@ -163,29 +163,30 @@ it, drop the key and put the effort instruction ("work at maximum reasoning effo
 This skill explicitly authorizes setting `effort: "low"` on R dispatches and `effort: "max"` on Haiku dev.
 
 **Orchestration class.** Fable (`claude-fable-5-1`), **Opus 4.8-max** (`claude-opus-4-8` at
-`max`/`xhigh` where exposed, else `high` — the orchestration floor) and **Opus 5.5**
-(`claude-opus-5-5`) may orchestrate, decompose, synthesize and consolidate. **Earlier Opus 5 builds
-(`claude-opus-5`, any Opus 5 id other than 5.5) NEVER orchestrate** — T2/T3 coding only.
+`max`/`xhigh` where exposed, else `high` — the orchestration floor), **Opus 5.6** (`claude-opus-5-6`) and **Opus 5.5** (`claude-opus-5-5`)
+may orchestrate, decompose, synthesize and consolidate. Dispatches use Opus 5.6; Opus 5.5 stays valid
+for a session already running on it and as an explicit override. **Earlier Opus 5 builds
+(`claude-opus-5`, any Opus 5 id other than 5.5 or 5.6) NEVER orchestrate** — T2/T3 coding only.
 
 **Fable availability — probe once at loop start, never attempt-and-catch per dispatch** (hosts
 silently coerce an unknown `model:` to the session default, so a catch never fires). Dispatch one
 trivial probe subagent — `model: fable`, sole instruction "Return the literal model id you are
 running as, nothing else". A Fable id → cache "Fable available" for the run. Anything else or an
-error → cache "unavailable", route orchestration/synthesis/Seat C to **Opus 5.5** (then Opus 4.8-max)
-and print "Fable unavailable in this runtime (probe returned <id>); routing synthesis to Opus 5.5."
+error → cache "unavailable", route orchestration/synthesis/Seat C to **Opus 5.6** (then Opus 4.8-max)
+and print "Fable unavailable in this runtime (probe returned <id>); routing synthesis to Opus 5.6."
 
 **Resolve the bare `opus` alias in the same step** (one probe, `model: opus`) only if you will use
-it: → Opus 5.5: orchestration AND T2/T3; → an earlier Opus 5: T2/T3 ONLY; → Opus 4.8: the
-orchestration floor. No Fable / Opus 4.8 / Opus 5.5 route for orchestration → STOP (`BLOCKED` /
+it: → Opus 5.6 or 5.5: orchestration AND T2/T3; → an earlier Opus 5: T2/T3 ONLY; → Opus 4.8: the
+orchestration floor. No Fable / Opus 4.8 / Opus 5.5 / Opus 5.6 route for orchestration → STOP (`BLOCKED` /
 `NEEDS_CONTEXT`); never quietly orchestrate below the Opus class.
 
 **Check YOURSELF too — the top-level session is the primary orchestrator.** At loop start, state
-the model you are running as. Fable, Opus 4.8 or Opus 5.5 → proceed. Anything else (e.g.
+the model you are running as. Fable, Opus 4.8, Opus 5.5 or Opus 5.6 → proceed. Anything else (e.g.
 `claude-opus-5`) → STOP: "this session runs <id>; the loop's orchestration contract is Fable/Opus
-4.8/Opus 5.5 — relaunch under one of those (or explicitly waive this check)" and wait.
+4.8/Opus 5.5/Opus 5.6 — relaunch under one of those (or explicitly waive this check)" and wait.
 
 **Fallback floor.** <!-- retro-2026-10-19 item 5 --> Synthesis falls back only within the
-orchestration set, in order `fable → claude-opus-5-5 → claude-opus-4-8`; a `quota` on a Claude
+orchestration set, in order `fable → claude-opus-5-6 → claude-opus-4-8`; a `quota` on a Claude
 synthesis call switches that step's model down this chain and re-runs it (the unit script's
 `synModel`/`synGateFrom`/`synConsFrom` args). T2/T3 work falls back only WITHIN its tier — the Opus
 class or the cross-vendor equivalent of rule 1 — and only when the requested model is actually
@@ -233,7 +234,7 @@ Review adjudication, worktree/commit operations and all gate decisions retain th
   envelope.
 - **Route every dispatch through the lane table.** Classify (R or T0–T3) first; emit `model:`
   (and lane) every time. Probe Fable + lanes (and Astra) once at loop start. Earlier Opus 5 builds
-  never orchestrate; Haiku max implements T0/T1 and never T2/T3; L3 Sol owns T2, L2 Opus 5.5 owns T3;
+  never orchestrate; Haiku max implements T0/T1 and never T2/T3; L3 Sol owns T2, L2 Opus 5.6 owns T3;
   Opus/Sonnet on L1 implement only as last spillover; Fable only as an escalation. A tier never silently
   degrades below its class. Planning: one internal round + one Astra review (rule 5).
 - **Policy first, then unattended.** Ask the step-0 policy packet once; after 45 idle minutes

@@ -37,7 +37,7 @@ gets its covering gate run NOW — **never ship ungated code** — and is then r
 
 **Run /ship as a skip-listed dispatch.** <!-- retro-2026-10-19 item 8 --> A Haiku (max) subagent
 READS `~/.claude/skills/gstack/ship/SKILL.md` from disk and executes ship for this increment (the
-unit script re-dispatches a merge-conflicted prepare on Opus 5.5 itself; `shipModel` is only an
+unit script re-dispatches a merge-conflicted prepare on Opus 5.6 itself; `shipModel` is only an
 override). When the unit's gate is `CLEAN` (or `DEGRADED` with an operator-accepted record — `acceptDegraded`), its brief carries the
 SKIP LIST, named by heading text, never step number — the gate is the review: skip everything from
 **Pre-Landing Review** through **Fix-First and persistence** (Review Army specialists, exploratory QA,
