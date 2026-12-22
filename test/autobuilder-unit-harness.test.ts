@@ -57,8 +57,8 @@ describe('autobuilder-unit.js static checks', () => {
     const allowed = [/^const L2_MODEL = /, /^const CLAUDE_HI = /, /^if \(m === 'claude-opus-5-5' \|\| m === 'claude-opus-4-8'\)/, /^else case "\$RMN" in /, /^const SEATC_MODELS = /]
     expect(lines.filter(l => !allowed.some(a => a.test(l)))).toEqual([])
     expect(lines).toHaveLength(allowed.length)
-    const l2 = workflowSource.match(/const L2_MODEL = \{([^}]+)\}/)![1].split(',').map(e => e.split(':').map(s => s.trim().replace(/'/g, '')))
-    expect(l2.filter(([, to]) => to === 'claude-opus-5-5')).toEqual([['claude-opus-5-5', 'claude-opus-5-5']])
+    const l2 = workflowSource.match(/const L2_MODEL = (\{[^}]+\})/)![1]
+    expect(Object.entries(new Function(`return ${l2}`)() as Record<string, string>).filter(([, to]) => to === 'claude-opus-5-5')).toEqual([['claude-opus-5-5', 'claude-opus-5-5']])
   })
   test('sensitive-path classifier samples', () => {
     const r = runClassifierSamples(SCRIPT)
