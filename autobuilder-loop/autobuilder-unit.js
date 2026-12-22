@@ -63,7 +63,8 @@ export const meta = {
 //   prebuilt           text: the lane branch is already built; skip Refresh + Build
 //   maxRounds          full gate rounds before asking                              default 3
 //   autoFourth         one automatic extra round when the last round found a NEW P1 with an in-scope fix  default true
-//   synModel           synthesis model override (refresh, consolidation, delta review from the rounds below)
+//   synModel           synthesis model override (refresh, consolidation, delta review from the rounds below).
+//                      synModel, deltaModel and seatCModel accept ONLY ORCH_MODELS (any other value stops the unit)
 //   synGateFrom        round from which synModel also replaces Seat C's first model
 //   synConsFrom        round from which synModel replaces the consolidator's first model
 //   seatCModel         Seat C first model (L1)                                     default 'fable'
@@ -227,6 +228,15 @@ function tierGuard(t) {
   if (isLow(t)) return { model: m, refused: '' }
   return CLAUDE_HI.includes(m) ? { model: m, refused: '' } : { model: '', refused: m }
 }
+// The same rule applied to the model that RAN (actual_model), for T2/T3 results: a silently substituted model never counts
+// as DONE. Legal = ORCH_MODELS, plus the override this step asked for when CLAUDE_HI allows it. '' = legal, else the reason.
+// A date stamp or a [1m] context suffix does not change the model.
+function ranBelowTier(tier, step, actual) {
+  if (!['T2', 'T3'].includes(tier)) return ''
+  const m = String(actual || '').trim().toLowerCase().replace(/\[1m\]$/, '').replace(/-\d{8}$/, '')
+  const legal = step.lane === 'l3' ? CODEX_BY_TIER[tier] : ORCH_MODELS.concat(CLAUDE_HI.filter(x => x === step.model))
+  return legal.includes(m) ? '' : `ran on ${m ? J(m) : 'an unreported model'} (requested ${step.model}), not a legal ${tier} implementer`
+}
 // T0/T1 Claude model (Haiku max by default; an explicit low-tier override is honoured)
 function lowModel(t) {
   const m = String(t.model || '').toLowerCase()
@@ -261,6 +271,10 @@ const routeDesc = t => implChain(t).map(s => (s.low ? `L1 ${s.m.model} ${s.m.eff
 
 // synthesis tier: fable -> claude-opus-5-6 -> claude-opus-4-8 (retro-2026-10-19 item 5)
 const SYN_CHAIN = ['fable', 'claude-opus-5-6', 'claude-opus-4-8']
+// The only models the synModel / deltaModel / seatCModel args may name. Shorter than CLAUDE_HI and SEATC_MODELS on
+// purpose: the per-task implementer override and the Seat C runtime allowlist accept one older Opus that is never dispatched
+// to orchestrate or review.
+const ORCH_MODELS = ['fable', 'claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-4-8']
 const synFirst = (from, round) => ((A.synModel && round >= from) ? A.synModel : 'fable')
 const synChain = first => uniq([first].concat(SYN_CHAIN))
 
@@ -349,6 +363,8 @@ const STR = { type: 'string' }
 const STRS = { type: 'array', items: STR }
 const CHECKS = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, exit_code: { type: 'number' } }, required: ['name', 'command', 'exit_code'] } } // retro-2026-10-19 item 12
 const ENV = { type: 'object', properties: { status: STR, head: STR, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
+const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
+const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR }, required: ['name', 'command'] } }
@@ -653,7 +669,7 @@ function claudePrompt(job, where, from, m, why) {
   const loc = where.kind === 'lane' ? `the lane ${LANE} on branch ${BR}` : `task worktree ${where.cwd} (gstack-lane task ${where.task}, base_sha ${where.base})`
   // ruling R9: every commit goes through gstack-lane's secret/filter guard (never a raw git commit)
   const commit = where.kind === 'lane' ? `${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>"` : `${GL} commit --run-dir ${RUN} --task ${where.task} --base ${where.base} -m "<summary>"`
-  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${CONC} Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task. Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}. Return the envelope.`
+  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${CONC} Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task. Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}. Return the envelope${['T2', 'T3'].includes(job.tier) ? ' (actual_model = the literal model id you are running as, from your own system context, never the name you were asked for)' : ''}.`
 }
 
 // CLI-lane implementation (L3 Codex or L2 second Claude account) through gstack-lane, inside a Sonnet wrapper.
@@ -675,12 +691,12 @@ JOB (${job.id}, tier ${job.tier}): ${job.text}
 4. Verify what the sandbox could not: the changes in cwd, typecheck, lint, every named check of the JOB${PRIV(`${DB}_${slug(job.id)}`, '<cwd>')} ${CONC}
 5. At most 2 fix passes: a new run (fresh attempt dir) whose prompt is the JOB plus the failure summary (failing names + key lines, under 60 lines).
 6. Commit: ${commit} -m "<the proposed message, ending with the line ${TRAILER}>". The helper refuses credential-shaped paths: report a refusal verbatim, never work around it.
-7. Write ${job.report}. Return the envelope: checks[] = {name, command, exit_code} for every check you ran in step 4; requested_model=${model}; actual_model = the runtime_model; failure_class when not DONE.`
+7. Write ${job.report}. Return the envelope: checks[] = {name, command, exit_code} for every check you ran in step 4; requested_model=${model}; actual_model = the runtime_model of the run whose changes you committed (runs that report different models: the one that is not ${model}); failure_class when not DONE.`
   const label = `${tag} ${job.id} (${lane} ${model})`
-  let env = await ask(prompt, { label, phase: ph, model: 'sonnet', effort: 'high', schema: ENV })
+  let env = await ask(prompt, { label, phase: ph, model: 'sonnet', effort: 'high', schema: envFor(job) })
   if (!env) {
     const cls = await classify('sonnet', label, ph)
-    env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: 'sonnet', effort: 'high', schema: ENV })
+    env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: 'sonnet', effort: 'high', schema: envFor(job) })
     if (!env) return { status: 'BLOCKED', head: '', test_result: 'wrapper died', failure_class: cls }
   }
   if (env.status === 'LANE_UNAVAILABLE') incidents.push({ step: label, model, class: env.failure_class || 'quota', lane, reset_at: env.reset_at || '' })
@@ -725,15 +741,16 @@ async function claudeL1(job, where, from, s, why, ph) {
   const label = `${ph === 'Build' ? 'build' : `fix-${job.tag || ph}`} ${job.id} (L1 ${s.model}${why ? ', ' + why : ''})`
   const m = { model: s.model, effort: s.effort }
   const prompt = claudePrompt(job, where, from, m, why)
-  let env = await ask(prompt, { label, phase: ph, model: m.model, effort: m.effort, schema: ENV })
+  let env = await ask(prompt, { label, phase: ph, model: m.model, effort: m.effort, schema: envFor(job) })
   if (env) return env
   const cls = await classify(m.model, label, ph)
   if (cls === 'quota') return { status: 'LANE_UNAVAILABLE', head: '', test_result: 'L1 unavailable', failure_class: cls }
-  env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: m.model, effort: m.effort, schema: ENV })
+  env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: m.model, effort: m.effort, schema: envFor(job) })
   return env || { status: 'BLOCKED', head: '', test_result: 'L1 attempt died twice', failure_class: 'error' }
 }
 
-// Walk a routing-table chain (implChain): the first lane that is not LANE_UNAVAILABLE owns the job.
+// Walk a routing-table chain (implChain): the first lane that is not LANE_UNAVAILABLE owns the job. A T2/T3 result from a
+// model below its tier is BLOCKED, not handed to the next lane: its commit is already on the branch that lane would build on.
 async function runChain(job, where, from, steps, ph) {
   const tag = ph === 'Build' ? 'build' : `fix-${job.tag || ph}`
   let why = ''
@@ -743,7 +760,13 @@ async function runChain(job, where, from, steps, ph) {
     if (s.lane === 'l1' && s.low) return claudeImpl(job, where, from, s.m, why, ph) // Haiku chain: L2 spill + D-C escalation inside
     if (s.lane === 'l1') env = await claudeL1(job, where, from, s, why, ph)
     else env = await laneImpl({ lane: s.lane, model: s.model, effort: s.effort, job, where, why, tag, ph })
-    if (env && env.status !== 'LANE_UNAVAILABLE') return env
+    if (env && env.status !== 'LANE_UNAVAILABLE') {
+      const below = /^DONE/.test(String(env.status || '')) ? ranBelowTier(job.tier, s, env.actual_model) : ''
+      if (!below) return env
+      incidents.push({ step: `${tag} ${job.id}`, model: s.model, class: 'model_below_tier', note: below })
+      say(`${job.id}: ${below}`)
+      return Object.assign({}, env, { status: 'BLOCKED', failure_class: 'model_below_tier', test_result: `${below}; its commits stay on the branch, unaccepted` })
+    }
     last = env
     why = `${s.lane.toUpperCase()} ${s.model} unavailable (${(env && env.failure_class) || 'quota'})`
   }
@@ -1974,6 +1997,7 @@ function argProblem() {
   for (const k of ['gateAttempt', 'shipAttempt', 'maxRounds', 'extraFixRound', 'liteLocCap']) if (has(A[k]) && !/^[0-9]{1,6}$/.test(String(A[k]))) return `${k} must be a small non-negative integer`
   if (has(A.privtest) && !SAFE_PATH.test(String(A.privtest))) return `privtest must be an absolute command path`
   for (const k of ['synModel', 'deltaModel', 'shipModel', 'seatCModel', 'seatXModel']) if (has(A[k]) && !MODEL_TOKEN.test(String(A[k]))) return `${k} must be a plain model id`
+  for (const k of ['synModel', 'deltaModel', 'seatCModel']) if (has(A[k]) && !ORCH_MODELS.includes(A[k])) return `${k} must be one of ${ORCH_MODELS.join(', ')}`
   const jobs = TASKS.map(t => ['waves task', t]).concat(arr(A.extraFixes).map(f => ['extraFixes owner', { id: f && f.owner, model: f && f.model, effort: f && f.effort, impl: f && f.impl }]))
   for (const [what, t] of jobs) {
     if (!t || !ID_TOKEN.test(String(t.id))) return `${what} id must be a plain id`

@@ -35,8 +35,8 @@
       "source_start_line": 98,
       "source_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "082a53bb78b3ac29a49b6032ad4712ce9618e787d94c5b36e5eb41f98c5a56f9",
-      "change": "Every Opus 5.5 route becomes Opus 5.6 and Opus 5.6 may orchestrate. Opus 5.5 is dispatched only by an explicit per-task override, may keep orchestrating a session already running on it, and stays in the Seat C runtime allowlist. claude-opus-5 stays refused for orchestration."
+      "target_sha256": "6a6bcf4c5e4fe7cbfcc9ffccd013adcd4cb24463a35c997dde187a5fd2730342",
+      "change": "Every Opus 5.5 route becomes Opus 5.6 and Opus 5.6 may orchestrate. Opus 5.5 is dispatched only by an explicit per-task override, may keep orchestrating a session already running on it, and stays in the Seat C runtime allowlist. claude-opus-5 stays refused for orchestration. The synthesis row drops its stale L2 step (the workflow chain is Fable, Opus 5.6, Opus 4.8, all L1); the synModel/deltaModel/seatCModel values and the T2/T3 actual_model check are stated."
     },
     {
       "id": "round1-3",

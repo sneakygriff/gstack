@@ -61,14 +61,22 @@ const CONS_CLEAN = { verdict: 'CLEAN', members_present: { seat_c: 'PRESENT', sea
 const INTEGRATION_P1 = { verdict: 'FAIL', members_present: {}, p1: ['broken merge'], fixes: [{ owner: 'integration', item: 'broken merge', severity: 'P1', checks: [{ name: 'unit', command: 'bun test a' }] }], deferred_p2: [], members: 'x', new_p1: true }
 const CONS_P1 = { verdict: 'FAIL', members_present: { seat_c: 'PRESENT', seat_x: 'PRESENT' }, p1: ['bug'], fixes: [{ owner: 'T-A', item: 'fix bug', severity: 'P1', checks: [{ name: 'unit', command: 'bun test a' }] }], deferred_p2: [], members: 'x', new_p1: true }
 
+// the model an implementation dispatch really ran on: a CLI lane's own model (its wrapper is Sonnet), else the L1 model
+const ranModel = (L, opts) => (L.match(/\(l[23] ([^)]+)\)/) || [])[1] || opts.model
+const DONE_AS = actual_model => ({ status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model, checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] })
+const T3 = extra => ({ waves: [[Object.assign({ id: 'T-C', impl: 'claude', tier: 'T3' }, extra)]] })
+const T2X = { waves: [[{ id: 'T-B', impl: 'codex', tier: 'T2' }]] }
+const REFUSED = (k) => (r, c) => r.status === 'STOPPED' && new RegExp(`${k} must be one of fable, `).test(r.stopped) && c.length === 0
+const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1 not DONE: ${id}`).test(r.stopped) && r.incidents.some(i => i.class === 'model_below_tier') && !has(c, /^merge wave|^r1 /)
+
 function makeAgent(sc, calls, ctx) {
   const st = { headN: 1, gated: '' }
   return async (prompt, opts = {}) => {
     const L = opts.label || ''
-    calls.push({ label: L, model: opts.model, effort: opts.effort, prompt })
+    calls.push({ label: L, model: opts.model, effort: opts.effort, required: (opts.schema && opts.schema.required) || [], prompt })
     if (typeof prompt !== 'string' || /undefined|\[object Object\]/.test(prompt)) throw new Error(`prompt leak in: ${L}`)
     const o = sc.override && sc.override(L, opts, prompt, calls, st)
-    let r = o !== undefined ? o : base(L, prompt)
+    let r = o !== undefined ? o : base(L, prompt, opts)
     if (r && r.__id) { // the real ID_SH, run on scratch repos; the agent returns its stdout lines verbatim
       ctx.specs.push(r.__id)
       r = { lines: realIdentity(ctx.idsh, r.__id) }
@@ -77,13 +85,13 @@ function makeAgent(sc, calls, ctx) {
     if (r && typeof r === 'object') for (const k of PATH_KEYS) for (const f of Array.isArray(r[k]) ? r[k] : []) if (typeof f === 'string' && SECRET_PATH_RE.test(f)) ctx.secretPaths.add(f)
     return r && typeof r === 'object' ? structuredClone(r) : r
   }
-  function base(L, prompt) {
+  function base(L, prompt, opts) {
     if (L.startsWith('probe ')) return 'OK'
     if (L.startsWith('state:')) return 'ok'
     if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }], mutation_targets: ['m1'] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] }
     if (/^wave \d+ base/.test(L)) return { head: SHA('a'), worktrees: (sc.wt || ['T-B']).map(id => ({ task: `u1-${id}`, path: `/run/wt/u1-${id}`, branch: `ab/run/u1-${id}`, base_sha: SHA('a') })) }
     if (/^wave \d+ meter/.test(L)) return { prod_loc: sc.waveProd || 100, test_loc: 10 }
-    if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] }
+    if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] }
     if (L.startsWith('merge wave')) return { status: 'GREEN', head: SHA('c') }
     if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'] }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
@@ -188,10 +196,10 @@ const scenarios = {
     expect: (r, c) => r.status === 'READY' && c.some(x => /consolidate/.test(x.label) && /"parser":"fallback"/.test(x.prompt)),
   },
   p1ThenP2: {
-    override(L) {
+    override(L, o) {
       if (/r1 seat X/.test(L)) return Object.assign({}, SEATX_OK, { verdict: 'FAIL', verdict_line: 'VERDICT=PRESENT_P1 reason=p1_found p1_count=1 runtime_model=gpt-6-astra' })
       if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['race in a.ts'], fixes: [{ owner: 'T-B', item: 'fix race', severity: 'P1', mutants: ['m9'], checks: [{ name: 'race', command: 'bun test race' }] }, { owner: 'T-A', item: 'rename', severity: 'P2', checks: [] }], deferred_p2: [], members: 'x', new_p1: true }
-      if (/fix-r1 T-B/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'race', command: 'bun test race', exit_code: 0 }] }
+      if (/fix-r1 T-B/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, o), checks: [{ name: 'race', command: 'bun test race', exit_code: 0 }] }
       if (/r2 consolidate/.test(L)) return { verdict: 'CLEAN', members_present: {}, p1: [], fixes: [{ owner: 'integration', item: 'doc cite', severity: 'P2', checks: [] }], deferred_p2: [], members: 'x' }
     },
     expect: (r, c) => r.status === 'READY' && has(c, /r2-p2 delta review/) && !has(c, /r2 seat C/) && has(c, /r2 seat X/),
@@ -771,7 +779,7 @@ const scenarios = {
     override(L, o, p, c, st) {
       if (/r1 seat X/.test(L)) return Object.assign({}, SEATX_OK, { verdict: 'FAIL', verdict_line: 'VERDICT=PRESENT_P1 reason=p1_found p1_count=1 runtime_model=gpt-6-astra' })
       if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['race in a.ts'], fixes: [{ owner: 'T-B', item: 'fix race', severity: 'P1', mutants: ['m9'], checks: [{ name: 'race', command: 'bun test race' }] }], deferred_p2: [], members: 'x', new_p1: true }
-      if (/fix-r1 T-B/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'race', command: 'bun test race', exit_code: 0 }] }
+      if (/fix-r1 T-B/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, o), checks: [{ name: 'race', command: 'bun test race', exit_code: 0 }] }
       if (L === 'r2 gate start') { st.gated = SHA('7'); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: SHA('7'), files_since_base: ['src/a.ts', TOK_LONG_PATH], files_since_prev: [TOK_LONG_PATH], rulings: 0 } }
     },
     expect: (r, c) => {
@@ -856,6 +864,48 @@ const scenarios = {
     args: { waves: [[{ id: 'T-B', impl: 'codex', model: 'gpt-6-luna', tier: 'T2' }]] },
     override(L) { if (/^build T-B \(l3/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
     expect: (r, c) => r.status === 'READY' && has(c, /^build T-B \(l3 gpt-6\.1-sol\)/) && has(c, /^build T-B \(l2 claude-opus-5-6\)/) && !has(c, /^build T-B \(L1/),
+  },
+
+  // ---- orchestration / review model overrides: only the synthesis set, refused before any dispatch ----
+  synModelOpus5Refused: { args: { synModel: 'claude-opus-5' }, expect: REFUSED('synModel') },
+  synModelSonnetRefused: { args: { synModel: 'sonnet' }, expect: REFUSED('synModel') },
+  synModelOpus55Refused: { args: { synModel: 'claude-opus-5-5' }, expect: REFUSED('synModel') }, // 5.5: per-task override only
+  synModelLookalikeRefused: { args: { synModel: 'claude-opus-5-6-preview' }, expect: REFUSED('synModel') },
+  deltaModelOpus5Refused: { args: { deltaModel: 'claude-opus-5' }, expect: REFUSED('deltaModel') },
+  deltaModelHaikuRefused: { args: { deltaModel: 'haiku' }, expect: REFUSED('deltaModel') },
+  seatCModelArgOpus5Refused: { args: { seatCModel: 'claude-opus-5' }, expect: REFUSED('seatCModel') },
+  seatCModelArgOpus55Refused: { args: { seatCModel: 'claude-opus-5-5' }, expect: REFUSED('seatCModel') }, // accepted at runtime, never dispatched
+  synModelOpus56Accepted: {
+    args: { synModel: 'claude-opus-5-6', synConsFrom: 1, synGateFrom: 1 },
+    expect: (r, c) => r.status === 'READY' && ['refresh U1', 'r1 consolidate', 'r1 seat C'].every(l => c.some(x => x.label === l && x.model === 'claude-opus-5-6')),
+  },
+  reviewModelsAccepted: { args: { synModel: 'claude-opus-4-8', deltaModel: 'claude-fable-5-1', seatCModel: 'claude-opus-4-8' }, expect: (r, c) => r.status === 'READY' && c.some(x => x.label === 'r1 seat C' && x.model === 'claude-opus-4-8') },
+
+  // ---- T2/T3 implementation: the model that RAN is checked, not only the one requested ----
+  tierT3LaneRanSonnet: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS('claude-sonnet-5-5') }, expect: (r, c) => WRONG_MODEL('T-C')(r, c) && count(c, /^build T-C/) === 1 },
+  tierT3LaneRanNothing: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS(undefined) }, expect: WRONG_MODEL('T-C') },
+  tierT3CodexRanSol: { args: { waves: [[{ id: 'T-B', impl: 'codex', tier: 'T3' }]] }, override(L) { if (/^build T-B/.test(L)) return DONE_AS('gpt-6.1-sol') }, expect: WRONG_MODEL('T-B') },
+  tierT2CodexRanLuna: { args: T2X, override(L) { if (/^build T-B/.test(L)) return DONE_AS('gpt-6-luna') }, expect: WRONG_MODEL('T-B') },
+  tierT2CodexRanAstra: { args: T2X, override(L) { if (/^build T-B/.test(L)) return DONE_AS('gpt-6-astra') }, expect: (r) => r.status === 'READY' },
+  tierT2LaneRanOtherVendor: { args: T2X, override(L) { if (/^build T-B/.test(L)) return DONE_AS('claude-opus-5-6') }, expect: WRONG_MODEL('T-B') },
+  tierT3L1RanHaiku: { // the last spillover is in-session: a coerced L1 dispatch is caught too, and is asked for its own id
+    args: T3(), wt: [],
+    override(L) { if (/^build T-C \(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' }; if (/^build T-C \(L1/.test(L)) return DONE_AS('claude-haiku-5-5') },
+    expect: (r, c) => WRONG_MODEL('T-C')(r, c) && /actual_model = the literal model id you are running as/.test(c.find(x => /^build T-C \(L1/.test(x.label)).prompt),
+  },
+  tierT3RanOpus55Unasked: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS('claude-opus-5-5') }, expect: WRONG_MODEL('T-C') }, // 5.5 only when the task asked for it (routeT3Opus55Override)
+  tierT3RanOpus5: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS('claude-opus-5') }, expect: WRONG_MODEL('T-C') },
+  tierT3RanDatedOpus56: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS('claude-opus-5-6-20261001') }, expect: (r) => r.status === 'READY' },
+  tierT1ModelUnchecked: { args: { waves: [[{ id: 'T-A', impl: 'claude', tier: 'T1' }]] }, wt: [], override(L) { if (/^build T-A/.test(L)) return DONE_AS('') }, expect: (r) => r.status === 'READY' && !r.incidents.some(i => i.class === 'model_below_tier') },
+  tierT3RanOpus56LongContext: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS('claude-opus-5-6[1m]') }, expect: (r) => r.status === 'READY' },
+  tierT1CodexModelUnchecked: { args: { waves: [[{ id: 'T-B', impl: 'codex', tier: 'T1' }]] }, override(L) { if (/^build T-B/.test(L)) return DONE_AS('') }, expect: (r, c) => r.status === 'READY' && has(c, /^build T-B \(l3/) && !r.incidents.some(i => i.class === 'model_below_tier') },
+  tierModelFieldRequired: { // the schema itself makes a T2/T3 envelope name its model (L3 wrapper and L1), and leaves T0/T1 alone
+    override(L) { if (/^build T-B \(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
+    expect: (r, c) => { const req = re => c.find(x => re.test(x.label)).required.includes('actual_model'); return r.status === 'READY' && req(/^build T-B \(l3/) && req(/^build T-B \(L1/) && !req(/^build T-A/) },
+  },
+  tierFixRanSonnet: { // a T2 owner's fix is an implementation too
+    override(L) { if (/^r1 consolidate/.test(L)) return Object.assign({}, CONS_P1, { fixes: [{ owner: 'T-B', item: 'fix bug', severity: 'P1', checks: [{ name: 'unit', command: 'bun test a' }] }] }); if (/^fix-r1 T-B/.test(L)) return DONE_AS('claude-sonnet-5-5') },
+    expect: (r, c) => /fix r1 owner T-B not DONE \(model_below_tier\)/.test(r.stopped) && !has(c, /^r2 /),
   },
 
   // ---- mid-milestone meter, resume base ----

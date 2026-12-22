@@ -104,7 +104,7 @@ boundary, migration, untrusted input). Unsure between two tiers → the higher o
 |---|---|---|---|
 | **R** rote / no-reasoning | L1 Haiku 5.5 — `model: haiku` (read-only search: `subagent_type: Explore`) | L2 `claude-haiku-5-5 --effort low` → L3 `gpt-6-luna` (Luna's only role); Sonnet-low ONLY on a host with no Haiku; never Opus/Fable/Sol/Astra | low |
 | Root orchestration | L0 | — | session |
-| Decomposition, synthesis, forum consolidation | L1 Fable | L1 Opus 5.6 → L1 Opus 4.8 → L2 Opus 5.6 | high/max |
+| Decomposition, synthesis, forum consolidation | L1 Fable | L1 Opus 5.6 → L1 Opus 4.8 (never L2: see Fallback floor) | high/max |
 | **T0** / **T1** | L1 Haiku 5.5 (`model: haiku`, `effort: max`) → spill L2 `claude-haiku-5-5 --effort max` | ONCE, after a failed or missing named check: L3 `gpt-6.1-sol` medium → L2 Sonnet → L1 Sonnet | max (Sol medium) |
 | **T2** | L3 `gpt-6.1-sol` | L2 Opus 5.6 → L1 Opus 5.6 | high |
 | **T3** | L2 Opus 5.6 | L3 `gpt-6-astra` → L1 Opus 5.6 → L1 Fable (escalation only) | high/xhigh (Astra xhigh) |
@@ -189,11 +189,16 @@ the model you are running as. Fable, Opus 4.8, Opus 5.5 or Opus 5.6 → proceed.
 **Fallback floor.** <!-- retro-2026-10-19 item 5 --> Synthesis falls back only within the
 orchestration set, in order `fable → claude-opus-5-6 → claude-opus-4-8`; a `quota` on a Claude
 synthesis call switches that step's model down this chain and re-runs it (the unit script's
-`synModel`/`synGateFrom`/`synConsFrom` args). T2/T3 work falls back only WITHIN its tier — the Opus
+`synModel`/`synGateFrom`/`synConsFrom` args; `synModel`, `deltaModel` and `seatCModel` accept only
+`fable`, `claude-fable-5-1`, `claude-opus-5-6` or `claude-opus-4-8`, anything else stops the unit). There is no L2
+step: L2 reviews are read-only with no Bash, and synthesis edits briefs and the rulings register. All three
+models out → stop with that limit's class and resume at the reset. T2/T3 work falls back only WITHIN its tier — the Opus
 class or the cross-vendor equivalent of rule 1 — and only when the requested model is actually
 unavailable (dispatch error, lane cooling/absent, or `actual_model`/`runtime_model` shows coercion).
 Never for cost or speed; never silently to Sonnet / Luna / Haiku. Every envelope reports
-`{requested_model, actual_model, fallback_reason}` so a downgrade is auditable. A gate or unit that
+`{requested_model, actual_model, fallback_reason}` so a downgrade is auditable. A T2/T3 result whose
+`actual_model` is missing or below its tier is `BLOCKED` (`model_below_tier`), never DONE; Opus 5.5 counts only
+when the task's `model` override asked for it. A gate or unit that
 stopped because a member, the consolidator or /ship hit a limit reports that limit's class — NEVER
 "gate not clean after N rounds".
 

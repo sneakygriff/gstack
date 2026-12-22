@@ -61,3 +61,15 @@ test('host handoff preserves ship range, task ownership and serialized helper li
  const reference=read('sections/continuous-queue.md.tmpl');
  for(const rule of ['base: shipBase','Pass `waves` metadata','gateClass: critical','Serialize helper commands','completionTimeoutMs','missing scope evidence is BLOCKED'])expect(reference).toContain(rule);
 });
+
+test('the documented synthesis fallback and override list are the ones the workflow runs',()=>{
+ const script=read('autobuilder-unit.js'),contract=read('sections/contracts.md.tmpl');
+ const list=(name:string)=>[...script.match(new RegExp(`const ${name} = \\[([^\\]]+)\\]`))![1].matchAll(/'([^']+)'/g)].map(m=>m[1]);
+ const chain=list('SYN_CHAIN'),label:Record<string,string>={fable:'Fable','claude-opus-5-6':'Opus 5.6','claude-opus-4-8':'Opus 4.8'};
+ const row=contract.match(/^\| Decomposition, synthesis, forum consolidation \|([^|]+)\|([^|]+)\|/m)!;
+ const steps=[row[1],...row[2].replace(/\([^)]*\)/g,'').split('→')].map(x=>x.trim());
+ expect(steps).toEqual(chain.map(m=>`L1 ${label[m]}`)); // every step in-session, same order, no extra lane
+ expect(contract).toContain(`in order \`${chain.join(' → ')}\``);
+ const doc=contract.match(/`seatCModel` accept only\s+([^;]+?), anything else stops the unit/)![1];
+ expect([...doc.matchAll(/`([^`]+)`/g)].map(m=>m[1])).toEqual(list('ORCH_MODELS'));
+});
