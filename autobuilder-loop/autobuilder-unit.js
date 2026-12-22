@@ -230,10 +230,10 @@ function tierGuard(t) {
 }
 // The same rule applied to the model that RAN (actual_model), for T2/T3 results: a silently substituted model never counts
 // as DONE. Legal = ORCH_MODELS, plus the override this step asked for when CLAUDE_HI allows it. '' = legal, else the reason.
-// A date stamp or a [1m] context suffix does not change the model.
+// A date stamp or a [1m] context suffix does not change the model, and a full Fable id is whatever version the alias names today.
 function ranBelowTier(tier, step, actual) {
   if (!['T2', 'T3'].includes(tier)) return ''
-  const m = String(actual || '').trim().toLowerCase().replace(/\[1m\]$/, '').replace(/-\d{8}$/, '')
+  const m = String(actual || '').trim().toLowerCase().replace(/\[1m\]$/, '').replace(/-\d{8}$/, '').replace(/^claude-fable-\d+(-\d+)*$/, 'fable')
   const legal = step.lane === 'l3' ? CODEX_BY_TIER[tier] : ORCH_MODELS.concat(CLAUDE_HI.filter(x => x === step.model))
   return legal.includes(m) ? '' : `ran on ${m ? J(m) : 'an unreported model'} (requested ${step.model}), not a legal ${tier} implementer`
 }

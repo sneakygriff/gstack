@@ -67,6 +67,7 @@ const DONE_AS = actual_model => ({ status: 'DONE', head: SHA('b'), test_result: 
 const T3 = extra => ({ waves: [[Object.assign({ id: 'T-C', impl: 'claude', tier: 'T3' }, extra)]] })
 const T2X = { waves: [[{ id: 'T-B', impl: 'codex', tier: 'T2' }]] }
 const REFUSED = (k) => (r, c) => r.status === 'STOPPED' && new RegExp(`${k} must be one of fable, `).test(r.stopped) && c.length === 0
+const L1_ONLY = ran => L => (/^build T-C \(l[23]/.test(L) ? { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } : /^build T-C \(L1/.test(L) ? DONE_AS(ran) : undefined)
 const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1 not DONE: ${id}`).test(r.stopped) && r.incidents.some(i => i.class === 'model_below_tier') && !has(c, /^merge wave|^r1 /)
 
 function makeAgent(sc, calls, ctx) {
@@ -898,6 +899,8 @@ const scenarios = {
   tierT3RanDatedOpus56: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS('claude-opus-5-6-20261001') }, expect: (r) => r.status === 'READY' },
   tierT1ModelUnchecked: { args: { waves: [[{ id: 'T-A', impl: 'claude', tier: 'T1' }]] }, wt: [], override(L) { if (/^build T-A/.test(L)) return DONE_AS('') }, expect: (r) => r.status === 'READY' && !r.incidents.some(i => i.class === 'model_below_tier') },
   tierT3RanOpus56LongContext: { args: T3(), wt: [], override(L) { if (/^build T-C/.test(L)) return DONE_AS('claude-opus-5-6[1m]') }, expect: (r) => r.status === 'READY' },
+  tierT3AskedFableRanNewer: { args: T3({ model: 'fable' }), wt: [], override: L1_ONLY('claude-fable-5-2'), expect: (r, c) => r.status === 'READY' && c.find(x => /^build T-C \(L1/.test(x.label)).model === 'fable' }, // the alias moves to newer versions
+  tierT3RanFableLookalike: { args: T3({ model: 'fable' }), wt: [], override: L1_ONLY('claude-fable-mini'), expect: WRONG_MODEL('T-C') },
   tierT1CodexModelUnchecked: { args: { waves: [[{ id: 'T-B', impl: 'codex', tier: 'T1' }]] }, override(L) { if (/^build T-B/.test(L)) return DONE_AS('') }, expect: (r, c) => r.status === 'READY' && has(c, /^build T-B \(l3/) && !r.incidents.some(i => i.class === 'model_below_tier') },
   tierModelFieldRequired: { // the schema itself makes a T2/T3 envelope name its model (L3 wrapper and L1), and leaves T0/T1 alone
     override(L) { if (/^build T-B \(l[23]/.test(L)) return { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } },
