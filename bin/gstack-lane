@@ -38,6 +38,30 @@
 #       one-time `warning: …`) from lanes.json when known — see CREDIT GUARD under run.
 #       Probe evidence: <dir>/attempts/probe-<lane>/<generated id>/out.txt.
 #
+#   gstack-lane probe --run-dir <dir> --unit-args <json> [--l1-answers <json>] [--json]
+#                     [--unit-script <js>] [--reuse-s <s>] [--timeout <s>] [--claude-dir <d>]
+#       The check before one ship-unit is launched: do the lanes, models and efforts THIS unit
+#       will use work, and will the unit accept what they return? <json> is the args object of
+#       the Workflow launch. The unit script (default: autobuilder-loop/autobuilder-unit.js next
+#       to this bin/) is loaded with a stub agent() and its own functions name the calls and
+#       judge the answers, so there is no second copy of a routing or acceptance rule. Args the
+#       script refuses stop here, before any call.
+#       Calls: one per distinct l2/l3 lane, model and effort, in parallel, as review-mode runs
+#       (read-only, empty repository of its own, fixed prompt, no unit data). Unlike `run` they
+#       may call a lane marked absent, and a timeout is not retried at a lower effort and
+#       cools nothing. A cooling lane is not called.
+#       In-session (l1) models: the first run lists them and exits 11; run
+#       autobuilder-loop/autobuilder-preflight.js as a Workflow with the printed args and pass
+#       its saved result with --l1-answers. Answers of another check are ignored.
+#       Prints one line per lane/model/effort: works | signed out | not installed | no quota |
+#       model not available | evidence would be rejected | turned off | unknown (never counted
+#       as working), then the roles that would run elsewhere or stop, what to do, and
+#         PREFLIGHT=GO|STOP|UNPROVEN calls=<n> reused=<n> in_session=<n> duration=<s>s
+#       Exit: 0 GO · 10 STOP · 11 UNPROVEN · 1 the check failed · 2 usage.
+#       A working answer younger than --reuse-s (600) is reused and judged again; a failure or
+#       unknown never is; 0 = always call. Full result: <dir>/preflight.json.
+#       It never signs in, changes a credential or picks another model.
+#
 #   gstack-lane run --run-dir <dir> --lane l2|l3|l4 --mode impl|review   (l4: review only)
 #                   --effort <e> --cwd <dir> --prompt-file <f>
 #                   --out <dir>/attempts/<task>/<attempt_id>/<file>
@@ -472,7 +496,7 @@
 #   summary:  the recorded exit_code; 1 when the status file is missing/invalid.
 #   adjudicate: 0 PRESENT_CLEAN · 10 PRESENT_P1 · 11 INVALID (also: the adjudicator
 #             itself failed — fail closed) · 12 ABSENT · 2 usage.
-#   probe/worktree/commit: 0 ok · 1 failure/refusal · 2 usage.
+#   probe/worktree/commit: 0 ok · 1 failure/refusal · 2 usage. (probe --unit-args: see above)
 #
 # FILES WRITTEN (run/probe create everything with umask 077: dirs 0700, files 0600)
 #   <run-dir>/lanes.json        {"l2"|"l3"|"l4": {status: ok|cooling|absent, reason,
@@ -520,6 +544,8 @@
 #   <run-dir>/lanes.lock        flock target (kept; its existence means nothing)
 #   <run-dir>/lanes.json.hashes sha256 of every lanes.json version the helper wrote (taint journal)
 #   <run-dir>/probe-cwd/        empty cwd for probes
+#   <run-dir>/preflight.json, preflight/   probe --unit-args: last result (reused answers come
+#                               from it), prompt, plan and its empty repository
 #   <run-dir>/wt/<id>, <run-dir>/wt-meta/<id>.{base,control}   worktrees (worktree add)
 #   ${TMPDIR:-/tmp}/gstack-lane-bun.XXXXXX/   empty, private cwd for this process's bun
 #                               calls (H2); removed when the helper exits
@@ -1696,6 +1722,15 @@ try {
   else if (fn === "status-line") statusLine();
   else if (fn === "stamp") stamp();
   else if (fn === "lanes-state") lanesState();
+  else if (fn === "preflight-plan" || fn === "preflight-judge") { // probe --unit-args (lib/unit-preflight.ts)
+    const laneState = (l) => { const e = readLanes(E.GL_LANES_FILE, false)[l]; return effective(l === "l3" ? e : (e && typeof e === "object" ? Object.assign({}, e, { bucket_guard: undefined }) : e)); };
+    const implModel = (out, lane, model) => {
+      if (lane === "l3") { try { return JSON.parse(fs.readFileSync(`${out}.status.json`, "utf8")).runtime_model || null; } catch { return null; } }
+      Object.assign(E, { GL_LANE: lane, GL_STDOUT: `${out}.stdout.log`, GL_REQ_MODEL: model, GL_RUN_MODE: "impl" });
+      return runtimeModel().model;
+    };
+    require(E.GL_PREFLIGHT_LIB).run(fn.slice(10), E, { laneState, implModel }).then((c) => { process.exitCode = c; });
+  }
   else if (fn === "same-account") { // exit 0 only when GL_A and GL_B are JSON for the SAME tokens.account_id
     const acct = (f) => { try { const j = JSON.parse(fs.readFileSync(f, "utf8")); return j && j.tokens && typeof j.tokens.account_id === "string" ? j.tokens.account_id : null; } catch { return null; } };
     const a = acct(E.GL_A), b = acct(E.GL_B);
@@ -2904,6 +2939,9 @@ _gl_reject() {
 }
 
 # ── run (shared by `run` and the internal per-lane probe) ─────────────────────
+# 1 = one call of `probe --unit-args`: a review-mode run (same evidence as a gate seat) that may call a lane marked
+# absent and never retries a timeout at a lower effort. Set only by _probe-lane, never read from the environment.
+GL_PREFLIGHT=0
 GL_ALLOW_CMDS=()
 _gl_parse_run_args() {
   GL_RUN_DIR=""; GL_LANE=""; GL_MODE=""; GL_MODEL=""; GL_EFFORT=""; GL_CWD=""; GL_PROMPT_FILE=""
@@ -3094,7 +3132,7 @@ _gl_run_main() {
     _gl_finalize quota none "" "$EX_QUOTA" || true
     exit "$EX_QUOTA"
   fi
-  if [ "$GL_MODE" != probe ]; then
+  if [ "$GL_MODE" != probe ] && [ "$GL_PREFLIGHT" != 1 ]; then   # the launch check re-tests an absent lane, like a probe
     if [ "$lstatus" = absent ]; then
       GL_SKIPPED=absent; GL_CLASS_DETAIL="lane absent"
       echo "gstack-lane: $GL_LANE is absent (see lanes.json reason; re-run probe after repair) — not invoked" >&2
@@ -3206,7 +3244,7 @@ _gl_run_main() {
   cls="$GL_TRY_CLASS"
   if [ "$cls" = timeout ] && [ "$GL_MODE" = review ] && [ "$GL_BUCKET_EXHAUSTED" = 1 ]; then
     GL_RETRY_SUPPRESSED=credit-guard   # no effort step-down on an exhausted bucket (it would bill credits)
-  elif [ "$cls" = timeout ] && [ "$GL_MODE" = review ]; then
+  elif [ "$cls" = timeout ] && [ "$GL_MODE" = review ] && [ "$GL_PREFLIGHT" != 1 ]; then
     retry_effort="$(_gl_step_down "$GL_EFFORT")"
     GL_RETRIED=1
     GL_EFFORT_FINAL="$retry_effort"
@@ -3276,6 +3314,7 @@ _gl_run_main() {
       if [ "$GL_MODE" = probe ]; then kind=ok; reason="probe: throttled (reachable, rate-limited)"; else kind=keep; reason="throttle (backoff retries exhausted within the deadline)"; fi ;;
     timeout)
       if [ "$GL_MODE" = probe ]; then kind=cooling-short; reason="probe: timeout"
+      elif [ "$GL_PREFLIGHT" = 1 ]; then kind=keep; reason="launch check: no answer in time"
       elif [ "$GL_MODE" = review ]; then kind=keep; reason="timeout (after one effort step-down retry)"
       else kind=keep; reason="timeout (impl: no effort step-down)"; fi ;;
     *)
@@ -3296,17 +3335,29 @@ cmd_run() {
 
 # Internal: one lane's probe (spawned in parallel by `probe`).
 cmd_probe_lane() {
-  local run_dir="" lane="" timeout="60" claude_dir="" id pcwd
+  local run_dir="" lane="" timeout="60" claude_dir="" id pcwd model="" effort="" out=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --run-dir) run_dir="$2"; shift 2 ;;
       --lane) lane="$2"; shift 2 ;;
       --timeout) timeout="$2"; shift 2 ;;
       --claude-dir) claude_dir="$2"; shift 2 ;;
+      --model) model="$2"; shift 2 ;;
+      --effort) effort="$2"; shift 2 ;;
+      --out) out="$2"; shift 2 ;;
       *) _gl_usage_err "_probe-lane: unknown option: $1" ;;
     esac
   done
   umask 077
+  if [ -n "$model" ]; then   # one call of `probe --unit-args`
+    local uargs=(--run-dir "$run_dir" --lane "$lane" --mode review --model "$model" --effort "$effort" --timeout "$timeout"
+                 --cwd "$run_dir/preflight/repo" --prompt-file "$run_dir/preflight/prompt.txt" --out "$out")
+    [ -n "$claude_dir" ] && uargs+=(--claude-dir "$claude_dir")
+    GL_PREFLIGHT=1; GL_INTERNAL_PROBE=0; GL_GROK_STRIPPED=0
+    GL_TAINT_CHECKED=0; GL_TAINTED=0; GL_TAINT_DETAIL=""; GL_REVIEWED_SHA=""
+    _gl_parse_run_args "${uargs[@]}"
+    _gl_run_main
+  fi
   id="p-$lane-$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM"
   pcwd="$run_dir/probe-cwd"
   mkdir -p "$pcwd" "$run_dir/attempts/probe-$lane/$id"
@@ -3329,14 +3380,63 @@ cmd_probe_lane() {
   _gl_run_main
 }
 
+# probe --unit-args: every lane, model and effort of one ship-unit (lib/unit-preflight.ts plans and judges; the calls
+# are made here, in parallel, by the same code that runs a gate review).
+_gl_probe_unit() { # <timeout> <claude-dir> <json> <unit-args> <unit-script> <l1-answers> <reuse-s>
+  local d="$GL_RUN_DIR/preflight" calls rc l m e out pids="" sha reviews off=0
+  mkdir -p "$d/repo" || exit "$EX_ERROR"
+  # A repository of its own with one empty commit: codex wants a repository and the seat evidence a commit id.
+  sha=""
+  [ -d "$d/repo/.git" ] && sha="$(git -C "$d/repo" rev-parse --verify -q HEAD 2>/dev/null)"
+  if [ -z "$sha" ]; then
+    git init -q --template= "$d/repo" >/dev/null 2>&1
+    git -C "$d/repo" -c user.name=gstack -c user.email=gstack@localhost -c commit.gpgsign=false -c core.hooksPath=/dev/null \
+      commit -q --allow-empty -m 'launch check' >/dev/null 2>&1
+    [ -d "$d/repo/.git" ] && sha="$(git -C "$d/repo" rev-parse --verify -q HEAD 2>/dev/null)"
+    [ -n "$sha" ] || { echo "gstack-lane: could not create $d/repo" >&2; exit "$EX_ERROR"; }
+  fi
+  cat > "$d/prompt.txt" <<'EOF'
+This is a connection check before a build run. There is nothing to review and nothing to do: use no tools and read no files.
+Reply with exactly these two lines and nothing else:
+No [P1] issues.
+REVIEW_COMPLETE: findings=0
+EOF
+  reviews="$("$GL_BIN_DIR/gstack-config" get codex_reviews 2>/dev/null || true)"
+  case "$reviews" in disabled|off) off=1 ;; esac
+  GL_CREDIT_OK=0; _gl_codex_credit_ok && GL_CREDIT_OK=1
+  GL_CLAUDE_DIR_ARG="$2"
+  GL_L2_DIR="$(_gl_claude_dir)"
+  export GL_RUN_DIR GL_CREDIT_OK GL_SELF GL_L2_DIR
+  export GL_LANES_FILE="$GL_RUN_DIR/lanes.json" GL_PREFLIGHT_LIB="$GL_BIN_DIR/../lib/unit-preflight.ts" GL_JSON="$3" \
+         GL_UNIT_ARGS="$4" GL_UNIT_SCRIPT="$5" GL_L1_ANSWERS="$6" GL_REUSE_S="$7" GL_CHECK_SHA="$sha" GL_CODEX_REVIEWS_OFF="$off" \
+         GL_L1_SCRIPT="$(dirname "$GL_BIN_DIR")/autobuilder-loop/autobuilder-preflight.js"
+  calls="$(_gl_js preflight-plan)"; rc=$?
+  if [ "$rc" -ne 0 ]; then [ -n "$calls" ] && printf '%s\n' "$calls"; exit "$rc"; fi
+  while IFS="$GL_TAB" read -r l m e out; do
+    [ -n "$l" ] || continue
+    "$GL_SELF" _probe-lane --run-dir "$GL_RUN_DIR" --lane "$l" --model "$m" --effort "$e" --out "$out" --timeout "$1" \
+      ${2:+--claude-dir "$2"} >/dev/null 2>&1 </dev/null &
+    pids="$pids $!"
+  done <<EOF
+$calls
+EOF
+  GL_PROBE_PIDS="$pids"
+  for l in $pids; do wait "$l" 2>/dev/null; done
+  GL_PROBE_PIDS=""
+  _gl_js preflight-judge
+  exit $?
+}
+
 cmd_probe() {
   local run_dir="" json=0 lanes="l2,l3,l4" timeout="60" claude_dir="" l line skipped="" pids=""
+  local unit_args="" unit_script="" l1_answers="" reuse="" lanes_given=0 f
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --run-dir|--lanes|--timeout|--claude-dir)
+      --run-dir|--lanes|--timeout|--claude-dir|--unit-args|--unit-script|--l1-answers|--reuse-s)
         [ "$#" -ge 2 ] || _gl_usage_err "$1 requires a value"
         case "$1" in
-          --run-dir) run_dir="$2" ;; --lanes) lanes="$2" ;; --timeout) timeout="$2" ;; --claude-dir) claude_dir="$2" ;;
+          --run-dir) run_dir="$2" ;; --lanes) lanes="$2"; lanes_given=1 ;; --timeout) timeout="$2" ;; --claude-dir) claude_dir="$2" ;;
+          --unit-args) unit_args="$2" ;; --unit-script) unit_script="$2" ;; --l1-answers) l1_answers="$2" ;; --reuse-s) reuse="$2" ;;
         esac
         shift 2 ;;
       --json) json=1; shift ;;
@@ -3348,11 +3448,26 @@ cmd_probe() {
   _gl_no_ctl --run-dir "$run_dir"; _gl_no_ctl --claude-dir "$claude_dir"
   _gl_is_uint "$timeout" && [ "$timeout" -ge 1 ] || _gl_usage_err "probe: --timeout must be a positive integer"
   [[ "$lanes" =~ ^l[234](,l[234]){0,2}$ ]] || _gl_usage_err "probe: --lanes accepts l2,l3,l4"   # before any unquoted split
+  if [ -z "$unit_args" ]; then
+    [ -z "$unit_script$l1_answers$reuse" ] || _gl_usage_err "probe: --unit-script, --l1-answers and --reuse-s need --unit-args"
+  else
+    [ "$lanes_given" = 0 ] || _gl_usage_err "probe: --lanes cannot be combined with --unit-args (the unit decides its lanes)"
+    [ -n "$unit_script" ] || unit_script="$(dirname "$GL_BIN_DIR")/autobuilder-loop/autobuilder-unit.js"
+    [ -n "$reuse" ] || reuse=600
+    _gl_is_uint "$reuse" || _gl_usage_err "probe: --reuse-s must be a non-negative integer"
+    for f in "$unit_args" "$unit_script" "$l1_answers"; do
+      [ -n "$f" ] || continue
+      [ -f "$f" ] && [ -r "$f" ] || _gl_usage_err "probe: not a readable file: $f"
+    done
+  fi
   command -v bun >/dev/null 2>&1 || { echo "gstack-lane: bun is required (JSON handling)" >&2; exit "$EX_ERROR"; }
   umask 077
   mkdir -p "$run_dir" || exit "$EX_ERROR"
   run_dir="$(_gl_realdir "$run_dir")" || _gl_usage_err "probe: --run-dir does not resolve to a plain directory path (control characters after symlinks?)"
   GL_RUN_DIR="$run_dir"
+  if [ -n "$unit_args" ]; then
+    _gl_probe_unit "$timeout" "$claude_dir" "$json" "$unit_args" "$unit_script" "$l1_answers" "$reuse"
+  fi
   GL_CREDIT_OK=0
   case ",$lanes," in *,l3,*) _gl_codex_credit_ok && GL_CREDIT_OK=1 ;; esac
   for l in $(printf '%s' "$lanes" | tr ',' ' '); do

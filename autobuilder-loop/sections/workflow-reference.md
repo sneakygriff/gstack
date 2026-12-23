@@ -47,6 +47,7 @@ NEVER silently dropped. New milestones require explicit user approval.
 
 **Unit workflow launch (one per ship-unit).** <!-- retro-2026-10-19 item 7 -->
 ```
+Before: the lane check of run setup step 0 (`gstack-lane probe --unit-args`) says PREFLIGHT=GO for these args
 Bash: SP=<this session's scratchpad dir>; cp ~/.claude/skills/gstack/autobuilder-loop/autobuilder-unit.js "$SP/"
 Workflow:
   scriptPath: <SP>/autobuilder-unit.js      # the tool refuses a scriptPath outside the session

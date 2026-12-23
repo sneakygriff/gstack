@@ -53,7 +53,7 @@ the unit script moves it to Integrate.
 (top-level Bash; never L4; one line per lane, writes `$RUN_DIR/lanes.json` — `status: ok|cooling|absent`,
 `reason`, `next_probe_at`, `runtime_model`). L2: haiku "reply OK"; L3: `gpt-6-luna` low under the
 hermetic home. <!-- v1.8 decision D-A --> L3's status IS Astra's (Codex models share one quota
-bucket), so no scarce Astra message is spent probing. Print the roster. If L3 is cooling/absent, tell
+bucket), so no scarce Astra message is spent on this roster. Print the roster. If L3 is cooling/absent, tell
 the operator ONCE, before the first gate: Seat X is ABSENT, so gates wait for the reset (an ordinary
 gate closes `DEGRADED` only if policy question 6 allows it; critical gates always wait). A cooling/absent
 lane's rows spill to the next lane in the routing table; absent/cooling lanes are re-probed at every
@@ -61,6 +61,23 @@ milestone and gate start. Operator notes, printed
 once, never blocking: **L2 needs a one-time interactive login** (`CLAUDE_CONFIG_DIR=~/.claude-overflow
 claude` → `/login` with the second account; until then L2 is ABSENT and T3 spills to L3 Astra → L1
 Opus 5.6); pooling two subscriptions is the operator's call (plan terms assume individual use).
+
+**Check the unit's lanes before EVERY unit launch** (also before a relaunch with changed args). The roster only shows
+that a login works; this check calls each lane, model and effort this unit will use and lets the unit script's own
+rules judge the answers, so a unit does not stop halfway on a model that is missing or whose review is not accepted.
+1. Write the exact Workflow args of the unit to `$RUN_DIR/unit-args.json`, then run (top-level Bash)
+   `~/.claude/skills/gstack/bin/gstack-lane probe --run-dir "$RUN_DIR" --unit-args "$RUN_DIR/unit-args.json"`.
+2. It lists the in-session models it cannot call itself (exit 11). Copy
+   `~/.claude/skills/gstack/autobuilder-loop/autobuilder-preflight.js` to the scratchpad, run it with the `Workflow` tool
+   and the printed `args`, save its result unchanged to `$RUN_DIR/l1-answers.json`, and repeat the command with
+   `--l1-answers "$RUN_DIR/l1-answers.json"`. Nothing listed → skip this step.
+3. Exit 0 `PREFLIGHT=GO` → launch; tell the operator about every line that says a role runs on another lane.
+   Exit 10 `STOP` → do not launch; give the operator the "What to do" lines. Exit 11 `UNPROVEN` → an answer is missing:
+   run it once more, then ask the operator. Exit 1/2 → the check itself failed; that is never a GO.
+Never sign in, change a credential, or change a model argument on your own because of it: sign-ins are the operator's, and
+a changed `seatCModel`, `impl` or `acceptDegraded` is their decision (then check again with the new args).
+Cost: usually 3-6 small CLI calls (one of them Astra) and 3-5 in-session calls, all in parallel, about a minute;
+an answer younger than 10 minutes is reused, a failure never is. Result file: `$RUN_DIR/preflight.json`.
 
 **Permissions (auto mode).** The operator needs ONE allow rule for `~/.claude/skills/gstack/bin/gstack-lane`.
 A denied lane launch → that lane is ABSENT for the run; spill. NEVER work around the denial (no inlined
