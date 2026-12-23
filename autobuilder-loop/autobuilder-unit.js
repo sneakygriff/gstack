@@ -1357,11 +1357,16 @@ async function prBody(tag, file, chain, effort, what) {
   if (!title || title.length > 200 || /[\x00-\x1f\x7f]/.test(title)) return { why: 'the PR title is missing, too long or not one line', class: 'error' }
   return { title }
 }
-// Everything the orchestrator session needs to publish, from validated values only. record_pr is the complete
+// The values the session pastes into commands. All but the title are allowlisted plain words (no quote, space, $ or
+// backtick can occur): repo by HOST_RE / NAME_RE, branch by branchOk, base and head by SHA_RE, lane and the body file by
+// SAFE_PATH. They were validated on intake; this is the last look at what really goes into the packet.
+const plainWords = pk => ['repo', 'branch', 'base', 'head', 'lane', 'pr_body_file'].every(k => typeof pk[k] === 'string') && pk.repo.split('/').length === 3 && pk.repo.split('/').every((x, i) => (i ? NAME_RE : HOST_RE).test(x) && !x.startsWith('-')) && branchOk(pk.branch) && SHA_RE.test(pk.base) && SHA_RE.test(pk.head) && SAFE_PATH.test(pk.lane) && SAFE_PATH.test(pk.pr_body_file)
+// Everything the orchestrator session needs to publish, from validated values only. The title is free text written by an
+// agent, so it also comes as pr_title_sh, one single-quoted shell word: pasted as is, nothing in it is evaluated. record_pr is the complete
 // gstack-autobuilder-ops state request; the session fills in the PR number (0 = not published, which PATCH refuses).
 function packetOf(rid, head, body, file, blob, o) {
-  const pk = Object.assign({ repo: rid.arg, lane: LANE, branch: BR, head, base: BASE }, o, { ledger_ids: ledgerIds.slice(), pr_title: body.title, pr_body_file: file, pr_body_blob: blob })
-  const ok = SHA_RE.test(head) && SHA_RE.test(pk.base) && TREE_RE.test(String(pk.reviewed_tree)) && has(pk.verdict) && has(pk.members) && Array.isArray(pk.rounds) && Array.isArray(pk.known_issues)
+  const pk = Object.assign({ repo: rid.arg, lane: LANE, branch: BR, head, base: BASE }, o, { ledger_ids: ledgerIds.slice(), pr_title: body.title, pr_title_sh: shq(body.title), pr_body_file: file, pr_body_blob: blob })
+  const ok = plainWords(pk) && scrubText(pk.pr_title_sh) === pk.pr_title_sh && TREE_RE.test(String(pk.reviewed_tree)) && has(pk.verdict) && has(pk.members) && Array.isArray(pk.rounds) && Array.isArray(pk.known_issues)
   if (!ok) return null
   pk.record_pr = { runDir: RUN, lane: LANE, unit: UNIT, flow, phase: `Ship: PR #${pk.pr || '<n>'}`, round, base: BASE, decisions: [], extra: { prs: { [UNIT_DIR]: { pr: pk.pr || 0, branch: BR, head, repo: rid.arg } } } }
   return pk
@@ -1726,7 +1731,7 @@ ${INV_SH}`
   const file = bodyPath(fl.head)
   const known = shippedOpen ? arr(cons.p1).map(String) : []
   if (shippedOpen && !known.length) return finish({ stopped: 'BLOCKED: shipping open, but the final gate lists no kept P1 to declare as a known issue', final: cons, failure_class: 'error' })
-  const body = await prBody('ship', file, uniq([shipModel, 'sonnet']), shipEffort, `Follow the PR body shape of ${SK}/ship/SKILL.md and its sections. The text names: ship-unit ${UNIT}, tasks ${IDS.join(', ') || '(prebuilt)'},${opt(A.shipNotes, x => ' ' + x)} the gate verdict ${g.verdict} with members_present ${J(cons.members_present)}, the full gate rounds ${J(rounds.filter(x => x.round).map(x => `r${x.round}:${x.verdict} ${x.members}`))} (delta reviews are not rounds; note every substitution and ABSENT member), and the deferred ledger ids: ${ledgerIds.join(', ') || 'none'}.${known.length ? ` It MUST carry a "Known issues (shipped open)" section naming each kept P1 with its ledger id and upgrade trigger: ${J(known)}.` : ''} It ends with "${PR_FOOTER}".${opt(A.shipExtra, x => ' ' + x)}`)
+  const body = await prBody('ship', file, uniq([shipModel, 'sonnet']), shipEffort, `Follow the PR body shape of ${SK}/ship/SKILL.md and its sections.${/^\d+(\.\d+){1,3}$/.test(String(prep.r.version || '')) ? ` The title starts with "v${prep.r.version} ".` : ''} The text names: ship-unit ${UNIT}, tasks ${IDS.join(', ') || '(prebuilt)'},${opt(A.shipNotes, x => ' ' + x)} the gate verdict ${g.verdict} with members_present ${J(cons.members_present)}, the full gate rounds ${J(rounds.filter(x => x.round).map(x => `r${x.round}:${x.verdict} ${x.members}`))} (delta reviews are not rounds; note every substitution and ABSENT member), and the deferred ledger ids: ${ledgerIds.join(', ') || 'none'}.${known.length ? ` It MUST carry a "Known issues (shipped open)" section naming each kept P1 with its ledger id and upgrade trigger: ${J(known)}.` : ''} It ends with "${PR_FOOTER}".${opt(A.shipExtra, x => ' ' + x)}`)
   if (body.why) return finish({ stopped: `BLOCKED: ${body.why}`, final: cons, failure_class: body.class })
   // ruling R9: the guard scan over every commit of the unit (incl. /ship's commits and the fact-check amend) before the packet;
   // after the reviewed head only prose / release bookkeeping may have changed.

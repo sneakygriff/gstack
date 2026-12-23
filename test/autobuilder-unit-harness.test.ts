@@ -438,3 +438,61 @@ describe.skipIf(!POSIX || !hasJq())('Seat C runtime model on L1 and L2', () => {
     }
   }
 })
+
+describe.skipIf(!POSIX)('publish procedure: packet values in the documented commands (fake git / gh)', () => {
+  // The command templates are read from release.md itself, so a doc change that quotes a value badly fails here.
+  const steps = fs.readFileSync(path.join(ROOT, 'autobuilder-loop', 'sections', 'release.md'), 'utf8').split('**Publish the packet')[1].split('**After publication')[0]
+  const spans = [...steps.matchAll(/`([^`]+)`/g)].map(m => m[1].replace(/\s+/g, ' '))
+  const span = (re: RegExp) => { const hit = spans.filter(s => re.test(s)); expect([String(re), hit.length]).toEqual([String(re), 1]); return hit[0] }
+  const TITLES = ['fix: `touch PWNED` in the parser', 'fix: $(touch PWNED) and $HOME', 'feat: say "hi" "$(touch PWNED)"', "fix: don't; touch PWNED; '", "'\\''", 'back\\slash \\` !! * ~ {a,b}', '--fill']
+  const packetFor = async (title: string) => {
+    scenarios.titleProbe = { override: (L: string) => (/ PR body$/.test(L) ? { status: 'WRITTEN', title } : undefined), expect: () => true }
+    try { return (await runScenario('titleProbe', SCRIPT)).res.publish } finally { delete scenarios.titleProbe }
+  }
+  // run one command line in a real shell; the fakes on PATH record their argv, NUL-separated
+  const argv = (line: string, sh: string) => withTmp((dir: string) => {
+    const bin = path.join(dir, 'bin'); fs.mkdirSync(bin)
+    for (const t of ['gh', 'git', 'gstack-lane', 'gstack-ci-state', 'gstack-autobuilder-ops']) fs.writeFileSync(path.join(bin, t), `#!/bin/bash\nprintf '%s\\0' ${t} "$@" >> '${dir}/argv'\n`, { mode: 0o755 })
+    const r = spawnSync(sh, ['-c', line], { cwd: dir, encoding: 'utf8', timeout: SUB_TIMEOUT_MS, env: gitEnv(dir, { PATH: `${bin}${path.delimiter}${process.env.PATH}` }) })
+    expect([line, r.status, r.stderr, fs.existsSync(path.join(dir, 'PWNED'))]).toEqual([line, 0, '', false])
+    return fs.readFileSync(path.join(dir, 'argv'), 'utf8').split('\0').slice(0, -1)
+  })
+  const shells = hasZsh() ? ['bash', 'zsh'] : ['bash']
+  test('gh pr create receives the exact title, whatever it contains', async () => {
+    const tpl = span(/^env .*gh pr create /)
+    for (const title of TITLES) {
+      const p = await packetFor(title)
+      expect(p.pr_title).toBe(title)
+      const line = tpl.replace('<repo>', () => p.repo).replace('<default branch>', () => 'main').replace('<branch>', () => p.branch).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
+      expect(line).not.toMatch(/<[a-z_ ]+>/)
+      for (const sh of shells) expect(argv(line, sh)).toEqual(['gh', 'pr', 'create', '--repo', p.repo, '--base', 'main', '--head', p.branch, '--title', title, '--body-file', p.pr_body_file])
+      const scan = span(/^NEW_TITLE=/).replace('<pr_title_sh>', () => p.pr_title_sh)
+      for (const sh of shells) expect(argv(`${scan}; gh "$NEW_TITLE"`, sh)).toEqual(['gh', title])
+    }
+  })
+  test('every other pasted value is a plain word, and the commands around it keep their argv', async () => {
+    const p = await packetFor('t')
+    for (const v of [p.repo, p.branch, p.head, p.base, p.lane, p.pr_body_file]) expect(v).toMatch(/^[A-Za-z0-9\/._][A-Za-z0-9_.\/+@%,=-]*$/)
+    const [host, owner, repo] = p.repo.split('/'), json = JSON.stringify(p.record_pr)
+    expect(json).not.toContain("'")
+    const fill = (s: string) => s.replace(/<(lane|head|branch|host|owner|base|pr_body_file|n|record_pr)>/g, (_, k) => (({ host, owner, n: '12', record_pr: json }) as Record<string, string>)[k] ?? p[k])
+    const cases: [RegExp, string[], string][] = [
+      [/^git -C <lane> push /, ['git', '-C', p.lane, 'push', 'origin', `${p.head}:refs/heads/${p.branch}`], ''],
+      [/^git hash-object /, ['git', 'hash-object', '--no-filters', p.pr_body_file], ''],
+      [/^gstack-lane scan /, ['gstack-lane', 'scan', '--cwd', p.lane, '--base', p.base], ''],
+      [/^env .*gh api /, ['gh', 'api', '--hostname', host, `repos/${owner}/${repo}/git/ref/heads/${p.branch}`], repo],
+      [/^gstack-ci-state /, ['gstack-ci-state', '--pr', '12', '--repo', p.repo, '--head', p.head, '--wait', '7200'], p.repo],
+      [/^gstack-autobuilder-ops state /, ['gstack-autobuilder-ops', 'state', json], ''],
+    ]
+    for (const [re, want, r] of cases) for (const sh of shells) expect(argv(fill(span(re)).replace('<repo>', () => r), sh)).toEqual(want)
+  })
+  test('the packet check refuses any value that is not a plain word', () => {
+    const src = loadScript(SCRIPT).src
+    const line = (re: RegExp) => src.match(re)![0]
+    const plainWords = new Function([/^const SHA_RE = .*$/m, /^const HOST_RE = .*$/m, /^const branchOk = .*$/m, /^const SAFE_PATH = .*$/m, /^const plainWords = .*$/m].map(line).join('\n') + '\nreturn plainWords')()
+    const good = { repo: 'github.com/acme/app', branch: 'feat/u1', base: '0'.repeat(40), head: 'f'.repeat(40), lane: '/lane', pr_body_file: '/run/publish/b.md' }
+    expect(plainWords(good)).toBe(true)
+    for (const k of Object.keys(good) as (keyof typeof good)[]) for (const bad of ['`id`', '$(id)', `${good[k]}$(id)`, `${good[k]}'`, `${good[k]} x`, `${good[k]}"`, `${good[k]};id`, '-x', '', undefined]) expect([k, bad, plainWords({ ...good, [k]: bad })]).toEqual([k, bad, false])
+    for (const repo of ['github.com/acme', 'github.com/acme/app/x', 'github.com/-x/app']) expect(plainWords({ ...good, repo })).toBe(false)
+  })
+})

@@ -557,7 +557,7 @@ const scenarios = {
     expect: (r, c) => {
       const p = r.publish, body = c.find(x => x.label === 'U1 ship PR body')
       return r.status === 'READY_TO_PUBLISH' && neverPublishes(c)
-        && JSON.stringify({ ...p, record_pr: 0, rounds: 0, members: 0 }) === JSON.stringify({ repo: 'github.com/acme/app', lane: '/lane', branch: 'feat/u1', head: SHA('f'), base: SHA('0'), reviewed_tree: SHA('e'), gated_head: r.gated_head, verdict: 'CLEAN', shipped_open: false, members: 0, rounds: 0, known_issues: [], ledger_ids: ['U1-F1'], pr_title: 'feat: unit one', pr_body_file: `/run/publish/U1-${SHA('f').slice(0, 12)}-pr-body.md`, pr_body_blob: SHA('6'), record_pr: 0 })
+        && JSON.stringify({ ...p, record_pr: 0, rounds: 0, members: 0 }) === JSON.stringify({ repo: 'github.com/acme/app', lane: '/lane', branch: 'feat/u1', head: SHA('f'), base: SHA('0'), reviewed_tree: SHA('e'), gated_head: r.gated_head, verdict: 'CLEAN', shipped_open: false, members: 0, rounds: 0, known_issues: [], ledger_ids: ['U1-F1'], pr_title: 'feat: unit one', pr_title_sh: "'feat: unit one'", pr_body_file: `/run/publish/U1-${SHA('f').slice(0, 12)}-pr-body.md`, pr_body_blob: SHA('6'), record_pr: 0 })
         && p.members.seat_c === 'PRESENT' && p.rounds.length === 1 && /^r1:CLEAN /.test(p.rounds[0])
         && JSON.stringify(p.record_pr) === JSON.stringify({ runDir: '/run', lane: '/lane', unit: 'U1', flow: 'FULL', phase: 'Ship: PR #<n>', round: 1, base: SHA('0'), decisions: [], extra: { prs: { U1: { pr: 0, branch: 'feat/u1', head: SHA('f'), repo: 'github.com/acme/app' } } } })
         && body.prompt.includes(p.pr_body_file) && /contact no remote/.test(body.prompt) && /U1-F1/.test(body.prompt) && !/Known issues/.test(body.prompt)
@@ -572,6 +572,7 @@ const scenarios = {
         && p.verdict === 'PATCH_DELTA_PASS' && !!p.members && p.pr_body_file === `/run/publish/U1-${SHA('2').slice(0, 12)}-pr-body.md` && p.pr_body_blob === SHA('6') && p.record_pr.extra.prs.U1.pr === 12 && p.record_pr.phase === 'Ship: PR #12' && p.record_pr.flow === 'PATCH'
     },
   },
+  packetTitleUrl: { override(L) { if (/ PR body$/.test(L)) return { status: 'WRITTEN', title: 'fix: read https://ci.example/x' } }, expect: r => r.status === 'READY_TO_PUBLISH' && r.publish.pr_title_sh === "'fix: read <url>'" }, // scrubbed before it is quoted, so the closing quote survives
   packetPatchProse: { args: PATCH, patchFiles: ['README.md'], expect: r => r.status === 'READY_TO_PUBLISH' && r.publish.verdict === 'PATCH_FACTCHECK_CLEAN' },
   packetShippedOpen: { // a kept P1 shipped by the operator's decision is a known issue in the packet and in the PR text
     args: { maxRounds: 1, autoFourth: false, shipOpenP1: 'ship anyway' }, override(L) { if (/consolidate/.test(L)) return CONS_P1 },

@@ -20,6 +20,7 @@ const row = ({ wf = 'CI', name = 'test', c = 'SUCCESS', status = 'COMPLETED', ru
   ({ __typename: 'CheckRun', workflowName: wf, name, status, conclusion: c, startedAt: at, detailsUrl: run ? `https://github.com/acme/app/actions/runs/${run}/job/${job}` : 'https://ci.example/x' });
 const CANCELLED = { c: 'CANCELLED' };
 const NEWER = { run: 101, job: 1010, at: '2026-12-01T10:01:00Z' };
+const LATEST = { run: 102, job: 1020, at: '2026-12-01T10:02:00Z' };
 const one = (checks: unknown, o = {}) => realCiState(BIN, ARGS, { json: pr(checks, o) });
 const clean = (r: { stdout: string; stderr: string; left: string[] }) => { expect(r.stderr).toBe(''); expect(r.left).toEqual([]); expect(r.stdout).not.toMatch(/:\/\/|@|x-token/); };
 
@@ -35,7 +36,16 @@ describe.skipIf(process.platform === 'win32' || !hasJq())('bin/gstack-ci-state',
       ['lone next to another passing check', [row(CANCELLED), row({ ...NEWER, name: 'lint' })], 'BLOCKED 1 ci:fail 1/1/0/0'],
       ['same check name in another workflow', [row(CANCELLED), row({ ...NEWER, wf: 'Nightly' })], 'BLOCKED 1 ci:fail 1/1/0/0'],
       ['the newest run is the cancelled one', [row(), row({ ...NEWER, ...CANCELLED })], 'BLOCKED 1 ci:fail 1/1/0/0'],
-      ['both cancelled', [row(CANCELLED), row({ ...NEWER, ...CANCELLED })], 'BLOCKED 1 ci:fail 0/1/0/1'],
+      ['both cancelled', [row(CANCELLED), row({ ...NEWER, ...CANCELLED })], 'BLOCKED 1 ci:fail 0/2/0/0'],
+      ['superseded by a run that timed out', [row(CANCELLED), row({ ...NEWER, c: 'TIMED_OUT' })], 'BLOCKED 1 ci:fail 0/1/0/1'],
+      ['superseded by a queued run', [row(CANCELLED), row({ ...NEWER, c: '', status: 'QUEUED' })], 'PENDING 3 ci:pending 0/0/1/1'],
+      // a newer row for a check that never ran is no evidence: the cancelled one still counts
+      ['a newer SKIPPED never ran', [row(CANCELLED), row({ ...NEWER, c: 'SKIPPED' })], 'BLOCKED 1 ci:fail 1/1/0/0'],
+      ['a newer NEUTRAL never ran', [row(CANCELLED), row({ ...NEWER, c: 'NEUTRAL' })], 'BLOCKED 1 ci:fail 1/1/0/0'],
+      ...['STALE', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'SOMETHING_NEW', '', null].map((c): [string, unknown[], string] => [`a newer ${c} result never ran`, [row(CANCELLED), row({ ...NEWER, c })], 'BLOCKED 1 ci:fail 0/2/0/0']),
+      ['a newer row of unknown status', [row(CANCELLED), row({ ...NEWER, c: null, status: 'ODD' })], 'BLOCKED 1 ci:fail 0/1/1/0'],
+      ['CANCELLED, then SUCCESS, then SKIPPED', [row(CANCELLED), row(NEWER), row({ ...LATEST, c: 'SKIPPED' })], 'READY 0 ci:pass 2/0/0/1'],
+      ['SUCCESS, then CANCELLED, then SKIPPED', [row(), row({ ...NEWER, ...CANCELLED }), row({ ...LATEST, c: 'SKIPPED' })], 'BLOCKED 1 ci:fail 2/1/0/0'],
       ['two same-named jobs of one run', [row(CANCELLED), row({ job: 1001 })], 'BLOCKED 1 ci:fail 1/1/0/0'],
       ['start times contradict the run order (an old run re-run later)', [row({ ...CANCELLED, at: '2026-12-01T12:00:00Z' }), row(NEWER)], 'BLOCKED 1 ci:fail 1/1/0/0'],
       ['job ids contradict the run order', [row({ ...CANCELLED, job: 2000 }), row(NEWER)], 'BLOCKED 1 ci:fail 1/1/0/0'],

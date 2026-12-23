@@ -80,8 +80,8 @@
       "source_start_line": 610,
       "source_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "3a6c9abf6808c2d693ef25875e063655819c0fb1b8513077f36c7ff46e997b54",
-      "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI."
+      "target_sha256": "4806906b496cce74ae73423340286917479521fd140d31c9165fc6ecb6d42dda",
+      "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI. Packet values are pasted as plain words or single-quoted (pr_title_sh)."
     },
     {
       "id": "round1-8",

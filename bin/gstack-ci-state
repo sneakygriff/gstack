@@ -17,9 +17,11 @@
 #   - Only an explicit success, skipped or neutral row passes. No rows at all is ci:none, never a pass: whether a
 #     repository simply has no CI is for the caller to establish.
 #   - A CANCELLED row is superseded, and left out, only when a NEWER RUN of the same workflow and check name exists for
-#     this head: both rows name their workflow and check, both carry an Actions run id, the other id is higher, and
-#     neither the job ids nor the start times say the opposite. A lone CANCELLED, the newest one, one from another app,
-#     or one whose order cannot be read is a failure. Two same-named jobs of ONE run never supersede each other.
+#     this head AND that run is still going or really ran (SUCCESS, FAILURE, TIMED_OUT): both rows name their workflow
+#     and check, both carry an Actions run id, the other id is higher, and neither the job ids nor the start times say
+#     the opposite. A newer SKIPPED, NEUTRAL, CANCELLED, STALE, ACTION_REQUIRED, empty or unknown result supersedes
+#     nothing: that check never ran. A lone CANCELLED, the newest one, one from another app, or one whose order cannot
+#     be read is a failure. Two same-named jobs of ONE run never supersede each other.
 #   - With --wait, a finished result must read the same twice, so checks that register late are not missed.
 set -u
 unset GIT_DIR GIT_WORK_TREE
@@ -65,10 +67,12 @@ def ids: (.detailsUrl | txt | [match("/actions/runs/([0-9]+)/job/([0-9]+)").capt
   | {run: ($m[0] // null), job: ($m[1] // null), at: (.startedAt | txt | if test("^2[0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$") then . else null end)};
 def key: [(.workflowName | txt), (.name | txt)];
 def cancelled: .__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "CANCELLED";
+def ran: if .status == "COMPLETED" then (.conclusion | . == "SUCCESS" or . == "FAILURE" or . == "TIMED_OUT")
+  else (.status | . == "QUEUED" or . == "IN_PROGRESS" or . == "WAITING" or . == "PENDING" or . == "REQUESTED") end;
 def newer($a; $b): $a.run != null and $b.run != null and $a.run > $b.run and $a.job > $b.job
   and ($a.at == null or $b.at == null or $a.at >= $b.at);
 (.statusCheckRollup | if type == "array" then . else error("no rollup") end) as $rows
-| ($rows | map(. as $r | select(($r | cancelled) and (($r | key) | all(. != "")) and any($rows[]; .__typename == "CheckRun" and key == ($r | key) and newer(ids; ($r | ids)))))) as $old
+| ($rows | map(. as $r | select(($r | cancelled) and (($r | key) | all(. != "")) and any($rows[]; .__typename == "CheckRun" and ran and key == ($r | key) and newer(ids; ($r | ids)))))) as $old
 | ($rows - $old | map(
     if .__typename == "CheckRun" then (if .status != "COMPLETED" then "PENDING" else (.conclusion // "NONE") end) else (.state // "NONE") end
     | if . == "SUCCESS" or . == "SKIPPED" or . == "NEUTRAL" then "pass"

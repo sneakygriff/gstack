@@ -57,7 +57,9 @@ operational step, not one of the human-owned business skills.
 **Publish the packet (you, in this session).** `READY_TO_PUBLISH` (ship and PATCH) means committed,
 reviewed and scanned — NOT pushed. A workflow agent cannot see who asked for a push, so the script never
 publishes; you hold the user's request, and here every command is visible to them and to the repository's hooks.
-Work from the result's `publish` packet with literal values, one plain command per step. **A step that fails,
+Work from the result's `publish` packet with literal values, one plain command per step. Its repo, branch, SHAs and
+paths are allowlisted plain words. Any other value (a title, the default branch) is pasted ONLY as one single-quoted
+word, embedded `'` written `'\''` — never inside double quotes, where a backtick or `$` runs. **A step that fails,
 answers nothing or answers something else stops the publication.**
 1. **Authority.** Go on only if the user's own request or the policy packet's *Publishing* answer covers pushing this
    branch and opening its PR; otherwise AskUserQuestion first, naming repo, branch, head and PR title.
@@ -71,7 +73,8 @@ answers nothing or answers something else stops the publication.**
    validated `files_updated`, all permitted doc paths; anything else is `BLOCKED`. Re-run `gstack-lane scan --cwd
    <lane> --base <base>` and use its `scanned_head` as the head from here on (it must print `scan=clean`). Put the
    audit's outcome under `## Documentation` in the body file.
-4. **PR text.** Run the redaction scans of ship's Step 19 (`ship/sections/pr-body.md`) on the title and body file.
+4. **PR text.** Run the redaction scans of ship's Step 19 (`ship/sections/pr-body.md`) on the body file and the title,
+   as `NEW_TITLE=<pr_title_sh>`. If a scan changes the title, quote the new one by the same rule.
    PATCH: add the packet's follow-up section to the open PR's body now, before the push — editing a PR after a push
    can cancel its running CI.
 5. **Push** exactly that commit, never forced: `git -C <lane> push origin <head>:refs/heads/<branch>`. A rejected push
@@ -79,12 +82,12 @@ answers nothing or answers something else stops the publication.**
 6. **Verify through the forge API**, never over git (a redirected remote would fool both): `env -u GH_REPO -u GH_HOST
    gh api --hostname <host> repos/<owner>/<repo>/git/ref/heads/<branch>` must name `refs/heads/<branch>` and `head`.
 7. **PR.** A PATCH, or a unit stacked on its open PR, keeps that PR. Otherwise `env -u GH_REPO -u GH_HOST gh pr create
-   --repo <repo> --base <default branch> --head <branch> --title "<pr_title>" --body-file <pr_body_file>`, a plain
-   command so the repository's hooks see it. Then `gh pr view <n> --repo <repo> --json
+   --repo <repo> --base '<default branch>' --head <branch> --title <pr_title_sh> --body-file <pr_body_file>` —
+   `pr_title_sh` is already quoted: paste it as is, so the repository's hooks see the title in a plain command. Then `gh pr view <n> --repo <repo> --json
    number,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid`: OPEN, not
    cross-repository, this repository, this branch, this head.
 8. **Record it.** Fill the PR number (in `phase` and `prs`) and the final head into the packet's `record_pr` and pass it to
-   `gstack-autobuilder-ops state '<json>'`. PATCH accepts only a PR recorded there, so an unrecorded PR is unfinished.
+   `gstack-autobuilder-ops state '<record_pr>'` (plain words only, so the single quotes hold). PATCH accepts only a PR recorded there, so an unrecorded PR is unfinished.
 9. **CI, for that head.** Prefer the project's or the app's own PR/CI tool. Without one: `gstack-ci-state --pr <n> --repo
    <repo> --head <head> --wait 7200` (read-only; run it in the background). Only its exit 0 / `status=READY` is green;
    `ci:none` is green only when you have established that the repository has no CI. The unit is `READY` now, not earlier.
