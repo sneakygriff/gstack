@@ -78,6 +78,10 @@ const SUITE_OK = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing
 const OLD = (atBase, inBase) => ({ suite_failing: ['test/old.test.ts'], suite_preexisting: ['test/old.test.ts'], checks: [ck('in base: test/old.test.ts', inBase), ck('at base: test/old.test.ts', atBase)] })
 const late = c => c.filter(x => /^full suite /.test(x.label))
 const LATE_GATE = result => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: result, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 } })
+// full-suite demands: by scope under an unusual command, by command although declared targeted, by command with no scope
+const T_A = (...named_checks) => ({ status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }, ...named_checks], mutation_targets: [] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] })
+const WIDE = [{ name: 'whole-by-scope', command: 'bin/everything', scope: 'full_suite' }, { name: 'whole-by-command', command: 'bun run test', scope: 'targeted' }, { name: 'whole-no-scope', command: 'npx vitest run' }]
+const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
 function makeAgent(sc, calls, ctx) {
   const st = { headN: 1, gated: '' }
@@ -964,6 +968,39 @@ const scenarios = {
   suiteLiteTargeted: { args: LITE1, prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY' && !/FULL test suite/.test(intPrompt(c)) },
   suiteRerunRule: { expect: (r, c) => ['re-run ONLY the failed files', 'one command per file and never the whole suite', 'named FLAKY in notes', '"at base: <file>"', '"in base: <file>"', '"alone: <file>"', 'suite_failing_complete'].every(t => intPrompt(c).includes(t)) },
   ...Object.fromEntries([0, 7, '2.5', 'four', -1].map(v => [`suiteShardsInvalid_${v}`, { args: { suiteShards: v }, expect: (r, c) => r.status === 'STOPPED' && /suiteShards must be a whole number from 1 to 6/.test(r.stopped) && c.length === 0 }])),
+  // ---- full-suite checks leave the tasks and land on Integrate ----
+  suiteRouting: {
+    override(L) { if (L.startsWith('refresh')) return T_A(...WIDE) },
+    expect: (r, c) => r.status === 'READY' && beforeIntegrate(c).length >= 3 && !beforeIntegrate(c).some(x => /whole-by|whole-no|bin\/everything|vitest run/.test(x.prompt)) && beforeIntegrate(c).every(x => /Do not run the whole test suite here/.test(x.prompt))
+      && WIDE.every(w => intPrompt(c).includes(w.name)) && /this one run satisfies them/.test(intPrompt(c)) && !has(c, /^esc-/) && c.some(x => /^build T-A/.test(x.label) && /bun test a/.test(x.prompt)),
+  },
+  suiteRoutingLiteDemand: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: (r, c) => r.status === 'READY' && r.flow === 'LITE' && /the FULL test suite exactly once/.test(intPrompt(c)) && late(c).length === 0 },
+  suiteRoutingLiteDemandNotRun: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: r => r.status === 'STOPPED' && /no full-suite run/.test(r.stopped) },
+  // a demand of a task the meter stop deferred is not owed by this unit
+  suiteRoutingDeferredTask: {
+    args: { flow: 'LITE', liteLocCap: 5000, waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }], [{ id: 'T-D', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], waveProd: 2600, prod: 100, files: ['src/x.ts'],
+    override(L) { if (L.startsWith('refresh')) { const r = T_A(); r.tasks[1] = { id: 'T-D', named_checks: [WIDE[0]] }; return r } },
+    expect: (r, c) => r.status === 'READY' && !/FULL test suite/.test(intPrompt(c)),
+  },
+  suiteRefreshBaseline: { expect: (r, c) => { const p = c.find(x => /^refresh/.test(x.label)).prompt; return /Do not run the full suite for it/.test(p) && /CI on 0{40} is the wider evidence/.test(p) && /full_suite when the command runs the whole test suite/.test(p) } },
+  suiteFixDrops: {
+    override(L) { if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['x'], fixes: [{ owner: 'T-A', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }, { name: 'whole', command: 'bun run test' }] }], deferred_p2: [], members: 'x' }; if (/^fix/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }, { name: 'race', command: 'bun test race', exit_code: 0 }] } },
+    expect: (r, c) => { const f = c.find(x => /^fix/.test(x.label)); return r.status === 'READY' && /bun test race/.test(f.prompt) && !/"whole"/.test(f.prompt) && /CI on the PR is the wide check/.test(f.prompt) && r.incidents.some(i => /full-suite check\(s\) not run in a fix round.*whole/.test(i.note || '')) },
+  },
+  suiteFixOrderedKept: {
+    args: Object.assign({}, PATCH, { extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'whole', command: 'bun run test' }] }] }),
+    override(L) { if (/^fix/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'whole', command: 'bun run test', exit_code: 0 }] } },
+    expect: (r, c) => r.status === 'READY' && /"whole"/.test(c.find(x => /^fix/.test(x.label)).prompt),
+  },
+  // concurrency suites: once while building, 5x at Integrate and in fixes, not again by the round-1 probe
+  concurrencyRepeats: {
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 },
+    expect: (r, c) => {
+      const by = re => c.filter(x => re.test(x.label)).map(x => x.prompt)
+      return beforeIntegrate(c).every(x => /run once here/.test(x.prompt) && !/run 5x/.test(x.prompt)) && /briefs name run 5x/.test(intPrompt(c))
+        && by(/^fix/).length > 0 && by(/^fix/).every(p => /briefs name run 5x/.test(p)) && !/5x on the unmutated tree/.test(by(/^r1 mutation/)[0]) && /5x only when a file/.test(by(/^r2 mutation/)[0])
+    },
+  },
   suiteNotRecorded: SUITE({ suite_exit: undefined }),
   suiteUnexplained: SUITE({ suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }),
   suiteFailNoFile: SUITE({ suite_exit: 2 }),

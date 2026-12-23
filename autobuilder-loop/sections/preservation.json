@@ -17,8 +17,8 @@
       "source_start_line": 251,
       "source_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
       "target": "sections/run-setup.md.tmpl",
-      "target_sha256": "31752b698144c49c728b1f010de84ad197ed2062faf61eadea481c6ad6eee073",
-      "change": "Ship-unit split estimates and T3 lane wording move from Opus 5.5 to Opus 5.6."
+      "target_sha256": "eca68f00434d2d2628bdebd8e7bdef2ee209bf5ffe845559c4655b21dbd86eff",
+      "change": "Ship-unit split estimates and T3 lane wording move from Opus 5.5 to Opus 5.6. Task briefs name targeted checks only; the full suite is Integrate's."
     },
     {
       "id": "round1-1",
@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "c323b13efa11410207e6534fbae71f3767314170956e4c94846f62058f9d1532",
-      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner."
+      "target_sha256": "48d03ed48b47cfe7d89dcd55e63c1a647414492cfb5903cdda0343fe93acc58c",
+      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes."
     },
     {
       "id": "round1-6",
@@ -71,8 +71,8 @@
       "source_start_line": 497,
       "source_sha256": "5e24ea011cb3bc2bdfb070bb2e5fc57c9ef41b4fe936e804e7fb8a06db9929cf",
       "target": "sections/gate.md.tmpl",
-      "target_sha256": "28b6bed2d6cc3352948481e065db343fdb0c63c97fbedc19a9be4a5f268d0fcc",
-      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references. The consolidator fallback and the scoped delta review seat move from Opus 5.5 to Opus 5.6."
+      "target_sha256": "09f49f027ad14aac5e17ae93988c86f772df8a97b2daf3a497d1df2d49a3fd25",
+      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references. The consolidator fallback and the scoped delta review seat move from Opus 5.5 to Opus 5.6. Round 1 does not repeat the concurrency suites Integrate ran 5x."
     },
     {
       "id": "round1-7",

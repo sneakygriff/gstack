@@ -385,6 +385,21 @@ describe.skipIf(!POSIX)('autobuilder-unit.js literal pathspecs (real git)', () =
   // a bare truthiness test (X ? ...). It CANNOT see: an alias (const x = delta; J(x)), a list passed into a helper that
   // interpolates it under another name, or concatenation outside J()/templates; the runtime generic assertion covers
   // those for every scenario that feeds a credential-shaped path.
+  test('isFullSuite takes whole-suite commands only; anything naming a file, filter or second command stays targeted', () => {
+    const src = loadScript(SCRIPT).src
+    const from = src.indexOf('const SUITE_CMD_RE'), fn = src.slice(from, src.indexOf('\n}\n', src.indexOf('function isFullSuite', from)) + 3)
+    const is = new Function('has', 'A', 'LANE', `${fn}; return isFullSuite`)((x: unknown) => !!x, { privtest: '/t/privtest.sh' }, '/lane')
+    const c = (command: string, scope?: string) => is({ name: 'x', command, scope })
+    for (const cmd of ['bun test', 'bun run test', 'npm test', 'npm run test', 'pnpm test', 'yarn test', 'vitest', 'vitest run', 'npx vitest run', 'bunx jest', 'jest --ci', 'npm test -- --run', 'CI=true npm test',
+      'bun run test --coverage', 'pytest', 'pytest -q', 'python -m pytest', 'go test ./...', 'go test ./... -v', 'cargo test --workspace', 'make test', ' cd /lane && bun run test ', '/t/privtest.sh db /lane run']) expect([cmd, c(cmd)]).toEqual([cmd, true])
+    for (const cmd of ['', 'bun run typecheck', 'bun run lint', 'bun run build', 'bun test a', 'bun test test/a.test.ts', 'bun run test src/a.test.ts', 'bun run test:unit', 'vitest run src/a.test.ts', 'npx vitest run -t "adds"',
+      'vitest run --project unit', 'vitest run --shard=1/4', 'vitest run --changed', 'jest --findRelatedTests a.ts', 'jest -t name', 'pytest tests/test_a.py', 'pytest -k name', 'go test ./pkg/...', 'cargo test parser', 'make test-unit',
+      'npm test -- a.test.ts', 'bun run test && bun run lint', 'bun run test | tail', 'bun test; true', 'cd packages/a && bun test', 'echo bun test', 'bun run test --reporter dot src/a.test.ts',
+      '/t/privtest.sh db /lane run test/a.test.ts', '/t/privtest.sh db /lane reset', "/t/privtest.sh db /lane run 'src/app/[locale]/a.test.ts'"]) expect([cmd, c(cmd)]).toEqual([cmd, false])
+    expect(c('bin/everything', 'full_suite')).toBe(true) // the declared scope wins ...
+    expect(c('bun test', 'targeted')).toBe(true) // ... but cannot hide an obvious whole-suite command
+    expect(c('bun test a', 'bogus')).toBe(false)
+  })
   test('static: path lists are interpolated only through the renderers (wrapped forms too)', () => {
     const src = loadScript(SCRIPT).src
     const NAMES = /\b(delta|sinceBase|scope|files|sens|late|lateCode|treeLate|plain|held|files_since_base|files_since_prev|files_since|tree_delta|failing|flaky|own|open|suite_failing|suite_flaky|suite_preexisting)\b|\b(integ|gs|fl|hf|gd)\b(?!\.)/

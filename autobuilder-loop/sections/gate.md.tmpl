@@ -34,7 +34,8 @@ production-reachable defect (wrong behaviour, not just a weaker test). Other sur
 that expose a real test-strength gap on CORRECT code are P2 fix-now, each re-verified by re-running
 exactly that mutant; equivalent / redundant mutants are not a finding. In round N>1 the probe runs only
 the mutants the round's fixes name plus any brief-named mutant whose target file changed; repeated
-concurrency suites (e.g. a 5x multi-connection run) re-run only when a touched file has one.
+concurrency suites (e.g. a 5x multi-connection run) re-run only when a touched file has one; round 1
+does not repeat them, because Integrate already ran them 5x on the same code.
 
 **Consolidate, with the rulings register.** <!-- retro-2026-10-19 item 2 --> Consolidation is
 synthesis-tier work (the script's consolidator, Fable → Opus 5.6 → Opus 4.8; never a forum member,

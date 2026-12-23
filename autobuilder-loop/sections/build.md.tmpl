@@ -88,7 +88,9 @@ ready tasks into the script's `waves`.
   (rule 3); its findings route to the author lane.
 - **Integration:** ONE integration worker (L1 Opus 5.6, owning the milestone worktree) merges task
   branches in dependency order, runs the affected checks after EACH merge, resolves conflicts with
-  semantic revalidation, then `gstack-lane worktree rm` the task worktree. A schema-valid envelope and
+  semantic revalidation, then `gstack-lane worktree rm` the task worktree. The full suite runs ONCE
+  per unit, after the last merge; concurrency suites run once during build and 5x there and in fixes.
+  A schema-valid envelope and
   `test_result: pass` are claims, not verification — the integration worker's own check run counts.
 
 A failing task: re-query ground truth via a fresh subagent before re-dispatching; 2 failed

@@ -42,7 +42,10 @@ mint a new one over a run whose `state.json` names a live workflow.
 
 An **R-class Haiku resolver/scribe** subagent authors every brief into `$RUN_DIR/briefs/` and returns
 only its path; every subagent writes its full report into `$RUN_DIR/reports/`. You never author
-briefs and never inline repo/source content into prompts.
+briefs and never inline repo/source content into prompts. A task brief names TARGETED checks only
+(typecheck, lint, the test files of its change). Never put the full test suite in a task brief:
+Integrate runs it once per unit. A brief that truly needs it says so as `scope: full_suite`, and
+the unit script moves it to Integrate.
 
 **Probe Fable** now (per Model routing) and cache the routing decision for the whole run.
 

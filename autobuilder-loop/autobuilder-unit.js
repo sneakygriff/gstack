@@ -307,7 +307,27 @@ function suiteGap(r) {
   const open = failing.filter(f => !(flaky.includes(f) && ran(`alone: ${f}`, true)) && !(old.includes(f) && ran(`in base: ${f}`, true) && ran(`at base: ${f}`, false)))
   return open.length ? `full-suite failure(s) without an explanation and its evidence: ${showPaths(open)}` : ''
 }
-const CONC = 'Multi-connection / concurrency suites the briefs name run 5x; one flake is a failure.'
+// Repeats are for proof, not for progress: once while building, 5x where nothing re-checks afterwards (Integrate, fixes).
+const CONC = ph => (ph === 'Build'
+  ? 'Multi-connection / concurrency suites the briefs name run once here (Integrate repeats them 5x); a failure is a failure.'
+  : 'Multi-connection / concurrency suites the briefs name run 5x; one flake is a failure.')
+// The full suite runs once per unit, at Integrate. A brief may still name it: the script moves such a check there.
+const NO_SUITE = ph => (ph === 'Build'
+  ? 'Do not run the whole test suite here, even where a brief names it: Integrate runs it once for the unit.'
+  : 'Do not run the whole test suite: CI on the PR is the wide check after a fix.')
+// A command that is the WHOLE suite and nothing else. Anchored and closed: a file, a filter (-t, --project, --shard), a
+// pipe, a second command or any unknown flag means "not obviously the full suite", so a targeted check is never dropped.
+const SUITE_CMD_RE = new RegExp('^(?:CI=(?:1|true) )?(?:'
+  + '(?:npm|pnpm|yarn|bun)(?: run)? test|(?:npx |bunx |bun x |pnpm exec |yarn )?(?:vitest(?: run)?|jest)'
+  + '|(?:python3? -m )?pytest|go test \\./\\.\\.\\.|cargo test(?: --workspace| --all)?|make test'
+  + ')(?: --(?= -)| --?(?:run|ci|silent|quiet|q|verbose|v|coverage|no-coverage|bail|runInBand))*$')
+function isFullSuite(c) {
+  if (c && c.scope === 'full_suite') return true
+  let cmd = String((c && c.command) || '').trim().replace(/\s+/g, ' ')
+  if (cmd.startsWith(`cd ${LANE} && `)) cmd = cmd.slice(`cd ${LANE} && `.length)
+  if (has(A.privtest) && cmd.startsWith(`${A.privtest} `)) return /^\S+ \S+ run$/.test(cmd.slice(String(A.privtest).length + 1))
+  return SUITE_CMD_RE.test(cmd)
+}
 const EDIT_NOTE = 'File edits: make every edit through Bash (python3 or a heredoc) inside your worktree; a session hook may block the Write/Edit tools for sibling worktrees.' // retro-2026-10-19 item 10(a)
 const SEV = 'Severities: [P1] = ship-blocker (wrong behaviour, data loss, security, a spec violation, a test that cannot fail for the thing it claims to guard); [P2] = lower. Each finding: severity, file:line, one-sentence defect, concrete failure scenario, suggested fix. CHANGELOG and docs prose is never [P1].'
 // retro-2026-10-19 item 3: section F carried verbatim into the skill's mutation rule
@@ -397,6 +417,7 @@ const SUITE = { type: 'object', properties: Object.assign({ start_head: STR, hea
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, ...SUITE_PROPS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR }, required: ['name', 'command'] } }
+const NAMED_SCOPED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, scope: { type: 'string', enum: ['targeted', 'full_suite'] } }, required: ['name', 'command'] } } // no scope = targeted
 const FIX_ITEM = { type: 'object', properties: { owner: { type: 'string', enum: OWNERS }, item: STR, severity: { type: 'string', enum: ['P1', 'P2'] }, mutants: STRS, files: STRS, checks: NAMED }, required: ['owner', 'item', 'severity', 'checks'] }
 const DEFER_ITEM = { type: 'object', properties: { finding: STR, files: STRS, owner: STR, target: STR, cost_if_wrong: STR }, required: ['finding'] }
 // retro-2026-10-19 item 9: CONS carries members_present and the CLEAN|DEGRADED|FAIL|BLOCKED verdict enum
@@ -404,7 +425,7 @@ const CONS = { type: 'object', properties: { verdict: { type: 'string', enum: ['
 const PR = { type: 'object', properties: { pr: { type: 'number' }, head: STR, title: STR }, required: ['pr', 'head', 'title'] }
 const DC = { type: 'object', properties: { verdict: { type: 'string', enum: ['CLEAN', 'FAIL'] }, p1: STRS, doc_fixes: STRS, members: STR, checks: CHECKS }, required: ['verdict', 'p1', 'doc_fixes', 'members'] }
 const DR = { type: 'object', properties: { verdict: { type: 'string', enum: ['PASS', 'FAIL'] }, reviewed_sha: STR, p1: STRS, p2: STRS, fixes: { type: 'array', items: FIX_ITEM }, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' } }, required: ['name', 'killed'] } }, notes: STR }, required: ['verdict', 'p1'] }
-const REFRESH = { type: 'object', properties: { status: { type: 'string', enum: ['READY', 'BLOCKED'] }, disjoint: { type: 'boolean' }, baseline: { type: 'string', enum: ['GREEN', 'RED', 'UNKNOWN'] }, edits: STRS, open_issues: STRS, tasks: { type: 'array', items: { type: 'object', properties: { id: STR, named_checks: NAMED, mutation_targets: STRS }, required: ['id', 'named_checks'] } } }, required: ['status', 'tasks'] }
+const REFRESH = { type: 'object', properties: { status: { type: 'string', enum: ['READY', 'BLOCKED'] }, disjoint: { type: 'boolean' }, baseline: { type: 'string', enum: ['GREEN', 'RED', 'UNKNOWN'] }, edits: STRS, open_issues: STRS, tasks: { type: 'array', items: { type: 'object', properties: { id: STR, named_checks: NAMED_SCOPED, mutation_targets: STRS }, required: ['id', 'named_checks'] } } }, required: ['status', 'tasks'] }
 const WB = { type: 'object', properties: { head: STR, worktrees: { type: 'array', items: { type: 'object', properties: { task: STR, path: STR, branch: STR, base_sha: STR }, required: ['task', 'path', 'branch', 'base_sha'] } } }, required: ['head', 'worktrees'] }
 const MERGE = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, notes: STR }, required: ['status'] }
 const GS = { type: 'object', properties: { guard_exit: { type: 'number' }, guard_lines: STRS, reviewed_sha: STR, files_since_base: STRS, files_since_prev: STRS, rulings: { type: 'number' } }, required: ['guard_exit', 'guard_lines', 'reviewed_sha', 'files_since_base', 'files_since_prev'] }
@@ -681,6 +702,14 @@ async function finish(res0) {
 
 // ---------- build helpers -----------------------------------------------------------------------------
 const namedChecks = id => arr(refreshTasks[id] && refreshTasks[id].named_checks)
+// Full-suite checks leave the task here and are owed by Integrate instead (refreshTasks[id].suite_checks).
+function takeRefresh(tasks) {
+  for (const t of arr(tasks)) {
+    const all = arr(t.named_checks)
+    refreshTasks[t.id] = Object.assign({}, t, { named_checks: all.filter(c => !isFullSuite(c)).map(c => ({ name: c.name, command: c.command })), suite_checks: all.filter(isFullSuite) })
+  }
+}
+const suiteDemands = () => IDS.flatMap(id => arr(refreshTasks[id] && refreshTasks[id].suite_checks).map(c => ({ task: id, name: c.name, command: c.command })))
 
 // v1.8 decision D-C + retro-2026-10-19 item 12: a failed check, or a named check missing from checks[], escalates once
 function checkGap(job, env) {
@@ -695,11 +724,11 @@ function checkGap(job, env) {
   return ''
 }
 
-function claudePrompt(job, where, from, m, why) {
+function claudePrompt(job, where, from, m, why, ph) {
   const loc = where.kind === 'lane' ? `the lane ${LANE} on branch ${BR}` : `task worktree ${where.cwd} (gstack-lane task ${where.task}, base_sha ${where.base})`
   // ruling R9: every commit goes through gstack-lane's secret/filter guard (never a raw git commit)
   const commit = where.kind === 'lane' ? `${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>"` : `${GL} commit --run-dir ${RUN} --task ${where.task} --base ${where.base} -m "<summary>"`
-  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${CONC} Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task. Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}. Return the envelope${['T2', 'T3'].includes(job.tier) ? ' (actual_model = the literal model id you are running as, from your own system context, never the name you were asked for)' : ''}.`
+  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${CONC(ph)} ${NO_SUITE(ph)} Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task. Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}. Return the envelope${['T2', 'T3'].includes(job.tier) ? ' (actual_model = the literal model id you are running as, from your own system context, never the name you were asked for)' : ''}.`
 }
 
 // CLI-lane implementation (L3 Codex or L2 second Claude account) through gstack-lane, inside a Sonnet wrapper.
@@ -716,9 +745,9 @@ async function laneImpl(o) {
   const prompt = `You are the Sonnet wrapper for ONE ${laneName} development run launched through gstack-lane (${GL}). You launch it, verify it, commit it and report. You never edit repository files yourself and never dispatch subagents.${why ? ` Context: ${why}.` : ''}
 JOB (${job.id}, tier ${job.tier}): ${job.text}
 1. Workspace: ${ws} Install dependencies there if the project needs them and they are missing.
-2. Attempt dir (fresh, never reused): AID=$(date -u +%Y%m%dT%H%M%SZ)-$$; ADIR=${RUN}/attempts/${atask}/$AID; mkdir -p "$ADIR". Write "$ADIR/prompt.txt" = the JOB text above, then: "Docker and private test databases may be unreachable from your sandbox: write DB-backed tests, run only DB-free tests, typecheck and lint yourself. Do NOT run git commit or any git write (the wrapper commits). End with a short summary: files changed, tests you ran with results, tests you could not run, the commit message to use, concerns."
+2. Attempt dir (fresh, never reused): AID=$(date -u +%Y%m%dT%H%M%SZ)-$$; ADIR=${RUN}/attempts/${atask}/$AID; mkdir -p "$ADIR". Write "$ADIR/prompt.txt" = the JOB text above, then: "Docker and private test databases may be unreachable from your sandbox: write DB-backed tests, run only DB-free tests, typecheck and lint yourself. ${NO_SUITE(ph)} Do NOT run git commit or any git write (the wrapper commits). End with a short summary: files changed, tests you ran with results, tests you could not run, the commit message to use, concerns."
 3. Run (Bash timeout 600000 per call) the helper command ${GL} run --run-dir ${RUN} --lane ${lane} --mode impl --tier ${job.tier} --model ${model} --effort ${effort} --cwd <cwd> --prompt-file "$ADIR/prompt.txt" --out "$ADIR/impl.json" --timeout 3600${allow}. ${POLL('<that command>', '$ADIR/impl.json', 3900)} Then ${GL} summary --out "$ADIR/impl.json"; a missing status file is BLOCKED with failure_class error. Read class, exit and runtime_model from "$ADIR/impl.json.status.json". Accept only class ok, exit 0 and a non-null runtime_model. class quota or auth (including skipped cooling/absent): stop and return status LANE_UNAVAILABLE with failure_class = that class and reset_at = next_probe_at of ${lane} in ${RUN}/lanes.json. class timeout, throttle or error: ONE more run in a fresh attempt dir, then BLOCKED with failure_class.
-4. Verify what the sandbox could not: the changes in cwd, typecheck, lint, every named check of the JOB${PRIV(`${DB}_${slug(job.id)}`, '<cwd>')} ${CONC}
+4. Verify what the sandbox could not: the changes in cwd, typecheck, lint, every named check of the JOB${PRIV(`${DB}_${slug(job.id)}`, '<cwd>')} ${CONC(ph)} ${NO_SUITE(ph)}
 5. At most 2 fix passes: a new run (fresh attempt dir) whose prompt is the JOB plus the failure summary (failing names + key lines, under 60 lines).
 6. Commit: ${commit} -m "<the proposed message, ending with the line ${TRAILER}>". The helper refuses credential-shaped paths: report a refusal verbatim, never work around it.
 7. Write ${job.report}. Return the envelope: checks[] = {name, command, exit_code} for every check you ran in step 4; requested_model=${model}; actual_model = the runtime_model of the run whose changes you committed (runs that report different models: the one that is not ${model}); failure_class when not DONE.`
@@ -742,13 +771,13 @@ async function escalate(job, where, prior, gap, ph) {
   if (env && env.status !== 'LANE_UNAVAILABLE') return env
   env = await laneImpl({ lane: 'l2', model: 'claude-sonnet-5-5', effort: 'high', job, where, why, tag: `esc-${ph}`, ph })
   if (env && env.status !== 'LANE_UNAVAILABLE') return env
-  return ask(claudePrompt(job, where, '', { model: 'sonnet', effort: 'high' }, why), { label: `esc-${ph} ${job.id} (L1 sonnet)`, phase: ph, model: 'sonnet', effort: 'high', schema: ENV })
+  return ask(claudePrompt(job, where, '', { model: 'sonnet', effort: 'high' }, why, ph), { label: `esc-${ph} ${job.id} (L1 sonnet)`, phase: ph, model: 'sonnet', effort: 'high', schema: ENV })
 }
 
 // In-session (L1) implementation; L1 quota spills to L2 with the same model family (never Fable via claude -p).
 async function claudeImpl(job, where, from, m, why, ph) {
   const label = `${ph === 'Build' ? 'build' : `fix-${job.tag || ph}`} ${job.id} (${m.model}${why ? ', ' + why : ''})`
-  const prompt = claudePrompt(job, where, from, m, why)
+  const prompt = claudePrompt(job, where, from, m, why, ph)
   let env = await ask(prompt, { label, phase: ph, model: m.model, effort: m.effort, schema: ENV })
   let ran = m.model
   if (!env) {
@@ -770,7 +799,7 @@ async function claudeImpl(job, where, from, m, why, ph) {
 async function claudeL1(job, where, from, s, why, ph) {
   const label = `${ph === 'Build' ? 'build' : `fix-${job.tag || ph}`} ${job.id} (L1 ${s.model}${why ? ', ' + why : ''})`
   const m = { model: s.model, effort: s.effort }
-  const prompt = claudePrompt(job, where, from, m, why)
+  const prompt = claudePrompt(job, where, from, m, why, ph)
   let env = await ask(prompt, { label, phase: ph, model: m.model, effort: m.effort, schema: envFor(job) })
   if (env) return env
   const cls = await classify(m.model, label, ph)
@@ -975,7 +1004,7 @@ async function mutationMember(round, gs, mode, named, delta, deltaRange) {
       : `Scoped probe: ONLY these fix-named mutants ${J(named)} plus every brief-named mutant whose target file is in ${renderPaths(delta, { range: deltaRange })}. When that set is empty, return status PRESENT, verdict SKIPPED.`)
   const conc = mode === 'scoped'
     ? `Re-run a multi-connection / concurrency suite 5x only when a file in ${renderPaths(delta, { range: deltaRange })} has one.`
-    : 'Run every multi-connection / concurrency suite the briefs name 5x on the unmutated tree; a flake is [P1].'
+    : 'Integrate already ran the concurrency suites the briefs name 5x on this code; run one here only as a mutant\'s named test.'
   const p = `${memberCtx(round, gs.reviewed_sha)}
 Mutation probe (member=mutation) in ${LANE}. ${probe} ${conc}
 For each mutant: apply exactly that temporary mutation through Bash (python3 or a heredoc), run its named test${PRIV(`${DB}_gate`, LANE)} and record killed yes/no; then restore every modified file from the index (every path single-quoted and literal: git -C ${LANE} --literal-pathspecs checkout -- '<path>', or git -C ${LANE} show ':<path>' > '<path>') and confirm git -C ${LANE} status --porcelain is empty before the next mutant. Never commit. Judge survivors by ${SECF} Report ${R}/gate-${U}-r${round}-mutation.md. Return the envelope (member=mutation; mutants[] with brief_named; final_clean yes/no; p1 only per SECTION F).`
@@ -1003,7 +1032,10 @@ async function fixPass(fixes, tag, findings, ph) {
   const out = {}
   for (const owner of owners) {
     const items = by[owner], t = byId[owner], hasP1 = items.some(f => f.severity === 'P1')
-    const named = byName(items.flatMap(f => arr(f.checks)).concat(namedChecks(owner)))
+    // a fix proves itself with targeted checks; a full-suite check stays only when the operator's own extraFixes asks for it
+    const wide = items.filter(f => !f.ordered).flatMap(f => arr(f.checks)).filter(isFullSuite)
+    if (wide.length) incidents.push({ step: `fix ${tag} ${owner}`, class: 'check', note: `full-suite check(s) not run in a fix round (CI on the PR is the wide check): ${wide.map(c => c.name).join(', ')}` })
+    const named = byName(items.flatMap(f => arr(f.checks)).filter(c => !wide.includes(c)).concat(namedChecks(owner)))
     const job = { id: owner, tag, tier: t ? tierOf(t) : (hasP1 ? 'T2' : 'T1'), named, text: fixText(owner, tag, items, findings, named), report: `${R}/fix-${U}-${tag}-${safe(owner)}.md` }
     let env
     if (t && !isLow(t)) env = await runChain(job, where, '', implChain(t), ph) // T2/T3 owner: its tier row, P1 or P2
@@ -1594,7 +1626,7 @@ p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in
     const c = await callChain(`r${round} consolidate`, synChain(synFirst(A.synConsFrom || 99, round)), consP, { label: `r${round} consolidate`, phase: 'Gate', effort: 'high', schema: CONS })
     if (!c.r) return { stop: { stopped: `BLOCKED: consolidator failed in round ${round} (${c.class}); a consolidator failure, not a gate verdict`, failure_class: c.class } }
     const cons = c.r
-    if (has(A.extraFixes) && round === A.extraFixRound) cons.fixes = arr(cons.fixes).concat(arr(A.extraFixes).map(f => Object.assign({ severity: 'P2', checks: [] }, f)))
+    if (has(A.extraFixes) && round === A.extraFixRound) cons.fixes = arr(cons.fixes).concat(arr(A.extraFixes).map(f => Object.assign({ severity: 'P2', checks: [] }, f, { ordered: true })))
     deferred.push(...arr(cons.deferred_p2))
 
     // retro-2026-10-19 item 9: the script, not the consolidator, decides presence and the verdict.
@@ -1663,7 +1695,7 @@ p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in
 function refreshPrompt() {
   const plan = WAVES.map((w, i) => `wave ${i + 1}: ` + w.map(t => `${t.id} [${tierOf(t)}] (${t.impl === 'codex' ? 'Codex' : 'Claude'}: ${routeDesc(t)})`).join(' || ')).join('; then ')
   return `Brief refresh for ship-unit ${UNIT} (flow ${flow}, gate class ${GATE_CLASS}) right before build. Base ${BASE}; lane ${LANE} (branch ${BR} starts at ${BASE}).${opt(A.context, x => ` Unit context: ${x}`)}
-For ${BRIEFS}: verify every path, anchor, symbol, signature, enum/migration fact and base precondition against the code at ${BASE} (read-only); fix stale items in place (edit only under ${B}). Execution plan: ${plan}; the first Claude task of a wave runs in the lane, every other task in its own gstack-lane worktree, and each wave's worktree branches merge into the lane before the next wave. Make the briefs agree (bases, who commits, reports at ${R}/<id>-report.md). Confirm tasks in the same wave are file-disjoint (name overlaps + hunk placement). For each task list its NAMED CHECKS (every command the brief requires to pass: typecheck, lint, named tests — name + exact command) and its mutation targets (the P1 set under ${SECF}). Confirm the baseline is GREEN at ${BASE}${PRIV(`${DB}_ref`, LANE)} Write ${R}/${U}-brief-refresh.md. Return the envelope (status READY or BLOCKED; disjoint; baseline; tasks[] with named_checks and mutation_targets).`
+For ${BRIEFS}: verify every path, anchor, symbol, signature, enum/migration fact and base precondition against the code at ${BASE} (read-only); fix stale items in place (edit only under ${B}). Execution plan: ${plan}; the first Claude task of a wave runs in the lane, every other task in its own gstack-lane worktree, and each wave's worktree branches merge into the lane before the next wave. Make the briefs agree (bases, who commits, reports at ${R}/<id>-report.md). Confirm tasks in the same wave are file-disjoint (name overlaps + hunk placement). For each task list its NAMED CHECKS (every command the brief requires to pass: typecheck, lint, named tests — name + exact command) with its scope: targeted, or full_suite when the command runs the whole test suite (Integrate runs that once for the unit; leave the brief's wording alone); and its mutation targets (the P1 set under ${SECF}). Baseline at ${BASE}: GREEN when typecheck passes and the tests the briefs name that already exist there pass. Do not run the full suite for it: CI on ${BASE} is the wider evidence (when you can read its result, say it in open_issues only if it is red).${PRIV(`${DB}_ref`, LANE)} Write ${R}/${U}-brief-refresh.md. Return the envelope (status READY or BLOCKED; disjoint; baseline; tasks[] with named_checks and mutation_targets).`
 }
 
 async function runWave(wi) {
@@ -1702,7 +1734,7 @@ async function runWave(wi) {
   if (bad.length) return { stop: { stopped: `wave ${wi + 1} not DONE: ${bad.join(', ')}`, built } }
   if (wtTasks.length) {
     const branches = wtTasks.map(x => ({ task: x, branch: wtInfo[x].branch }))
-    const m = await callChain(`merge wave ${wi + 1}`, ['claude-opus-5-6', 'claude-opus-4-8'], `In lane ${LANE} (branch ${BR}), merge these task branches in this order: ${J(branches)} (git -C ${LANE} merge --no-ff <branch> -m "integrate <task> into ${UNIT}" with the trailer "${TRAILER}"); resolve conflicts preserving each brief's intent (${BRIEFS}).${opt(A.mergeNotes, x => ' ' + x)} Verify typecheck, lint and the wave's named checks${PRIV(DB, LANE)} ${CONC} Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line; a secret_path= / filter_path= refusal = status RED with the lines in notes). ${EDIT_NOTE} Then remove each merged task worktree: ${GL} worktree rm --run-dir ${RUN} --task <task>. Return the envelope (status GREEN or RED, head, notes).`, { label: `merge wave ${wi + 1}`, phase: 'Build', effort: 'high', schema: MERGE })
+    const m = await callChain(`merge wave ${wi + 1}`, ['claude-opus-5-6', 'claude-opus-4-8'], `In lane ${LANE} (branch ${BR}), merge these task branches in this order: ${J(branches)} (git -C ${LANE} merge --no-ff <branch> -m "integrate <task> into ${UNIT}" with the trailer "${TRAILER}"); resolve conflicts preserving each brief's intent (${BRIEFS}).${opt(A.mergeNotes, x => ' ' + x)} Verify typecheck, lint and the wave's named checks${PRIV(DB, LANE)} ${CONC('Build')} ${NO_SUITE('Build')} Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line; a secret_path= / filter_path= refusal = status RED with the lines in notes). ${EDIT_NOTE} Then remove each merged task worktree: ${GL} worktree rm --run-dir ${RUN} --task <task>. Return the envelope (status GREEN or RED, head, notes).`, { label: `merge wave ${wi + 1}`, phase: 'Build', effort: 'high', schema: MERGE })
     if (!m.r || m.r.status !== 'GREEN') return { stop: { stopped: `wave ${wi + 1} merge ${m.r ? 'RED' : `failed (${m.class})`}`, built, merge: m.r, failure_class: m.r ? '' : m.class } }
   }
   return { built }
@@ -1877,7 +1909,7 @@ async function unitFlow() {
     const c = await callChain(`refresh ${UNIT}`, synChain(synFirst(1, 1)), refreshPrompt(), { label: `refresh ${UNIT}`, phase: 'Refresh', effort: 'high', schema: REFRESH })
     if (!c.r) return finish({ stopped: `BLOCKED: brief refresh failed (${c.class})`, failure_class: c.class })
     refresh = c.r
-    for (const t of arr(refresh.tasks)) refreshTasks[t.id] = t
+    takeRefresh(refresh.tasks)
     if (refresh.status !== 'READY' || refresh.disjoint === false || refresh.baseline === 'RED') {
       return finish({ stopped: `refresh not ready (status ${refresh.status}, disjoint ${refresh.disjoint}, baseline ${refresh.baseline})`, refresh, decision: `${UNIT}: brief refresh found ${J(arr(refresh.open_issues))}` })
     }
@@ -1920,8 +1952,10 @@ async function unitFlow() {
   enter('Integrate')
   await writeState('Integrate')
   // retro-2026-10-19 item 6: SHIP_METER on production LOC, the skill's step-f meter (METER) + the R7 linear rule (LINEAR)
-  const needsSuite = flow !== 'LITE'
-  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test${PRIV(DB, LANE)} ${CONC} ${!needsSuite ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any. Then run ' + suiteText()} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
+  // LITE runs targeted tests, unless a brief of a built task demanded the full suite
+  const owed = suiteDemands()
+  const needsSuite = flow !== 'LITE' || owed.length > 0
+  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test${PRIV(DB, LANE)} ${CONC('Integrate')} ${!needsSuite ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any. Then run ' + suiteText()}${owed.length ? ` The briefs ask for the full suite as ${J(owed)}: this one run satisfies them; only a command that covers tests this run does not (another test configuration) runs once as well.` : ''} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
   const ic = await callChain(`integrate ${UNIT}`, ['claude-opus-5-6', 'claude-opus-4-8'], intP, { label: `integrate ${UNIT}`, phase: 'Integrate', effort: 'high', schema: INT })
   const integ = ic.r
   if (!integ) return finish({ stopped: `BLOCKED: integration agent failed (${ic.class})`, failure_class: ic.class, refresh, built })
@@ -1971,7 +2005,7 @@ async function patchFlow() {
   enter('Fix')
   await writeState('PATCH fix')
   const N = A.prNumber
-  const fixes = arr(A.extraFixes).map(f => Object.assign({ severity: 'P2', checks: [] }, f))
+  const fixes = arr(A.extraFixes).map(f => Object.assign({ severity: 'P2', checks: [] }, f, { ordered: true }))
   if (!fixes.length) return finish({ stopped: 'PATCH needs extraFixes [{owner, item}]' })
   // rule 1 in PATCH: a fix is routed by its owner task's tier; an owner that is not a task of `waves` must carry its own
   // `tier` (and optionally impl/model), else the unit stops (never a silent Haiku fix of T2/T3 code)
