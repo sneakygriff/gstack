@@ -58,6 +58,10 @@ export const meta = {
 //                      task is refused (recorded) and the tier default runs.
 //   verdictParser      'jev' turns on the lib/verdict-parser.ts shadow (GSTACK_VERDICT_PARSER=jev; this VM has no process.env, so
 //                      the orchestrator passes the flag here). Any other value, or absent: off, prompts unchanged
+//   briefsAt           {base, blobs: {<task id>: <git hash-object of its brief>}}, recorded when the briefs were finished
+//                      (after the planning pass), never at launch. When base is exactly this unit's base and a receipt shows
+//                      every brief still at its blob id, the refresh is short: checks, project commands, mutation targets,
+//                      disjointness and baseline, without re-verifying each path. Anything else, or absent: the full refresh
 //   context            unit context for the brief refresh (and the PATCH request)
 //   gateFocus          extra focus text for both gate seats
 //   dockerFocus        replaces the default Docker smoke instructions
@@ -1710,10 +1714,21 @@ p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in
 }
 
 // ---------- FULL / LITE unit flow ---------------------------------------------------------------------
-function refreshPrompt() {
+// The short refresh needs evidence that nothing moved since the briefs were written: the record in briefsAt names exactly
+// BASE, and a receipt shows every brief at its recorded git blob id, in a lane clean at BASE. '' = shown, else why not.
+async function briefsMoved() {
+  const blob = id => String((A.briefsAt.blobs || {})[id] || '')
+  if (A.briefsAt.base !== BASE) return 'the briefs are not recorded as written against the base'
+  const bare = IDS.filter(id => !SHA_RE.test(blob(id)))
+  if (bare.length) return `no blob id is recorded for ${bare.join(', ')}`
+  const spec = IDS.map(id => ({ id: `brief ${id}`, command: `test "$(git hash-object --no-filters ${B}/${id}.md)" = ${blob(id)}` }))
+  const w = await ask(`Check whether the briefs of ${UNIT} are unchanged (rote; edit nothing). ${proofText(spec, LANE, 'briefs', 'An entry that fails is a result: do not repeat the run.')} Return the envelope.`, { label: `briefs unchanged ${UNIT}`, phase: 'Refresh', model: 'haiku', effort: 'low', schema: PROOF })
+  return receiptGap(w && w.receipt, spec, LANE, BASE)
+}
+function refreshPrompt(short) {
   const plan = WAVES.map((w, i) => `wave ${i + 1}: ` + w.map(t => `${t.id} [${tierOf(t)}] (${t.impl === 'codex' ? 'Codex' : 'Claude'}: ${routeDesc(t)})`).join(' || ')).join('; then ')
   return `Brief refresh for ship-unit ${UNIT} (flow ${flow}, gate class ${GATE_CLASS}) right before build. Base ${BASE}; lane ${LANE} (branch ${BR} starts at ${BASE}).${opt(A.context, x => ` Unit context: ${x}`)}
-For ${BRIEFS}: verify every path, anchor, symbol, signature, enum/migration fact and base precondition against the code at ${BASE} (read-only); fix stale items in place (edit only under ${B}). Execution plan: ${plan}; the first Claude task of a wave runs in the lane, every other task in its own gstack-lane worktree, and each wave's worktree branches merge into the lane before the next wave. Make the briefs agree (bases, who commits, reports at ${R}/<id>-report.md). Confirm tasks in the same wave are file-disjoint (name overlaps + hunk placement). For each task list its NAMED CHECKS (every command the brief requires to pass: typecheck, lint, named tests — name + command) with its scope: targeted, or full_suite when the command runs the whole test suite (Integrate runs that once for the unit; leave the brief's wording alone). ${CHECK_RULE} Turn a brief's command into that form. project: ${PROJECT_ASK}, in the same form. Also list each task's mutation targets (the P1 set under ${SECF}). Baseline at ${BASE}: GREEN when typecheck passes and the tests the briefs name that already exist there pass. Do not run the full suite for it: CI on ${BASE} is the wider evidence (when you can read its result, say it in open_issues only if it is red).${PRIV(`${DB}_ref`, LANE)} Write ${R}/${U}-brief-refresh.md. Return the envelope (status READY or BLOCKED; disjoint; baseline; tasks[] with named_checks and mutation_targets; project).`
+For ${BRIEFS}: ${short ? `they were written against exactly ${BASE} and a receipt shows them unchanged since, so do not verify their paths, symbols or facts again and do not edit them. If anything in them is wrong, unclear or contradictory, return status BLOCKED and name it in open_issues (else leave that empty): the full refresh then runs` : `verify every path, anchor, symbol, signature, enum/migration fact and base precondition against the code at ${BASE} (read-only); fix stale items in place (edit only under ${B})`}. Execution plan: ${plan}; the first Claude task of a wave runs in the lane, every other task in its own gstack-lane worktree, and each wave's worktree branches merge into the lane before the next wave. ${short ? 'Check that' : 'Make'} the briefs agree (bases, who commits, reports at ${R}/<id>-report.md). Confirm tasks in the same wave are file-disjoint (name overlaps + hunk placement). For each task list its NAMED CHECKS (every command the brief requires to pass: typecheck, lint, named tests — name + command) with its scope: targeted, or full_suite when the command runs the whole test suite (Integrate runs that once for the unit; leave the brief's wording alone). ${CHECK_RULE} Turn a brief's command into that form. project: ${PROJECT_ASK}, in the same form. Also list each task's mutation targets (the P1 set under ${SECF}). Baseline at ${BASE}: GREEN when typecheck passes and the tests the briefs name that already exist there pass. Do not run the full suite for it: CI on ${BASE} is the wider evidence (when you can read its result, say it in open_issues only if it is red).${PRIV(`${DB}_ref`, LANE)} Write ${R}/${U}-brief-refresh.md. Return the envelope (status READY or BLOCKED; disjoint; baseline; tasks[] with named_checks and mutation_targets; project).`
 }
 
 async function runWave(wi) {
@@ -1914,10 +1929,21 @@ async function unitFlow() {
   await writeState('Refresh')
   let refresh = { status: 'PREBUILT', tasks: [] }
   if (!has(A.prebuilt)) {
-    const c = await callChain(`refresh ${UNIT}`, synChain(synFirst(1, 1)), refreshPrompt(), { label: `refresh ${UNIT}`, phase: 'Refresh', effort: 'high', schema: REFRESH })
+    const moved = has(A.briefsAt) ? await briefsMoved() : 'no briefsAt'
+    if (has(A.briefsAt)) say(moved ? `full refresh: ${moved}` : 'short refresh: the briefs are unchanged since they were written against the base')
+    const refreshed = async short => {
+      const label = `refresh ${UNIT}${short ? ' (short)' : ''}`
+      const c = await callChain(label, synChain(synFirst(1, 1)), refreshPrompt(short), { label, phase: 'Refresh', effort: short ? 'medium' : 'high', schema: REFRESH })
+      for (const id of Object.keys(refreshTasks)) delete refreshTasks[id]
+      return Object.assign(c, { bad: c.r ? [takeRefresh(c.r.tasks), takeProject(c.r.project, true)].filter(Boolean).join('; ') : '' })
+    }
+    let c = await refreshed(!moved)
+    // any doubt in the short one is settled by the full one
+    const sure = x => x.status === 'READY' && x.disjoint === true && x.baseline === 'GREEN' && !arr(x.open_issues).length && IDS.every(id => refreshTasks[id])
+    if (!moved && c.r && (c.bad || !sure(c.r))) { say('the short refresh left a doubt: full refresh'); c = await refreshed(false) }
     if (!c.r) return finish({ stopped: `BLOCKED: brief refresh failed (${c.class})`, failure_class: c.class })
     refresh = c.r
-    const bad = [takeRefresh(refresh.tasks), takeProject(refresh.project, true)].filter(Boolean).join('; ')
+    const bad = c.bad
     if (refresh.status !== 'READY' || refresh.disjoint === false || refresh.baseline === 'RED') {
       return finish({ stopped: `refresh not ready (status ${refresh.status}, disjoint ${refresh.disjoint}, baseline ${refresh.baseline})`, refresh, decision: `${UNIT}: brief refresh found ${J(arr(refresh.open_issues))}` })
     }

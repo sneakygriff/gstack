@@ -51,6 +51,7 @@ Workflow:
   args: {runDir, lane, repo, briefsDir, reportsDir, unit, base, branch,          # required
          flow: FULL|LITE|PATCH, gateClass: ordinary|critical, prNumber (PATCH only),
          waves: [[{id, impl: claude|codex, model, effort, tier, note}]], context, gateFocus,
+         briefsAt ({base, blobs: {<task id>: <blob id>}}: lets an unmoved unit skip re-verifying its briefs; see build, step a),
          dockerFocus, dockerGlobs, shipNotes, prebuilt, maxRounds (3), autoFourth (true),
          synModel, synGateFrom, synConsFrom, seatCModel (fable), seatXModel (only gpt-6-astra),
          shipModel, deltaModel, extraFixes ([{owner, item, checks (location-free commands), tier?, impl?, model?}]),

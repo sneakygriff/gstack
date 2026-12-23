@@ -118,6 +118,13 @@ const PLACED = (command, args, want) => ({ args, override: REFRESHED({ name: 'od
 const FIXCMD = (command, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command }] }] }, ...o })
 const CONS_FIX = (...fixes) => ({ verdict: 'FAIL', members_present: {}, p1: ['x'], fixes, deferred_p2: [], members: 'x' })
 const MUT_UNPROVEN = (answer, why) => ({ override(L) { if (/^r1 mutation worktree/.test(L) && answer) return answer() }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && r.final.members_present.mutation === 'ABSENT' && why.test(promptOf(c, /^r1 consolidate/)) })
+// the refresh is short only when the briefs' recorded base is BASE and a receipt shows each brief's recorded blob id
+const BRIEFS_AT = { base: SHA('0'), blobs: { 'T-A': SHA('7'), 'T-B': SHA('8') } }
+const isShort = p => /do not verify their paths, symbols or facts again/.test(p) && !/verify every path/.test(p)
+const isFull = p => /verify every path, anchor, symbol/.test(p) && !/do not verify their paths/.test(p)
+const refreshes = c => c.filter(x => /^refresh/.test(x.label)).map(x => (isShort(x.prompt) ? 'short' : isFull(x.prompt) ? 'full' : '?')).join()
+const STILL_FULL = (briefsAt, asked, o = {}) => ({ args: { briefsAt }, ...o, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'full' && has(c, /^briefs unchanged/) === asked })
+const SHORT_THEN_FULL = change => ({ args: { briefsAt: BRIEFS_AT }, override(L) { if (/^refresh .*\(short\)/.test(L)) return { ...T_A({ name: 'stale', command: 'bun test stale' }), ...change } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'short,full' && !/bun test stale/.test(intPrompt(c)) })
 const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
 function makeAgent(sc, calls, ctx) {
@@ -148,6 +155,7 @@ function makeAgent(sc, calls, ctx) {
     if (L.startsWith('probe ')) return 'OK'
     if (L.startsWith('state:')) return 'ok'
     if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', project: PROJECT, tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }], mutation_targets: ['m1'] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] }
+    if (/^briefs unchanged /.test(L)) return { receipt: receiptOf(L, prompt, SHA('0'), sc) }
     if (/^project checks /.test(L)) return PROJECT
     if (/^wave \d+ base/.test(L)) return { head: SHA('a'), worktrees: (sc.wt || ['T-B']).map(id => ({ task: `u1-${id}`, path: `/run/wt/u1-${id}`, branch: `ab/run/u1-${id}`, base_sha: SHA('a') })) }
     if (/^wave \d+ meter/.test(L)) return { prod_loc: sc.waveProd || 100, test_loc: 10 }
@@ -1024,6 +1032,41 @@ const scenarios = {
         && /Integrate already ran the concurrency suites/.test(promptOf(c, /^r1 mutation/)) && /5x only when a file/.test(promptOf(c, /^r2 mutation/))
     },
   },
+  refreshShort: {
+    args: { briefsAt: BRIEFS_AT },
+    expect: (r, c) => {
+      const e = promptOf(c, /^briefs unchanged/), p = promptOf(c, /^refresh/)
+      return r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'short' && cwdOf(e) === '/lane' && c.find(x => /^refresh/.test(x.label)).effort === 'medium'
+        && JSON.stringify(specOf(e).map(x => x.command)) === JSON.stringify([`test "$(git hash-object --no-filters /b/T-A.md)" = ${SHA('7')}`, `test "$(git hash-object --no-filters /b/T-B.md)" = ${SHA('8')}`])
+        && [/list its NAMED CHECKS/, /runs from t/, /project: /, /mutation targets/, /file-disjoint/, /Baseline at 0{40}: GREEN when/, /-brief-refresh\.md/, /do not edit them/, /Check that the briefs agree/].every(x => x.test(p))
+        && entryOf(c, /^integrate/, /T-A: unit$/).command === 'bun test a'
+    },
+  },
+  refreshNoRecord: { expect: (r, c) => refreshes(c) === 'full' && !has(c, /^briefs unchanged/) && c.find(x => /^refresh/.test(x.label)).effort === 'high' },
+  refreshOtherBase: STILL_FULL({ ...BRIEFS_AT, base: SHA('9') }, false),
+  refreshShortBase: STILL_FULL({ ...BRIEFS_AT, base: '0000000' }, false),
+  refreshNoBase: STILL_FULL({ blobs: BRIEFS_AT.blobs }, false),
+  refreshBriefNotRecorded: STILL_FULL({ base: SHA('0'), blobs: { 'T-A': SHA('7') } }, false),
+  refreshBadBlob: STILL_FULL({ base: SHA('0'), blobs: { ...BRIEFS_AT.blobs, 'T-B': 'x; true' } }, false),
+  refreshRecordIsText: STILL_FULL('unchanged', false),
+  refreshBriefChanged: STILL_FULL(BRIEFS_AT, true, { exit: (id, L) => (/^briefs/.test(L) && /T-B/.test(id) ? 1 : 0) }),
+  refreshLaneElsewhere: STILL_FULL(BRIEFS_AT, true, { damage: (L, r) => (/^briefs/.test(L) ? { ...r, head_before: SHA('4'), head_after: SHA('4') } : undefined) }),
+  refreshProofPartial: STILL_FULL(BRIEFS_AT, true, { damage: (L, r) => (/^briefs/.test(L) ? { ...r, entries: r.entries.slice(0, 1) } : undefined) }),
+  refreshProofDead: STILL_FULL(BRIEFS_AT, true, { override(L) { if (/^briefs unchanged/.test(L)) return null } }),
+  // any doubt the short refresh reports is settled by the full one, not by stopping the unit
+  refreshShortBlocked: SHORT_THEN_FULL({ status: 'BLOCKED' }),
+  refreshShortNotDisjoint: SHORT_THEN_FULL({ disjoint: false }),
+  refreshShortNoDisjoint: SHORT_THEN_FULL({ disjoint: undefined }),
+  refreshShortBaseline: SHORT_THEN_FULL({ baseline: 'UNKNOWN' }),
+  refreshShortIssue: SHORT_THEN_FULL({ open_issues: ['a path in T-A is gone'] }),
+  refreshShortBadCheck: SHORT_THEN_FULL({ project: { ...PROJECT, test_file_command: 'bun test' } }),
+  refreshShortTaskMissing: { args: { briefsAt: BRIEFS_AT }, override(L) { if (/^refresh .*\(short\)/.test(L)) return { ...T_A(), tasks: [] } }, expect: (r, c) => refreshes(c) === 'short,full' },
+  refreshShortLeavesNothing: { // a task the full refresh does not list keeps no check of the rejected short one
+    args: { briefsAt: BRIEFS_AT }, override(L) { if (/^refresh/.test(L)) { const t = T_A(), short = /short/.test(L); t.tasks = short ? [t.tasks[0], { id: 'T-B', named_checks: [{ name: 'stale', command: 'bun test stale' }] }] : [t.tasks[0]]; return { ...t, ...(short ? { status: 'BLOCKED' } : {}) } } },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'short,full' && !/bun test stale/.test(intPrompt(c)),
+  },
+  refreshFullStillStops: { args: { briefsAt: BRIEFS_AT }, override(L) { if (L.startsWith('refresh')) return { ...T_A(), baseline: 'RED' } }, expect: (r, c) => r.status === 'STOPPED' && /baseline RED/.test(r.stopped) && refreshes(c) === 'short,full' },
+  refreshPrebuilt: { args: { prebuilt: 'yes', waves: [], briefsAt: BRIEFS_AT }, wt: [], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^briefs unchanged|^refresh/) },
   // the mutation probe: a worktree and a database of its own, in flight with the reviewers, never in the lane
   mutationOwnWorktree: {
     args: DB_ARGS, needs: L => (L === 'r1 mutation' ? /^r1 seat C/ : /^r1 seat C/.test(L) ? /^r1 mutation$/ : null),

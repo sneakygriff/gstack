@@ -175,6 +175,27 @@ describe.skipIf(!POSIX)('autobuilder-unit.js literal pathspecs (real git)', () =
       }
     })
   }, 60_000)
+  // the short refresh rests on this spec: run by the real gstack-check-run it passes for untouched briefs only
+  test('the brief-unchanged spec passes on untouched briefs and fails on an edited or missing one', async () => {
+    const sc = await runScenario('refreshShort', SCRIPT)
+    const p = (sc.calls.find((x: { label: string }) => /^briefs unchanged/.test(x.label)) || { prompt: '' }).prompt
+    withTmp((tmp: string) => {
+      const dir = fs.realpathSync(tmp), R = path.join(dir, 'repo'), env = gitEnv(dir, {})
+      const g = (...a: string[]) => { const r = spawnSync('git', ['-C', R, ...a], { encoding: 'utf8', timeout: SUB_TIMEOUT_MS, env }); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim() }
+      fs.mkdirSync(R); g('init', '-q'); g('config', 'user.email', 't@example.invalid'); g('config', 'user.name', 't'); g('commit', '-q', '--allow-empty', '-m', 'a')
+      const brief = (id: string) => path.join(dir, `${id}.md`)
+      for (const id of ['T-A', 'T-B']) fs.writeFileSync(brief(id), `# ${id}\n`)
+      let text = p.match(/\nSPEC (\[.*\])\n/)![1].split('/b/').join(`${dir}/`)
+      for (const [id, d] of [['T-A', '7'], ['T-B', '8']]) text = text.split(d.repeat(40)).join(g('hash-object', '--no-filters', brief(id)))
+      fs.writeFileSync(path.join(dir, 'spec.json'), text)
+      const codes = (n: string) => JSON.parse(spawnSync(path.resolve(import.meta.dir, '../bin/gstack-check-run'), ['--spec', path.join(dir, 'spec.json'), '--cwd', R, '--out', path.join(dir, n)], { encoding: 'utf8', timeout: SUB_TIMEOUT_MS, env }).stdout).entries.map((e: { exit_code: number }) => e.exit_code)
+      expect(codes('same')).toEqual([0, 0])
+      fs.appendFileSync(brief('T-B'), ' ')
+      expect(codes('edited')).toEqual([0, 1])
+      fs.renameSync(brief('T-A'), brief('gone'))
+      expect(codes('missing')).toEqual([1, 1])
+    })
+  }, 60_000)
   // round 22: a withheld credential-shaped path is resolvable by the agent: the resolver command the r2 mutation prompt
   // carries, run verbatim (bash and zsh) in a scratch repo where that path changed, prints "<id> <path>" with the id the
   // prompt names (the pure-JS SHA-1 over a > 60-char path agrees with git hash-object)

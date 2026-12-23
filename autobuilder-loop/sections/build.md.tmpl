@@ -43,6 +43,10 @@ tasks, classifies each by tier, and returns `{tasks[]: {id, summary, tier: T0|T1
 owns[], lane}}`. `owns` is the task's WRITE SET including shared surfaces — interfaces, lockfiles,
 schemas, generated outputs, CHANGELOG/VERSION. The decomposition, briefs and any T3 design analysis
 then get the rule-5 planning pass (one internal round + one Astra review per milestone; LITE skips it).
+When the briefs are finished, record in `state.json` the SHA they were written against and the output of
+`git hash-object --no-filters <brief>` for each, and pass both as `briefsAt`. If the unit starts from exactly that
+SHA and a receipt shows the briefs unchanged, its refresh is short. Never compute the ids later, at launch: that
+would only prove that a brief equals itself.
 
 **b. Dispatch — the script's Build phase (waves), under these rules.** A task is READY when its deps
 are integrated AND its `owns` set is disjoint from every in-flight task's `owns` (file-level). Group
