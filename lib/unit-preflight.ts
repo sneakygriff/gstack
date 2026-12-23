@@ -358,7 +358,7 @@ function print(E: Env, r: Report) {
     L.push(`  ${i.state.padEnd(w)}  ${nameOf(i)}  (${i.used_for.join(', ')})${[as, i.detail].filter(Boolean).map((x) => ` - ${x}`).join('')}`);
   }
   for (const x of r.roles) {
-    if (x.outcome === 'ok') continue;
+    if (x.outcome === 'ok' || (x.outcome === 'unproven' && r.in_session.calls.length)) continue;
     const what = x.outcome === 'rerouted' ? `will run on ${x.via} instead of ${x.chain[0]}` : x.outcome === 'without' ? 'will be missing; acceptDegraded allows that' : x.outcome === 'unproven' ? 'not proven' : 'would stop the unit';
     L.push(`  ${x.required ? '' : '(only if needed) '}${x.label}: ${what}${x.note ? ` - ${x.note}` : ''}`);
   }

@@ -167,6 +167,7 @@ describe('the in-session half', () => {
     expect(r.report!.in_session.calls).toContainEqual({ model: 'fable', effort: 'high' });
     expect(r.report!.in_session.calls).toContainEqual({ model: 'haiku', effort: 'max' });
     expect(r.out).toContain('autobuilder-preflight.js');
+    expect(r.out).not.toContain('not proven'); // every role waits for the same answers: no line per role
   }, 60_000);
 
   test('the second half calls no CLI again', () => {

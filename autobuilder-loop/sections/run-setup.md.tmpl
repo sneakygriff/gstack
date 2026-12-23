@@ -76,8 +76,10 @@ rules judge the answers, so a unit does not stop halfway on a model that is miss
    run it once more, then ask the operator. Exit 1/2 → the check itself failed; that is never a GO.
 Never sign in, change a credential, or change a model argument on your own because of it: sign-ins are the operator's, and
 a changed `seatCModel`, `impl` or `acceptDegraded` is their decision (then check again with the new args).
-Cost: usually 3-6 small CLI calls (one of them Astra) and 3-5 in-session calls, all in parallel, about a minute;
-an answer younger than 10 minutes is reused, a failure never is. Result file: `$RUN_DIR/preflight.json`.
+Cost: usually 3-6 small CLI calls (at least one of them Astra) and 4-6 in-session calls, in parallel, well under a
+minute unless a model hangs. The answers are tiny, but each in-session call loads this session's whole context of tools
+and skills (100k tokens and more with many connectors). A working answer younger than 10 minutes is reused, a failure
+never is. Result file: `$RUN_DIR/preflight.json`.
 
 **Permissions (auto mode).** The operator needs ONE allow rule for `~/.claude/skills/gstack/bin/gstack-lane`.
 A denied lane launch → that lane is ABSENT for the run; spill. NEVER work around the denial (no inlined

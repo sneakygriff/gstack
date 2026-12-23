@@ -17,7 +17,7 @@
       "source_start_line": 251,
       "source_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
       "target": "sections/run-setup.md.tmpl",
-      "target_sha256": "a999a0e7ea90395705076bf49ea6fa2dc95b72a29a1d41c888999a448c39b7eb",
+      "target_sha256": "57351acd016296e797d235cbb00e824451b42c64a6d989e4ae3d8aa7227fffb2",
       "change": "Ship-unit split estimates and T3 lane wording move from Opus 5.5 to Opus 5.6. Task briefs name targeted checks only; the full suite is Integrate's. Policy packet item 7 (Publishing) and the unattended rule cover pushes. The lanes, models and efforts of a unit are checked before every launch (probe --unit-args)."
     },
     {
