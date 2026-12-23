@@ -57,23 +57,25 @@ operational step, not one of the human-owned business skills.
 **Publish the packet (you, in this session).** `READY_TO_PUBLISH` (ship and PATCH) means committed,
 reviewed and scanned — NOT pushed. A workflow agent cannot see who asked for a push, so the script never
 publishes; you hold the user's request, and here every command is visible to them and to the repository's hooks.
-Work from the result's `publish` packet with literal values, one plain command per step. Its repo, branch, SHAs and
-paths are allowlisted plain words. Any other value (a title, the default branch) is pasted ONLY as one single-quoted
-word, embedded `'` written `'\''` — never inside double quotes, where a backtick or `$` runs. **A step that fails,
-answers nothing or answers something else stops the publication.**
+Work from the result's `publish` packet with literal values, one plain command per step. Its repo, branches, SHAs and
+paths are allowlisted plain words. Any other value (a title, a commit message) is pasted ONLY as one single-quoted
+word, embedded `'` written `'\''` — never inside double quotes, where a backtick or `$` runs. The one file you edit is
+the packet's body file; you compare file names, never contents. **A step that fails, answers nothing or answers
+something else stops the publication.**
 1. **Authority.** Go on only if the user's own request or the policy packet's *Publishing* answer covers pushing this
    branch and opening its PR; otherwise AskUserQuestion first, naming repo, branch, head and PR title.
    `shipped_open: true` also needs the recorded shortcut decision.
 2. **Packet still true.** In `lane`: clean `git status --porcelain`, `git rev-parse HEAD` = `head`, and
    `git hash-object --no-filters <pr_body_file>` = `pr_body_blob`.
-3. **Documentation audit (ship units; a PATCH skips it).** Run ship's Step 14.5
-   (`ship/sections/documentation.md`) on the lane, base `base` — it needs the Agent tool, which workflow agents
-   lack. `blocked` follows its Blocked recovery. Nothing after this point is regenerated, tested or reviewed, so this late path takes
+3. **Documentation audit (ship units; a PATCH skips it).** Dispatch the audit subagent of ship's Step 14.5
+   (`ship/sections/documentation.md`), base `base`: it needs the Agent tool, which workflow agents
+   lack. Reading the content diff and every doc edit are that subagent's work; yours are its envelope and the file-name
+   checks below. `blocked` follows its Blocked recovery. Nothing after this point is regenerated, tested or reviewed, so this late path takes
    **plain prose only**: every edited file ends in `.md`, `.txt`, `.rst` or `.adoc` and is not generated output (no
    template such as `<file>.tmpl` beside it, no generated-file header, not `linguist-generated`). Any other edit — a
    `.tmpl` or `.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing; it goes back
    through a reviewed change of its own (PATCH-style: regenerate, delta review, fact-check, new packet). If the edits are
-   all prose: commit with `gstack-lane commit --cwd <lane> --base <base> -m "docs: <what>"`, then `git -C <lane> diff
+   all prose: commit with `gstack-lane commit --cwd <lane> --base <base> -m '<docs message>'`, then `git -C <lane> diff
    --no-renames --name-status <packet head> HEAD` must list exactly the audit's validated `files_updated`, each `M` or `A` and
    each passing that test; anything else is `BLOCKED`. Re-run `gstack-lane scan --cwd
    <lane> --base <base>` and use its `scanned_head` as the head from here on (it must print `scan=clean`). Put the
@@ -81,20 +83,27 @@ answers nothing or answers something else stops the publication.**
 4. **PR text.** First find the PR it belongs to: a PATCH has the packet's `pr`; for a ship unit run `env -u GH_REPO -u GH_HOST
    gh pr list --repo <repo> --head <branch> --state open --json number,isCrossRepository,headRefOid`. No PR: step 7 creates
    it. One that is not cross-repository: the unit is stacked on it. Anything else stops here. Read an existing PR's body
-   (`env -u GH_REPO -u GH_HOST gh pr view <n> --repo <repo> --json body`) and finish the body file BEFORE the scan: a stacked unit carries over every
-   entry of its "Known issues (shipped open)" section that the new text lacks; a PATCH takes the whole current body plus
-   its follow-up section. Then run the redaction scans of ship's Step 19 (`ship/sections/pr-body.md`) on the body file and the title,
-   as `NEW_TITLE=<pr_title_sh>`. If a scan changes the title, quote the new one by the same rule.
-   An existing PR gets exactly those scanned bytes now, before the push — editing a PR after a push can cancel its running
-   CI: `env -u GH_REPO -u GH_HOST gh pr edit <n> --repo <repo> --title <pr_title_sh> --body-file <pr_body_file>` (a PATCH leaves
-   out `--title`: the PR keeps its own).
+   (`env -u GH_REPO -u GH_HOST gh pr view <n> --repo <repo> --json body`), then go in this order — finish, scan, hash, publish:
+   - **Finish** the body file: a stacked unit carries over every entry of its "Known issues (shipped open)" section that the
+     new text lacks; a PATCH takes the whole current body plus its follow-up section.
+   - **Scan** it and the title with exactly these two commands: `~/.claude/skills/gstack/bin/gstack-redact --from-file
+     <pr_body_file> --repo-visibility unknown --json` and `printf '%s' <pr_title_sh> | ~/.claude/skills/gstack/bin/gstack-redact
+     --repo-visibility unknown --json`. Exit 0 = clean. 2 = MEDIUM: AskUserQuestion per finding (unattended: stop). 3 = a
+     credential: stop, have it rotated. Anything else = the scan did not run: stop. After any change to either text run
+     both again; a changed title is quoted by the same rule. Run nothing else from ship's Step 19: it writes a
+     placeholder body, creates or edits a PR itself, wants a version in the title and goes on after errors.
+   - **Hash** the scanned file: `git hash-object --no-filters <pr_body_file>`. Directly before each `gh pr edit` or `gh pr
+     create` below the file must still have that hash; otherwise back to the scan.
+   - An existing PR gets those bytes now, before the push — editing a PR after a push can cancel its running
+     CI: `env -u GH_REPO -u GH_HOST gh pr edit <n> --repo <repo> --title <pr_title_sh> --body-file <pr_body_file>` (a PATCH leaves
+     out `--title`: the PR keeps its own).
 5. **Push** exactly that commit, never forced: `git -C <lane> push origin <head>:refs/heads/<branch>`. A rejected push
    (non-fast-forward) is `BLOCKED`, not a reason to force.
 6. **Verify through the forge API**, never over git (a redirected remote would fool both): `env -u GH_REPO -u GH_HOST
    gh api --hostname <host> repos/<owner>/<repo>/git/ref/heads/<branch>` must name `refs/heads/<branch>` and `head`.
 7. **PR.** A PATCH, or a unit stacked on its open PR, keeps that PR (step 4 updated its text). Otherwise `env -u GH_REPO -u GH_HOST gh pr create
-   --repo <repo> --base '<default branch>' --head <branch> --title <pr_title_sh> --body-file <pr_body_file>` —
-   `pr_title_sh` is already quoted: paste it as is, so the repository's hooks see the title in a plain command. Then `gh pr view <n> --repo <repo> --json
+   --repo <repo> --base <base_branch> --head <branch> --title <pr_title_sh> --body-file <pr_body_file>` —
+   `base_branch` is the default branch the forge names (never assume `main`); `pr_title_sh` is already quoted: paste it as is, so the repository's hooks see the title in a plain command. Then `gh pr view <n> --repo <repo> --json
    number,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid`: OPEN, not
    cross-repository, this repository, this branch, this head.
 8. **Record it.** Fill the PR number (in `phase` and `prs`) and the final head into the packet's `record_pr` and pass it to
@@ -104,8 +113,13 @@ answers nothing or answers something else stops the publication.**
    `ci:none` is green only when you have established that the repository has no CI. The unit is `READY` now, not earlier.
 
 A hook, permission check or remote that refuses a step is reported with its text and the unit waits: never reword,
-wrap or reroute the command to get past it. On a resume, check the remote head and the PR first (steps 6-7) and
-continue from the first step that is not done; a replayed packet is not proof that nothing was published.
+wrap or reroute the command to get past it.
+
+**On a resume** nothing is assumed: a replayed packet is not proof that nothing was published. Read the remote ref (step 6)
+and the PR first. The ref is `head`: pushed, go on at step 7. It is absent, or an ancestor of `head` (`git -C <lane>
+merge-base --is-ancestor <remote sha> <head>` exits 0): not pushed yet, go on at the first step that is not done. Anything else is
+`BLOCKED`. If step 3 had already committed, its file-name checks and `gstack-lane scan` run again on that one commit and
+its SHA is `head`; a body file that no longer matches `pr_body_blob` was edited by step 3 or 4 and takes step 4 from the start.
 
 **After publication, resolve the PR before building on top of it.** A further checkpoint on the same branch updates the
 SAME PR — stacking N checkpoints on one branch makes the final PR the full-run diff again. With

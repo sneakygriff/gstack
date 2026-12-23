@@ -113,6 +113,14 @@ const noLeak = (r: { stdout: string, stderr: string, left: string[] }) => {
 }
 describe.skipIf(!POSIX || !hasJq())('autobuilder-unit.js URL-blind gh blocks (fake gh + real jq)', () => {
   const src = loadScript(SCRIPT).src
+  test('default-branch block: the name the forge gives, or nothing; never a guess', () => {
+    const block = src.split('const DEFAULT_SH = String.raw`')[1].split('`')[0].replace('@X@', "'github.com/acme/app'")
+    const of = (json: string, fail = '') => { const r = realGhBlock(block, { json, fail }); noLeak(r); return r.stdout }
+    expect(of(JSON.stringify({ defaultBranchRef: { name: 'trunk' } }))).toBe('DEFAULT trunk')
+    expect(of(JSON.stringify({ defaultBranchRef: { name: 'release/2.x' } }))).toBe('DEFAULT release/2.x')
+    expect(of(JSON.stringify({ defaultBranchRef: { name: 'a b' } }))).toBe('DEFAULT_FAIL')
+    expect(of('', 'HTTP 404')).toBe('DEFAULT_FAIL')
+  })
   test('PATCH setup block: recorded PR from state.json or the archive; fetch errors become a code (no URL)', () => {
     const ps = shellBlock(src, 'PSETUP_SH')
     const json = JSON.stringify({ state: 'OPEN', isCrossRepository: false, headRepository: { name: 'app' }, headRepositoryOwner: { login: 'acme' }, headRefName: 'feat/u1' })
@@ -256,21 +264,21 @@ describe.skipIf(!POSIX)('autobuilder-unit.js literal pathspecs (real git)', () =
   test('isFullSuite takes whole-suite commands only; anything naming a file, filter or second command stays targeted', () => {
     const src = loadScript(SCRIPT).src
     const from = src.indexOf('const SUITE_CMD_RE'), fn = src.slice(from, src.indexOf('\n}\n', src.indexOf('function isFullSuite', from)) + 3)
-    const is = new Function('has', 'A', 'LANE', `${fn}; return isFullSuite`)((x: unknown) => !!x, { privtest: '/t/privtest.sh' }, '/lane')
+    const is = new Function('has', 'A', `${fn}; return isFullSuite`)((x: unknown) => !!x, { privtest: '/t/privtest.sh' })
     const c = (command: string, scope?: string) => is({ name: 'x', command, scope })
     for (const cmd of ['bun test', 'bun run test', 'npm test', 'npm run test', 'pnpm test', 'yarn test', 'vitest', 'vitest run', 'npx vitest run', 'bunx jest', 'jest --ci', 'npm test -- --run', 'CI=true npm test',
-      'bun run test --coverage', 'pytest', 'pytest -q', 'python -m pytest', 'go test ./...', 'go test ./... -v', 'cargo test --workspace', 'make test', ' cd /lane && bun run test ', '/t/privtest.sh db /lane run', '/t/privtest.sh db /lane shards 4']) expect([cmd, c(cmd)]).toEqual([cmd, true])
+      'bun run test --coverage', 'pytest', 'pytest -q', 'python -m pytest', 'go test ./...', 'go test ./... -v', 'cargo test --workspace', 'make test', ' bun  run test ', '/t/privtest.sh @DB@ @WT@ run', '/t/privtest.sh @DB@ @WT@ shards 4']) expect([cmd, c(cmd)]).toEqual([cmd, true])
     for (const cmd of ['', 'bun run typecheck', 'bun run lint', 'bun run build', 'bun test a', 'bun test test/a.test.ts', 'bun run test src/a.test.ts', 'bun run test:unit', 'vitest run src/a.test.ts', 'npx vitest run -t "adds"',
       'vitest run --project unit', 'vitest run --shard=1/4', 'vitest run --changed', 'jest --findRelatedTests a.ts', 'jest -t name', 'pytest tests/test_a.py', 'pytest -k name', 'go test ./pkg/...', 'cargo test parser', 'make test-unit',
       'npm test -- a.test.ts', 'bun run test && bun run lint', 'bun run test | tail', 'bun test; true', 'cd packages/a && bun test', 'echo bun test', 'bun run test --reporter dot src/a.test.ts',
-      '/t/privtest.sh db /lane run test/a.test.ts', '/t/privtest.sh db /lane reset', "/t/privtest.sh db /lane run 'src/app/[locale]/a.test.ts'"]) expect([cmd, c(cmd)]).toEqual([cmd, false])
+      '/t/privtest.sh @DB@ @WT@ run test/a.test.ts', '/t/privtest.sh @DB@ @WT@ reset', "/t/privtest.sh @DB@ @WT@ run 'src/app/[locale]/a.test.ts'"]) expect([cmd, c(cmd)]).toEqual([cmd, false])
     expect(c('bin/everything', 'full_suite')).toBe(true) // the declared scope wins ...
     expect(c('bun test', 'targeted')).toBe(true) // ... but cannot hide an obvious whole-suite command
     expect(c('bun test a', 'bogus')).toBe(false)
   })
   test('static: path lists are interpolated only through the renderers (wrapped forms too)', () => {
     const src = loadScript(SCRIPT).src
-    const NAMES = /\b(delta|sinceBase|scope|files|sens|late|lateCode|treeLate|plain|held|files_since_base|files_since_prev|files_since|tree_delta|failing|flaky|own|open|suite_failing|suite_flaky|suite_preexisting)\b|\b(integ|gs|fl|hf|gd)\b(?!\.)/
+    const NAMES = /\b(delta|sinceBase|scope|files|sens|late|lateCode|treeLate|plain|held|files_since_base|files_since_prev|files_since|tree_delta|failing|related|red|own|open|suite_failing)\b|\b(integ|gs|fl|hf|gd)\b(?!\.)/
     const RENDER = /\b(renderPaths|showPaths|showPath|pathIdList|shellPaths|scopeText)\(/
     const bal = (t: string, i: number, o: string, c: string) => { let d = 0; for (let j = i; j < t.length; j++) { if (t[j] === o) d++; else if (t[j] === c && --d === 0) return j } return -1 }
     const code = (t: string): string => { // drop quoted text, keep ${...} code of templates (recursively)
@@ -443,7 +451,7 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
   // The command templates are read from release.md itself, so a doc change that quotes a value badly fails here.
   const steps = fs.readFileSync(path.join(ROOT, 'autobuilder-loop', 'sections', 'release.md'), 'utf8').split('**Publish the packet')[1].split('**After publication')[0]
   const spans = [...steps.matchAll(/`([^`]+)`/g)].map(m => m[1].replace(/\s+/g, ' '))
-  const span = (re: RegExp) => { const hit = spans.filter(s => re.test(s)); expect([String(re), hit.length]).toEqual([String(re), 1]); return hit[0] }
+  const span = (re: RegExp) => { const hit = [...new Set(spans.filter(s => re.test(s)))]; expect([String(re), hit.length]).toEqual([String(re), 1]); return hit[0] }
   const TITLES = ['fix: `touch PWNED` in the parser', 'fix: $(touch PWNED) and $HOME', 'feat: say "hi" "$(touch PWNED)"', "fix: don't; touch PWNED; '", "'\\''", 'back\\slash \\` !! * ~ {a,b}', '--fill']
   const packetFor = async (title: string) => {
     scenarios.titleProbe = { override: (L: string) => (/ PR body$/.test(L) ? { status: 'WRITTEN', title } : undefined), expect: () => true }
@@ -463,25 +471,38 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
     for (const title of TITLES) {
       const p = await packetFor(title)
       expect(p.pr_title).toBe(title)
-      const line = tpl.replace('<repo>', () => p.repo).replace('<default branch>', () => 'main').replace('<branch>', () => p.branch).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
+      const line = tpl.replace('<repo>', () => p.repo).replace('<base_branch>', () => p.base_branch).replace('<branch>', () => p.branch).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
       expect(line).not.toMatch(/<[a-z_ ]+>/)
-      for (const sh of shells) expect(argv(line, sh)).toEqual(['gh', 'pr', 'create', '--repo', p.repo, '--base', 'main', '--head', p.branch, '--title', title, '--body-file', p.pr_body_file])
+      for (const sh of shells) expect(argv(line, sh)).toEqual(['gh', 'pr', 'create', '--repo', p.repo, '--base', 'trunk', '--head', p.branch, '--title', title, '--body-file', p.pr_body_file])
       const upd = edit.replace('<n>', '12').replace('<repo>', () => p.repo).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
       for (const sh of shells) expect(argv(upd, sh)).toEqual(['gh', 'pr', 'edit', '12', '--repo', p.repo, '--title', title, '--body-file', p.pr_body_file])
-      const scan = span(/^NEW_TITLE=/).replace('<pr_title_sh>', () => p.pr_title_sh)
-      for (const sh of shells) expect(argv(`${scan}; gh "$NEW_TITLE"`, sh)).toEqual(['gh', title])
+      const piped = span(/^printf '%s' <pr_title_sh> \| /).split(' | ')[0].replace('<pr_title_sh>', () => p.pr_title_sh)
+      for (const sh of shells) expect(argv(`gh "$(${piped})"`, sh)).toEqual(['gh', title]) // what the scanner reads is the title
+      const docs = span(/^gstack-lane commit /).replace('<lane>', () => p.lane).replace('<base>', () => p.base).replace("'<docs message>'", () => p.pr_title_sh)
+      for (const sh of shells) expect(argv(docs, sh)).toEqual(['gstack-lane', 'commit', '--cwd', p.lane, '--base', p.base, '-m', title])
     }
+  })
+  test('the two redaction commands run as written and their exit codes mean what step 4 says', () => {
+    const file = span(/gstack-redact --from-file /), title = span(/^printf '%s' <pr_title_sh> \| /)
+    const run = (cmd: string, body: string | null, t = "'a title'") => withTmp((dir: string) => {
+      const f = path.join(dir, 'body.md'); if (body !== null) fs.writeFileSync(f, body)
+      const line = cmd.replace('~/.claude/skills/gstack/bin/', `${ROOT}/bin/`).replace('<pr_body_file>', f).replace('<pr_title_sh>', () => t)
+      return spawnSync('bash', ['-c', line], { cwd: dir, encoding: 'utf8', timeout: SUB_TIMEOUT_MS }).status
+    })
+    const token = fake.ghp('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8')
+    expect([run(file, 'Adds a parser.\n'), run(file, `see ${token}\n`), run(title, null), run(title, null, `'see ${token}'`)]).toEqual([0, 3, 0, 3])
+    expect([0, 2, 3]).not.toContain(run(file, null)) // no body file: the scan did not run
   })
   test('every other pasted value is a plain word, and the commands around it keep their argv', async () => {
     const p = await packetFor('t')
-    for (const v of [p.repo, p.branch, p.head, p.base, p.lane, p.pr_body_file]) expect(v).toMatch(/^[A-Za-z0-9\/._][A-Za-z0-9_.\/+@%,=-]*$/)
+    for (const v of [p.repo, p.branch, p.base_branch, p.head, p.base, p.lane, p.pr_body_file]) expect(v).toMatch(/^[A-Za-z0-9\/._][A-Za-z0-9_.\/+@%,=-]*$/)
     const [host, owner, repo] = p.repo.split('/'), json = JSON.stringify(p.record_pr)
     expect(json).not.toContain("'")
     const fill = (s: string) => s.replace(/<(lane|head|branch|host|owner|base|pr_body_file|n|record_pr)>/g, (_, k) => (({ host, owner, n: '12', record_pr: json }) as Record<string, string>)[k] ?? p[k])
     const cases: [RegExp, string[], string][] = [
       [/^git -C <lane> push /, ['git', '-C', p.lane, 'push', 'origin', `${p.head}:refs/heads/${p.branch}`], ''],
       [/^env .*gh pr list /, ['gh', 'pr', 'list', '--repo', p.repo, '--head', p.branch, '--state', 'open', '--json', 'number,isCrossRepository,headRefOid'], p.repo],
-      [/^git hash-object /, ['git', 'hash-object', '--no-filters', p.pr_body_file], ''],
+      [/^git hash-object --no-filters <pr_body_file>$/, ['git', 'hash-object', '--no-filters', p.pr_body_file], ''],
       [/^gstack-lane scan /, ['gstack-lane', 'scan', '--cwd', p.lane, '--base', p.base], ''],
       [/^env .*gh api /, ['gh', 'api', '--hostname', host, `repos/${owner}/${repo}/git/ref/heads/${p.branch}`], repo],
       [/^gstack-ci-state /, ['gstack-ci-state', '--pr', '12', '--repo', p.repo, '--head', p.head, '--wait', '7200'], p.repo],
@@ -493,7 +514,7 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
     const src = loadScript(SCRIPT).src
     const line = (re: RegExp) => src.match(re)![0]
     const plainWords = new Function([/^const SHA_RE = .*$/m, /^const HOST_RE = .*$/m, /^const branchOk = .*$/m, /^const SAFE_PATH = .*$/m, /^const plainWords = .*$/m].map(line).join('\n') + '\nreturn plainWords')()
-    const good = { repo: 'github.com/acme/app', branch: 'feat/u1', base: '0'.repeat(40), head: 'f'.repeat(40), lane: '/lane', pr_body_file: '/run/publish/b.md' }
+    const good = { repo: 'github.com/acme/app', branch: 'feat/u1', base_branch: 'main', base: '0'.repeat(40), head: 'f'.repeat(40), lane: '/lane', pr_body_file: '/run/publish/b.md' }
     expect(plainWords(good)).toBe(true)
     for (const k of Object.keys(good) as (keyof typeof good)[]) for (const bad of ['`id`', '$(id)', `${good[k]}$(id)`, `${good[k]}'`, `${good[k]} x`, `${good[k]}"`, `${good[k]};id`, '-x', '', undefined]) expect([k, bad, plainWords({ ...good, [k]: bad })]).toEqual([k, bad, false])
     for (const repo of ['github.com/acme', 'github.com/acme/app/x', 'github.com/-x/app']) expect(plainWords({ ...good, repo })).toBe(false)

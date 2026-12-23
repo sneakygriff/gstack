@@ -93,10 +93,12 @@ ready tasks into the script's `waves`.
   A schema-valid envelope and
   `test_result: pass` are claims, not verification — the integration worker's own check run counts.
   The unit script relies on that during build: a lane wrapper takes over the coder's own passing checks
-  (`source: coder`) and runs only the unreported, failed and DB-backed ones; Integrate must then record
-  every named check itself or the unit is RED. Fixes, escalations and PATCH get the wrapper's full re-check.
-  There and at Integrate a check counts only as the owed command: same runner, every path, filter and flag; only the
-  private database, the worktree path and quoting may differ. A check with no usable record gets one check-only run.
+  (`source: coder`) and runs only the unreported, failed and DB-backed ones. Everything after it is proven by a receipt:
+  the script writes the exact commands, the agent runs them unchanged through `gstack-check-run` on the committed, clean
+  HEAD, and the script compares ids, commands, worktree, head and exit codes for equality. Integrate, the merge
+  checks, fixes, escalations and PATCH count only that way, and a later commit voids the receipt. Hence check commands are
+  **location-free** (run from the root of any checkout, no `cd`, no lane path, `@DB@` and `@WT@` for a private runner);
+  one that is not stops the unit at refresh.
 
 A failing task: re-query ground truth via a fresh subagent before re-dispatching; 2 failed
 re-dispatches of the SAME task → `BLOCKED` with its last envelope.

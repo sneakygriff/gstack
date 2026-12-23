@@ -23,7 +23,7 @@ const TOK_LONG_PATH = `config/secrets/${TOK_LONG}/settings.ts`
 // of the scenario may contain it (nor its token part). Shapes mirror the script's scrubber (token / userinfo forms).
 // (assembled from pieces like `fake`, so no source line holds a token-shaped literal for the pre-push scanner)
 const SECRET_PATH_RE = new RegExp('(?:^|[^A-Za-z0-9])((?:' + 's' + 'k-[A-Za-z0-9_-]{20,})|(?:' + 'g' + 'h[pousr]_[A-Za-z0-9]{30,})|(?:' + 'github' + '_pat_[A-Za-z0-9_]{30,})|(?:[^\\s:/@]+:[^\\s@/]*@[A-Za-z0-9.-]+))')
-const PATH_KEYS = ['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta', 'suite_failing', 'suite_flaky', 'suite_preexisting']
+const PATH_KEYS = ['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta', 'suite_failing']
 // The credential COMPONENTS of a secret-shaped path (round 23), each a leak marker: the full path, its scrubbed form
 // (config/<token>.ts still names the path's structure: the script must show <path:ID>), every token value, the userinfo
 // user and password, all verbatim; plus case-folded markers (the lowercased token core = 16 chars after its marker,
@@ -67,43 +67,60 @@ const SEATC_RAN = ran => L => (/seat C/.test(L) && !/shadow/.test(L) ? Object.as
 const L1_ONLY = ran => L => (/^build T-C \(l[23]/.test(L) ? { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } : /^build T-C \(L1/.test(L) ? DONE_AS(ran) : undefined)
 const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1 not DONE: ${id}`).test(r.stopped) && r.incidents.some(i => i.class === 'model_below_tier') && !has(c, /^merge wave|^r1 /)
 
-// a full-suite failure the integrator reported while still claiming GREEN: the script, not the claim, decides
-// Integrate's own run of the named checks the prompt lists; sc.integDrop / sc.integExtra change what it reports
-const askedFor = prompt => ['under exactly this name: ', 'under exactly the name given here: '].flatMap(k => { const i = prompt.indexOf(k); return i < 0 ? [] : JSON.parse(prompt.slice(i + k.length).match(/^\[.*?\](?=\. )/)[0]) })
-const integChecks = (prompt, sc) => [{ name: 'typecheck', command: 'tsc', exit_code: 0 }].concat(askedFor(prompt).filter(n => !(sc.integDrop || []).includes(n.name)).map(n => ({ ...n, exit_code: 0, ...((sc.integAs || {})[n.name] || {}) })), sc.integExtra || [])
-// the suite fields plus the matching "full suite" entry (sc.*.record: null = not recorded, a number = that exit code)
-const suiteEnv = ({ checks = [], record, ...s } = {}, own = []) => { const e = { suite_exit: 0, suite_failing_complete: true, ...s }; const code = record === undefined ? e.suite_exit : record; return { ...e, checks: own.concat(code == null ? [] : [{ ...ck('full suite', code), command: 'bun run test' }], checks) } }
-const ck = (name, exit_code) => ({ name, command: 'x', exit_code })
-const SUITE = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: (r, c) => r.status === 'STOPPED' && /^integration RED: /.test(r.stopped) && !has(c, /^r1 /) })
-const SUITE_OK = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: r => r.status === 'READY_TO_PUBLISH' })
-const ALONE = (evidence, code = 0) => ({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: evidence, checks: [ck('alone: test/a.test.ts', code)] })
+// ---- receipts. The mock reads the SPEC line of a prompt and returns the honest receipt of it; a scenario changes the
+// exit code of an entry (sc.exit) or damages the receipt (sc.damage), one thing at a time.
+const specOf = p => JSON.parse((String(p).match(/\nSPEC (\[.*\])\n/) || [])[1] || 'null')
+const cwdOf = p => (p.match(/PROOF RUN: the last thing you do in (\S+), on/) || [])[1]
+const receiptOf = (L, p, head, sc, extra = []) => {
+  const spec = specOf(p)
+  if (!spec) return undefined
+  const entries = spec.concat(extra).map(e => ({ ...e, exit_code: (sc.exit && sc.exit(e.id, L)) || 0, seconds: 1, log: '/x.log' }))
+  const r = { cwd: cwdOf(p), head_before: head, head_after: head, clean_before: true, clean_after: true, entries }
+  return (sc.damage && sc.damage(L, r)) || r
+}
+const promptOf = (c, re) => (c.find(x => re.test(x.label)) || { prompt: '' }).prompt
+const entryOf = (c, re, id) => (specOf(promptOf(c, re)) || []).find(e => (id instanceof RegExp ? id.test(e.id) : e.id === id)) || {}
+const on = (re, f) => (L, r) => { if (re.test(L)) f(r) } // damage only the receipts of these labels
+const RED = o => ({ ...o, expect: (r, c) => r.status === 'STOPPED' && /^integration RED: /.test(r.stopped) && (o.why || /./).test(r.stopped) && !has(c, /^r1 /) })
+const REDFILE = ['test/a.test.ts']
+const codes = m => id => m[id] || 0
+// the full suite failed in test/a.test.ts, which passes alone, with `evidence` about what it covers
+const FLAKY = (evidence, o = {}) => ({ suite: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }), evidence, ...o })
 const APART = [{ file: 'test/a.test.ts', covers_changed: false, evidence: 'imports only src/z.ts, unchanged' }]
-const OLD = (atBase, inBase) => ({ suite_failing: ['test/old.test.ts'], suite_preexisting: ['test/old.test.ts'], checks: [ck('in base: test/old.test.ts', inBase), ck('at base: test/old.test.ts', atBase)] })
+// ... or fails alone too, and at the base it ends with these exit codes
+const OLD = (atBase, inBase, o = {}) => ({ suite: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': atBase, 'in base: test/a.test.ts': inBase }), ...o })
+const PASSES = o => ({ ...o, expect: r => r.status === 'READY_TO_PUBLISH' })
 const late = c => c.filter(x => /^full suite /.test(x.label))
-const LATE_GATE = result => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: result, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 } })
+const LATE_GATE = o => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], ...o, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 } })
+const PROJECT = { checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'lint', command: 'bun run lint' }], full_suite_command: 'bun run test', test_file_command: 'bun test @FILE@' }
 // full-suite demands: by scope under an unusual command, by command although declared targeted, by command with no scope
-const T_A = (...named_checks) => ({ status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }, ...named_checks], mutation_targets: [] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] })
+const T_A = (...named_checks) => ({ status: 'READY', disjoint: true, baseline: 'GREEN', project: PROJECT, tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }, ...named_checks], mutation_targets: [] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] })
 const WIDE = [{ name: 'whole-by-scope', command: 'bin/everything', scope: 'full_suite' }, { name: 'whole-by-command', command: 'bun run test', scope: 'targeted' }, { name: 'whole-no-scope', command: 'npx vitest run' }]
-const OWN = (o, ok) => ({ ...o, override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: (r, c) => (ok ? r.status === 'READY_TO_PUBLISH' && has(c, /^recheck integrate/) : r.status === 'STOPPED' && /not run and passed here: T-A: whole-by-scope/.test(r.stopped) && !has(c, /^r1 /)) })
-// the owed check `unit` of T-A as `owed`, reported by Integrate as `ran`
+const REFRESHED = (...checks) => L => (L.startsWith('refresh') ? T_A(...checks) : undefined)
 const DB_ARGS = { privtest: '/tools/privtest.sh' }
-const PAIR = (owed, ran, ok, o = {}) => ({ args: DB_ARGS, integAs: { 'T-A: unit': { command: ran } }, ...o, override(L) { if (L.startsWith('refresh')) { const r = T_A(); r.tasks[0].named_checks[1].command = owed; return r } }, expect: o.expect || ((r, c) => (ok ? r.status === 'READY_TO_PUBLISH' && !has(c, /^recheck/) : r.status === 'STOPPED' && /not run and passed here: T-A: unit$/.test(r.stopped) && has(c, /^recheck integrate/) && !has(c, /^r1 /))) })
-// a fix whose only named check is `race`, reported as `ran`; nothing re-runs it later
-const FIX_AS = (ran, ok, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command: 'bun test test/race.test.ts' }] }] }, ...o, expect: (r, c) => (ok ? r.status === 'READY_TO_PUBLISH' : r.status === 'STOPPED' && /not verified: missing named check\(s\): race/.test(r.stopped)) && (!o.probe || o.probe(c)), override(L) { if (/^(fix|esc)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: (L.match(/\(l[23] ([^)]+)\)/) || [])[1] || 'haiku', checks: [{ name: 'race', command: ran, exit_code: 0 }] } } })
+// a check whose command cannot run in every checkout stops the unit at refresh, by name
+const NOPLACE = (command, why, args) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'STOPPED' && /T-A check "odd"/.test(r.stopped) && why.test(r.stopped) && !has(c, /^build|^wave/) })
+const PLACED = (command, args, want) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^integrate/, /T-A: odd$/).command === want })
+const FIXCMD = (command, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command }] }] }, ...o })
+const CONS_FIX = (...fixes) => ({ verdict: 'FAIL', members_present: {}, p1: ['x'], fixes, deferred_p2: [], members: 'x' })
 const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
-const FIXED = source => ({ status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: 'gpt-6-astra', checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0, source: 'wrapper' }, { name: 'race', command: 'bun test race', exit_code: 0, source }] })
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
 function makeAgent(sc, calls, ctx) {
-  const st = { headN: 1, gated: '' }
+  const st = { headN: 1, gated: '', fixed: false }
+  const head = () => SHA(String(st.headN % 10))
   return async (prompt, opts = {}) => {
     const L = opts.label || ''
     calls.push({ label: L, model: opts.model, effort: opts.effort, required: (opts.schema && opts.schema.required) || [], prompt })
     if (typeof prompt !== 'string' || /undefined|\[object Object\]/.test(prompt)) throw new Error(`prompt leak in: ${L}`)
     const o = sc.override && sc.override(L, opts, prompt, calls, st)
     let r = o !== undefined ? o : base(L, prompt, opts)
+    if (/^(fix|(esc|spill)-(?!Build))/.test(L) && r && /^DONE/.test(r.status) && !('receipt' in r)) { // a fix commits, then proves the new head
+      if (!st.fixed) { st.fixed = true; st.headN++ }
+      r = { ...r, head: head(), receipt: receiptOf(L, prompt, head(), sc) }
+    }
     if (r && r.__id) { // the real ID_SH, run on scratch repos; the agent returns its stdout lines verbatim
       ctx.specs.push(r.__id)
-      r = { lines: realIdentity(ctx.idsh, r.__id) }
+      r = { lines: realIdentity(ctx.idsh, r.__id).concat(/defaultBranchRef/.test(prompt) ? [sc.defaultLine || 'DEFAULT trunk'] : []) } // DEFAULT_SH has its own test
       calls[calls.length - 1].output = r.lines.join('\n')
     }
     if (r && typeof r === 'object') for (const k of PATH_KEYS) for (const f of Array.isArray(r[k]) ? r[k] : []) if (typeof f === 'string' && SECRET_PATH_RE.test(f)) ctx.secretPaths.add(f)
@@ -112,22 +129,24 @@ function makeAgent(sc, calls, ctx) {
   function base(L, prompt, opts) {
     if (L.startsWith('probe ')) return 'OK'
     if (L.startsWith('state:')) return 'ok'
-    if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }], mutation_targets: ['m1'] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] }
+    if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', project: PROJECT, tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }], mutation_targets: ['m1'] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] }
+    if (/^project checks /.test(L)) return PROJECT
     if (/^wave \d+ base/.test(L)) return { head: SHA('a'), worktrees: (sc.wt || ['T-B']).map(id => ({ task: `u1-${id}`, path: `/run/wt/u1-${id}`, branch: `ab/run/u1-${id}`, base_sha: SHA('a') })) }
     if (/^wave \d+ meter/.test(L)) return { prod_loc: sc.waveProd || 100, test_loc: 10 }
-    if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] }
-    if (L.startsWith('merge wave')) return { status: 'GREEN', head: SHA('c') }
-    if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], ...suiteEnv(sc.suite, integChecks(prompt, sc)) }
-    if (/^recheck /.test(L)) return { start_head: (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1], head: (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1], clean: true, checks: [], ...(sc.recheck ? sc.recheck(askedFor(prompt)) : {}) }
-    if (/^full suite /.test(L)) { const h = (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1] || SHA('c'); return { start_head: h, head: h, clean: true, files: sc.files || ['src/a.ts'], ...suiteEnv(sc.late) } }
+    if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck' }, ...JSON.parse((prompt.match(/Named checks: (\[.*?\])\./) || [])[1] || '[]')].map(n => ({ ...n, exit_code: 0 })), ...(/^esc-Build/.test(L) ? { receipt: receiptOf(L, prompt, SHA('b'), sc) } : {}) }
+    if (L.startsWith('merge wave')) { const conflicts = sc.conflicts || [], rest = JSON.parse(prompt.match(/and of no other: (\[.*?\])\. An array/)[1]); return { status: 'GREEN', head: SHA('c'), conflicts, receipt: receiptOf(L, prompt, SHA('c'), sc, rest.filter(x => conflicts.includes(x.task)).flatMap(x => x.entries)) } }
+    if (L.startsWith('integrate')) { st.headN = 2; return { status: 'GREEN', head: head(), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, head(), sc), suite_failing_complete: true, ...sc.suite } }
+    if (/^full suite /.test(L)) return { files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, (prompt.match(/HEAD must be ([0-9a-f]{40})/) || [])[1], sc), suite_failing_complete: true, ...sc.late }
+    if (/^proof alone /.test(L)) return { receipt: receiptOf(L, prompt, st.gated && !st.fixed ? st.gated : head(), sc), evidence: sc.evidence }
+    if (/^proof base /.test(L)) return { receipt: receiptOf(L, prompt, SHA('0'), sc) }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
-    if (/gate start/.test(L)) { st.headN++; st.gated = SHA(String(st.headN % 10)); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
+    if (/gate start/.test(L)) { st.fixed = false; st.gated = head(); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
     if (/seat C/.test(L)) return SEATC_OK
     if (/seat X/.test(L)) return SEATX_OK
     if (/docker/.test(L)) return { member: 'docker', status: 'PRESENT', verdict: 'PASS' }
     if (/mutation/.test(L)) return { member: 'mutation', status: 'PRESENT', verdict: 'PASS' }
     if (/consolidate/.test(L)) return CONS_CLEAN
-    if (/delta head/.test(L)) { st.gated = SHA('d'); return { head: SHA('d'), files: ['src/a.ts'] } }
+    if (/delta head/.test(L)) { st.fixed = false; st.gated = head(); return { head: head(), files: ['src/a.ts'] } }
     if (/delta review/.test(L)) return { verdict: 'PASS', p1: [], reviewed_sha: rangeEnd(prompt) }
     if (/hardening rows|ledger rows/.test(L)) return (JSON.parse((prompt.match(/with exactly these ids in the order given: (\[.*?\])/) || [])[1] || '[]').join('\n') || 'none')
     if (L === 'gated head') return st.gated
@@ -495,11 +514,12 @@ const scenarios = {
     },
     expect: (r) => r.status === 'BLOCKED' && r.flow === 'LITE' && !r.flow_upgrades.length,
   },
-  fixMissingNamedCheck: { // fix job named checks come from the finding: a Haiku fix omitting one escalates, then fails
+  fixMissingNamedCheck: { // a fix job's spec holds the finding's checks: a receipt without one escalates, then fails
+    damage: on(/^(fix|esc)/, x => { x.entries = x.entries.filter(e => !/rename-test/.test(e.id)) }),
     override(L) {
       if (/r1 consolidate/.test(L)) return Object.assign({}, CONS_CLEAN, { fixes: [{ owner: 'T-A', item: 'rename', severity: 'P2', checks: [{ name: 'rename-test', command: 'bun test rename' }] }] })
     },
-    expect: (r, c) => r.status === 'STOPPED' && /not verified: missing named check\(s\): rename-test/.test(r.stopped) && has(c, /esc-Fix T-A/),
+    expect: (r, c) => r.status === 'STOPPED' && /\(check: the receipt does not list exactly the commands/.test(r.stopped) && has(c, /esc-Fix T-A/),
   },
 
   // ---- R4: ship ----
@@ -524,7 +544,7 @@ const scenarios = {
   },
   reviewedTreeMismatch: { override(L) { if (/\/ship prepare/.test(L)) return { status: 'COMMITTED', head: SHA('f'), code_changed: false, reviewed_tree: SHA('9') } }, expect: (r, c) => r.status === 'BLOCKED' && /not the merged gated tree/.test(r.stopped) && !r.publish },
   treeDeltaCode: { override(L, o, p) { if (L === 'ship guard scan') return SCAN(p, SHA('f'), { files_since: [], tree_delta: ['VERSION', 'src/x.ts'] }) }, expect: (r, c) => r.status === 'BLOCKED' && /differs from the reviewed tree/.test(r.stopped) && !r.publish },
-  treeDeltaMissing: { override(L, o, p) { if (L === 'ship guard scan') return SCAN(p, SHA('f'), { files_since: [] }) }, expect: (r, c) => r.status === 'BLOCKED' && !r.publish },
+  treeDeltaMissing: { override(L, o, p) { if (L === 'ship guard scan') return SCAN(p, SHA('f'), { files_since: [] }) }, expect: noPacket(/guard scan did not report \(no evidence\)/) },
   shipCodeChangedEmptyScope: { codeChanged: true, deltaFiles: ['VERSION'], expect: (r, c) => r.status === 'BLOCKED' && /lists no code path/.test(r.stopped) && !r.publish },
   pkgBumpDeltaReviewPublished: { // any package.json change is code: the version bump gets the cheap one-seat ship-delta review, then publishes
     deltaFiles: ['package.json', 'VERSION', 'CHANGELOG.md'],
@@ -567,18 +587,20 @@ const scenarios = {
     expect: (r, c) => {
       const p = r.publish, body = c.find(x => x.label === 'U1 ship PR body')
       return r.status === 'READY_TO_PUBLISH' && neverPublishes(c)
-        && JSON.stringify({ ...p, record_pr: 0, rounds: 0, members: 0 }) === JSON.stringify({ repo: 'github.com/acme/app', lane: '/lane', branch: 'feat/u1', head: SHA('f'), base: SHA('0'), reviewed_tree: SHA('e'), gated_head: r.gated_head, verdict: 'CLEAN', shipped_open: false, members: 0, rounds: 0, known_issues: [], ledger_ids: ['U1-F1'], pr_title: 'feat: unit one', pr_title_sh: "'feat: unit one'", pr_body_file: `/run/publish/U1-${SHA('f').slice(0, 12)}-pr-body.md`, pr_body_blob: SHA('6'), record_pr: 0 })
+        && JSON.stringify({ ...p, record_pr: 0, rounds: 0, members: 0 }) === JSON.stringify({ repo: 'github.com/acme/app', lane: '/lane', branch: 'feat/u1', head: SHA('f'), base: SHA('0'), base_branch: 'trunk', reviewed_tree: SHA('e'), gated_head: r.gated_head, verdict: 'CLEAN', shipped_open: false, members: 0, rounds: 0, known_issues: [], ledger_ids: ['U1-F1'], pr_title: 'feat: unit one', pr_title_sh: "'feat: unit one'", pr_body_file: `/run/publish/U1-${SHA('f').slice(0, 12)}-pr-body.md`, pr_body_blob: SHA('6'), record_pr: 0 })
         && p.members.seat_c === 'PRESENT' && p.rounds.length === 1 && /^r1:CLEAN /.test(p.rounds[0])
         && JSON.stringify(p.record_pr) === JSON.stringify({ runDir: '/run', lane: '/lane', unit: 'U1', flow: 'FULL', phase: 'Ship: PR #<n>', round: 1, base: SHA('0'), decisions: [], extra: { prs: { U1: { pr: 0, branch: 'feat/u1', head: SHA('f'), repo: 'github.com/acme/app' } } } })
         && body.prompt.includes(p.pr_body_file) && /contact no remote/.test(body.prompt) && /U1-F1/.test(body.prompt) && !/Known issues/.test(body.prompt)
         && !c.some(x => /^state: Ship: PR/.test(x.label))
     },
   },
+  packetNoDefaultBranch: { defaultLine: 'DEFAULT_FAIL', expect: noPacket(/the default branch of github\.com\/acme\/app could not be read/) }, // never guessed as main
+  packetOddDefaultBranch: { defaultLine: 'DEFAULT a..b', expect: noPacket(/the default branch of .* could not be read/) },
   packetPatch: {
     args: PATCH,
     expect: (r, c) => {
       const p = r.publish
-      return r.status === 'READY_TO_PUBLISH' && neverPublishes(c) && r.pr === 12 && p.pr === 12 && p.head === SHA('2') && p.patch_from === SHA('1') && p.repo === 'github.com/acme/app' && p.branch === 'feat/u1' && p.reviewed_tree === SHA('8')
+      return r.status === 'READY_TO_PUBLISH' && neverPublishes(c) && r.pr === 12 && p.pr === 12 && p.head === SHA('2') && p.patch_from === SHA('1') && p.repo === 'github.com/acme/app' && p.branch === 'feat/u1' && p.base_branch === 'trunk' && p.reviewed_tree === SHA('8')
         && p.verdict === 'PATCH_DELTA_PASS' && !!p.members && p.pr_body_file === `/run/publish/U1-${SHA('2').slice(0, 12)}-pr-body.md` && p.pr_body_blob === SHA('6') && p.record_pr.extra.prs.U1.pr === 12 && p.record_pr.phase === 'Ship: PR #12' && p.record_pr.flow === 'PATCH'
     },
   },
@@ -771,12 +793,12 @@ const scenarios = {
       if (/r1 seat X/.test(L)) return Object.assign({}, SEATX_OK, { verdict: 'FAIL', verdict_line: 'VERDICT=PRESENT_P1 reason=p1_found p1_count=1 runtime_model=gpt-6-astra' })
       if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['race in a.ts'], fixes: [{ owner: 'T-B', item: 'fix race', severity: 'P1', mutants: ['m9'], checks: [{ name: 'race', command: 'bun test race' }] }], deferred_p2: [], members: 'x', new_p1: true }
       if (/fix-r1 T-B/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, o), checks: [{ name: 'race', command: 'bun test race', exit_code: 0 }] }
-      if (L === 'r2 gate start') { st.gated = SHA('7'); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: SHA('7'), files_since_base: ['src/a.ts', TOK_LONG_PATH], files_since_prev: [TOK_LONG_PATH], rulings: 0 } }
+      if (L === 'r2 gate start') { st.gated = SHA('3'); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: SHA('3'), files_since_base: ['src/a.ts', TOK_LONG_PATH], files_since_prev: [TOK_LONG_PATH], rulings: 0 } }
     },
     expect: (r, c) => {
       const mp = (c.find(x => x.label === 'r2 mutation') || {}).prompt || ''
       const g1 = (c.find(x => x.label === 'r1 gate start') || {}).prompt ? SHA('2') : ''
-      return r.status === 'READY_TO_PUBLISH' && mp.includes(`whose target file is in ["<path:${gitId(TOK_LONG_PATH)}>"] (a <path:ID> is a credential-shaped path withheld from this text: resolve ids locally with git -C '/lane' diff --name-only ${g1}..${SHA('7')} | while IFS= read -r p; do printf '%s %s\\n' "$(printf '%s' "$p" | git -C '/lane' hash-object --stdin | cut -c1-12)" "$p"; done | awk '`) && /done \| awk '\{ c\[\$1\]\+\+; l\[NR\] = \$0 \} END \{ for \(k in c\) if \(c\[k\] > 1\) \{ print "AMBIGUOUS " k; exit 1 \}/.test(mp)
+      return r.status === 'READY_TO_PUBLISH' && mp.includes(`whose target file is in ["<path:${gitId(TOK_LONG_PATH)}>"] (a <path:ID> is a credential-shaped path withheld from this text: resolve ids locally with git -C '/lane' diff --name-only ${g1}..${SHA('3')} | while IFS= read -r p; do printf '%s %s\\n' "$(printf '%s' "$p" | git -C '/lane' hash-object --stdin | cut -c1-12)" "$p"; done | awk '`) && /done \| awk '\{ c\[\$1\]\+\+; l\[NR\] = \$0 \} END \{ for \(k in c\) if \(c\[k\] > 1\) \{ print "AMBIGUOUS " k; exit 1 \}/.test(mp)
     },
   },
   pathDotDotBlocked: { files: ['src/../../etc/hosts.ts'], secrets: ['etc/hosts'], expect: (r, c) => r.status === 'BLOCKED' && r.stopped === `BLOCKED: invalid_path:files (integration file list; <path:${gitId('src/../../etc/hosts.ts')}>: traversal; a path outside the allowlist)` && !has(c, /^r1 /) },
@@ -936,160 +958,177 @@ const scenarios = {
   },
   // ---- the one full-suite run (Integrate) ----
   suiteSharded: {
-    args: { privtest: '/tools/privtest.sh' },
-    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /gstack-suite-shards run --runner \/tools\/privtest\.sh --db-prefix ab_u1_full --worktree \/lane --shards 4 --out "\$ODIR"/.test(intPrompt(c)) && c.filter(x => /gstack-suite-shards/.test(x.prompt)).length === 1,
+    args: DB_ARGS,
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^integrate/, 'full suite').command === '~/.claude/skills/gstack/bin/gstack-suite-shards run --runner /tools/privtest.sh --db-prefix ab_u1_full --worktree /lane --shards 4 --out "$GSTACK_CHECK_OUT/suite"' && c.filter(x => /gstack-suite-shards/.test(x.prompt)).length === 1,
   },
-  suiteShardCount: { args: { privtest: '/tools/privtest.sh', suiteShards: 2 }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && / --shards 2 /.test(intPrompt(c)) },
-  suiteNoPrivtest: { args: { suiteShards: 3 }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !c.some(x => /gstack-suite-shards/.test(x.prompt)) && /the FULL test suite exactly once, with the project's own full-suite command/.test(intPrompt(c)) },
-  suiteLiteTargeted: { args: LITE1, prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !/FULL test suite/.test(intPrompt(c)) },
-  suiteRerunRule: { expect: (r, c) => ['re-run ONLY the failed files', 'one command per file and never the whole suite', 'named FLAKY in notes', '"at base: <file>"', '"in base: <file>"', '"alone: <file>"', 'suite_failing_complete'].every(t => intPrompt(c).includes(t)) },
-  ...Object.fromEntries([0, 7, '2.5', 'four', -1].map(v => [`suiteShardsInvalid_${v}`, { args: { suiteShards: v }, expect: (r, c) => r.status === 'STOPPED' && /suiteShards must be a whole number from 1 to 6/.test(r.stopped) && c.length === 0 }])),
-  // ---- full-suite checks leave the tasks and land on Integrate ----
+  suitePlain: { expect: (r, c) => { const s = specOf(intPrompt(c)); return s[s.length - 1].id === 'full suite' && s[s.length - 1].command === 'bun run test' } },
   suiteRouting: {
-    override(L) { if (L.startsWith('refresh')) return T_A(...WIDE) },
+    override: REFRESHED(...WIDE),
     expect: (r, c) => r.status === 'READY_TO_PUBLISH' && beforeIntegrate(c).length >= 3 && !beforeIntegrate(c).some(x => /whole-by|whole-no|bin\/everything|vitest run/.test(x.prompt)) && beforeIntegrate(c).every(x => /Do not run the whole test suite here/.test(x.prompt))
-      && /ask for the full suite as \[\{"name":"T-A: whole-by-command"[^\]]*\]: this one run satisfies them/.test(intPrompt(c)) && /under exactly the name given here: \[\{"name":"T-A: whole-by-scope","command":"bin\/everything"\},\{"name":"T-A: whole-no-scope"/.test(intPrompt(c)) && !has(c, /^recheck/) && !has(c, /^esc-/) && c.some(x => /^build T-A/.test(x.label) && /bun test a/.test(x.prompt)),
+      && specOf(intPrompt(c)).filter(e => e.command === 'bun run test').length === 1 && entryOf(c, /^integrate/, /T-A: whole-by-scope$/).command === 'bin/everything' && entryOf(c, /^integrate/, /T-A: whole-no-scope$/).command === 'npx vitest run' && !has(c, /^esc-/),
   },
-  suiteRoutingLiteDemand: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && /the FULL test suite exactly once/.test(intPrompt(c)) && late(c).length === 0 },
-  suiteRoutingLiteDemandNotRun: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: r => r.status === 'STOPPED' && /no full-suite run/.test(r.stopped) },
-  // every demand of another configuration needs its own passing record; the default suite is covered by "full suite"
-  suiteOwnNotRun: OWN({ integDrop: ['T-A: whole-by-scope'] }, false),
-  suiteOwnFailed: OWN({ integAs: { 'T-A: whole-by-scope': { exit_code: 1 } } }, false),
-  suiteOwnOtherCommand: OWN({ integAs: { 'T-A: whole-by-scope': { command: 'bun run test' } } }, false),
-  suiteOwnRechecked: OWN({ integDrop: ['T-A: whole-by-scope'], recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }) }, true),
-  suiteOwnWithPrivtest: { args: { privtest: '/tools/privtest.sh' }, override(L) { if (L.startsWith('refresh')) return T_A(...WIDE) }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /this one run satisfies them/.test(intPrompt(c)) && /given here: \[\{"name":"T-A: whole-by-scope","command":"bin\/everything"\}\]/.test(intPrompt(c)) },
-  suiteDefaultOtherRunner: { override(L) { if (L.startsWith('refresh')) return T_A({ name: 'py', command: 'pytest -q' }) }, expect: r => r.status === 'STOPPED' && /not the suite command the briefs ask for/.test(r.stopped) },
+  suiteRoutingLiteDemand: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override: REFRESHED(WIDE[0]), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && !!entryOf(c, /^integrate/, 'full suite').command && late(c).length === 0 },
+  // every demand of another configuration is an entry of its own; only exactly the default suite is the sharded run
+  suiteOwnFailed: RED({ override: REFRESHED(WIDE[0]), exit: id => (/whole-by-scope/.test(id) ? 1 : 0), why: /failed check\(s\): suite 1 T-A: whole-by-scope/ }),
+  suiteOwnWithPrivtest: { args: DB_ARGS, override: REFRESHED(...WIDE), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && specOf(intPrompt(c)).filter(e => /^suite /.test(e.id)).map(e => e.command).join() === 'bin/everything' },
+  suiteOptionsAreOwn: {
+    args: DB_ARGS, override: REFRESHED(...['npx vitest run --coverage', 'npx vitest run --workspace w.ts', 'npx vitest run --config other.ts', 'bun run test:all', '/tools/privtest.sh @DB@ @WT@ shards 4'].map((command, i) => ({ name: `w${i}`, command, scope: 'full_suite' }))),
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && specOf(intPrompt(c)).filter(e => /^suite /.test(e.id)).map(e => e.id.slice(-2)).join() === 'w0,w1,w2,w3',
+  },
   // a demand of a task the meter stop deferred is not owed by this unit
   suiteRoutingDeferredTask: {
     args: { flow: 'LITE', liteLocCap: 5000, waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }], [{ id: 'T-D', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], waveProd: 2600, prod: 100, files: ['src/x.ts'],
     override(L) { if (L.startsWith('refresh')) { const r = T_A(); r.tasks[1] = { id: 'T-D', named_checks: [WIDE[0]] }; return r } },
-    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !/FULL test suite/.test(intPrompt(c)),
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !entryOf(c, /^integrate/, 'full suite').id,
   },
   suiteRefreshBaseline: { expect: (r, c) => { const p = c.find(x => /^refresh/.test(x.label)).prompt; return /Do not run the full suite for it/.test(p) && /CI on 0{40} is the wider evidence/.test(p) && /full_suite when the command runs the whole test suite/.test(p) } },
-  suiteFixDrops: {
-    override(L) { if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['x'], fixes: [{ owner: 'T-A', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }, { name: 'whole', command: 'bun run test' }] }], deferred_p2: [], members: 'x' }; if (/^fix/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }, { name: 'race', command: 'bun test race', exit_code: 0 }] } },
-    expect: (r, c) => { const f = c.find(x => /^fix/.test(x.label)); return r.status === 'READY_TO_PUBLISH' && /bun test race/.test(f.prompt) && !/"whole"/.test(f.prompt) && /CI on the PR is the wide check/.test(f.prompt) && r.incidents.some(i => /full-suite check\(s\) not run in a fix round.*whole/.test(i.note || '')) },
+  suiteLiteTargeted: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && !entryOf(c, /^integrate/, 'full suite').id && /tests of touched modules/.test(intPrompt(c)) && late(c).length === 0 },
+  suiteFixDrops: { // a finding's whole-suite check is left to CI, its targeted ones are proven
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }, { name: 'whole', command: 'bun run test' }] }) },
+    expect: (r, c) => { const cmds = specOf(promptOf(c, /^fix/)).map(e => e.command); return r.status === 'READY_TO_PUBLISH' && cmds.includes('bun test race') && !cmds.includes('bun run test') && r.incidents.some(i => /full-suite check\(s\) not run in a fix round.*whole/.test(i.note || '')) },
   },
-  suiteFixOrderedKept: {
-    args: Object.assign({}, PATCH, { extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'whole', command: 'bun run test' }] }] }),
-    override(L) { if (/^fix/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'whole', command: 'bun run test', exit_code: 0 }] } },
-    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /"whole"/.test(c.find(x => /^fix/.test(x.label)).prompt),
-  },
+  suiteFixOrderedKept: { args: FIXCMD('bun run test').args, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^fix/, /race$/).command === 'bun run test' },
   // concurrency suites: once while building, 5x at Integrate and in fixes, not again by the round-1 probe
   concurrencyRepeats: {
-    override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 },
+    override(L) { if (L.startsWith('refresh')) return T_A({ name: 'race', command: 'bun test race', concurrency: true }); if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'fix race', severity: 'P1', mutants: ['m9'], checks: [{ name: 'unit', command: 'bun test a' }] }) },
     expect: (r, c) => {
-      const by = re => c.filter(x => re.test(x.label)).map(x => x.prompt)
-      return beforeIntegrate(c).every(x => /run once here/.test(x.prompt) && !/run 5x/.test(x.prompt)) && /briefs name run 5x/.test(intPrompt(c))
-        && by(/^fix/).length > 0 && by(/^fix/).every(p => /briefs name run 5x/.test(p)) && !/5x on the unmutated tree/.test(by(/^r1 mutation/)[0]) && /5x only when a file/.test(by(/^r2 mutation/)[0])
+      const times = re => specOf(promptOf(c, re)).filter(e => e.command === 'bun test race')
+      return r.status === 'READY_TO_PUBLISH' && beforeIntegrate(c).every(x => /run once here/.test(x.prompt)) && times(/^integrate/).length === 5 && new Set(times(/^integrate/).map(e => e.id)).size === 5 && times(/^fix-r1/).length === 5 && !has(c, /^esc-/)
+        && /Integrate already ran the concurrency suites/.test(promptOf(c, /^r1 mutation/)) && /5x only when a file/.test(promptOf(c, /^r2 mutation/))
     },
   },
-  suiteRunNotInChecks: { suite: { record: null }, expect: r => r.status === 'STOPPED' && /does not record the full-suite run/.test(r.stopped) },
-  suiteRunContradicted: { suite: { record: 1 }, expect: r => r.status === 'STOPPED' && /does not record the full-suite run/.test(r.stopped) },
-  // ---- who ran a check: coder and wrapper while building, Integrate for everything, the wrapper alone in fixes ----
+  concurrencyOneRepeatFails: RED({ override: REFRESHED({ name: 'race', command: 'bun test race', concurrency: true }), exit: id => (/race \(repeat 4\)/.test(id) ? 1 : 0), why: /race \(repeat 4\)/ }),
+  // ---- who ran a check: coder and wrapper while building; everything after that is proven by a receipt ----
   checksSplitBuild: {
-    expect: (r, c) => { const p = c.find(x => /^build T-B \(l3/.test(x.label)).prompt; return r.status === 'READY_TO_PUBLISH' && /End with a CHECKS block/.test(p) && /source "coder"/.test(p) && /not reported, NOT_RUN, non-zero, a different command, database-backed/.test(p) && !/whatever the coder reports/.test(p) },
+    expect: (r, c) => { const p = promptOf(c, /^build T-B \(l3/); return r.status === 'READY_TO_PUBLISH' && /End with a CHECKS block/.test(p) && /source "coder"/.test(p) && /not reported, NOT_RUN, non-zero, a different command, database-backed/.test(p) && !/PROOF RUN/.test(p) },
   },
-  checksFixWhole: {
-    override(L) { if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['x'], fixes: [{ owner: 'T-B', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }] }], deferred_p2: [], members: 'x' }; if (/^fix/.test(L)) return FIXED('wrapper') },
-    expect: (r, c) => { const p = c.find(x => /^fix.* T-B \(l3/.test(x.label)).prompt; return r.status === 'READY_TO_PUBLISH' && /whatever the coder reports/.test(p) && !/CHECKS block|source "coder"/.test(p) },
+  checksFixWhole: { // the wrapper commits first, then runs the spec itself
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-B', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }] }) },
+    expect: (r, c) => { const p = promptOf(c, /^fix.* T-B \(l3/); return r.status === 'READY_TO_PUBLISH' && /whatever the coder reports/.test(p) && !/CHECKS block|source "coder"/.test(p) && entryOf(c, /^fix.* T-B \(l3/, /race$/).command === 'bun test race' },
   },
-  checksFixCoderClaim: {
-    override(L) { if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['x'], fixes: [{ owner: 'T-B', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }] }], deferred_p2: [], members: 'x' }; if (/^fix/.test(L)) return FIXED('coder') },
-    expect: r => r.status === 'STOPPED' && /not verified: missing named check\(s\): race/.test(r.stopped),
+  checksFixNoReceipt: { // a coder's word, or a list of passed checks, is not a receipt
+    args: Object.assign({}, PATCH, { waves: [[{ id: 'T-A', impl: 'codex', tier: 'T2' }]] }),
+    override(L) { if (/^(fix|esc)/.test(L)) return { status: 'DONE', head: SHA('2'), test_result: 'pass', actual_model: ranModel(L, {}) || 'claude-sonnet-5-6', receipt: null, checks: [{ name: 'unit', command: 'bun test a', exit_code: 0, source: 'coder' }] } },
+    expect: r => r.status === 'STOPPED' && /no receipt of the checks/.test(r.stopped),
   },
-  checksEscalationWhole: {
+  checksEscalationProves: {
     override(L) { if (/^build T-A/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [] } },
-    expect: (r, c) => { const p = c.find(x => /^esc-Build T-A/.test(x.label)).prompt; return r.status === 'READY_TO_PUBLISH' && /whatever the coder reports/.test(p) && !/CHECKS block/.test(p) },
+    expect: (r, c) => { const s = specOf(promptOf(c, /^esc-Build T-A/)); return r.status === 'READY_TO_PUBLISH' && s.map(e => e.command).join() === 'bun run typecheck,bun run lint,bun test a' },
   },
-  checksPatchCoderClaim: { args: Object.assign({}, PATCH, { waves: [[{ id: 'T-A', impl: 'codex', tier: 'T2' }]] }), override(L) { if (/^fix/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: 'gpt-6.1-sol', checks: [{ name: 'unit', command: 'bun test a', exit_code: 0, source: 'coder' }] } }, expect: r => r.status === 'STOPPED' && /not verified/.test(r.stopped) },
-  checksIntegrateList: { expect: (r, c) => /"name":"T-A: typecheck","command":"bun run typecheck"/.test(intPrompt(c)) && /"name":"T-A: unit","command":"bun test a"/.test(intPrompt(c)) && /Run each of these named checks yourself, whatever an earlier step reported/.test(intPrompt(c)) },
-  checksIntegrateMissing: { integDrop: ['T-A: unit'], expect: (r, c) => r.status === 'STOPPED' && /integration RED: named check\(s\) not run and passed here: T-A: unit/.test(r.stopped) && !has(c, /^r1 /) },
-  checksIntegrateCoderClaim: { integDrop: ['T-A: unit'], integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 0, source: 'coder' }], expect: r => r.status === 'STOPPED' && /T-A: unit/.test(r.stopped) },
-  checksIntegrateByCommand: { integDrop: ['T-A: unit'], integExtra: [{ name: 'unit tests', command: ' bun test a ', exit_code: 0 }], expect: r => r.status === 'READY_TO_PUBLISH' },
-  checksIntegrateFailedLast: { integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 1 }], expect: r => r.status === 'STOPPED' && /T-A: unit/.test(r.stopped) },
-  checksIntegrateFixedBySeam: { integDrop: ['T-A: unit'], integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 1 }, { name: 'T-A: unit', command: 'bun test a', exit_code: 0 }], expect: r => r.status === 'READY_TO_PUBLISH' },
-  // the owed name over another command is not the owed check; database, lane path and quoting may differ
-  cmdSwappedFile: PAIR('bun test test/a.test.ts', 'bun test test/b.test.ts', false),
-  cmdDroppedFile: PAIR('bun test test/a.test.ts test/b.test.ts', 'bun test test/a.test.ts', false),
-  cmdDroppedFilter: PAIR('bun test test/a.test.ts -t "adds one"', 'bun test test/a.test.ts', false),
-  cmdOtherFilter: PAIR('bun test test/a.test.ts -t adds', 'bun test test/a.test.ts -t drops', false),
-  cmdAddedFilter: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts -t adds', false),
-  cmdNarrowed: PAIR('bun run test:unit', 'bun run test:unit test/a.test.ts', false),
-  cmdOtherRunner: PAIR('bun test test/a.test.ts', 'npx jest test/a.test.ts', false),
-  cmdHidesExit: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts || true', false),
-  cmdPiped: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts | tail -5', false),
-  cmdSummary: PAIR('bun test test/a.test.ts test/b.test.ts', 'bun test <2 named files>', false),
-  cmdFilesTradePlaces: PAIR('bunx eslint src/a.ts && bunx tsx src/b.ts', 'bunx eslint src/b.ts && bunx tsx src/a.ts', false),
-  cmdOtherLane: PAIR("/tools/privtest.sh ab_u1 /lane run 'test/a.test.ts'", '/tools/privtest.sh ab_u1 /repo run test/a.test.ts', false),
-  cmdOtherDb: PAIR("/tools/privtest.sh ab_brief /lane run 'test/a.test.ts'", '/tools/privtest.sh ab_u1_other "/lane" run test/a.test.ts', true),
-  cmdTaskWorktree: PAIR('cd /run/wt/u1-T-A && bun test ./test/a.test.ts', 'cd /lane && bun test test/a.test.ts', true),
-  cmdLanePrefix: PAIR('bun test test/a.test.ts', 'cd "/lane" && bun test /lane/test/a.test.ts 2>&1', true),
-  cmdBracketPath: PAIR("bun test 'src/app/[id]/a.test.tsx'", 'bun test "src/app/[id]/a.test.tsx"', true),
-  cmdResetFirst: PAIR('/tools/privtest.sh ab_u1 $WT run test/a.test.ts', '/tools/privtest.sh ab_u1 /lane reset && /tools/privtest.sh ab_u1 /lane run test/a.test.ts', true),
-  cmdExtraFile: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts test/b.test.ts', true),
-  // a record that proves nothing gets one check-only run of exactly that check; a failure never does
-  cmdRechecked: PAIR('bun test test/a.test.ts', 'bun test <1 file>', true, { recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && c.filter(x => /^recheck/.test(x.label)).length === 1 && /Check only: edit nothing/.test(c.find(x => /^recheck/.test(x.label)).prompt) }),
-  cmdRecheckFails: PAIR('bun test test/a.test.ts', 'bun test <1 file>', false, { recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 1 })) }) }),
-  cmdRecheckMoved: PAIR('bun test test/a.test.ts', 'bun test <1 file>', false, { recheck: owed => ({ start_head: SHA('9'), head: SHA('9'), checks: owed.map(n => ({ ...n, exit_code: 0 })) }) }),
-  cmdRecheckDirty: PAIR('bun test test/a.test.ts', 'bun test <1 file>', false, { recheck: owed => ({ clean: false, checks: owed.map(n => ({ ...n, exit_code: 0 })) }) }),
-  cmdFailureNotRechecked: { integAs: { 'T-A: unit': { command: 'bun test <a>', exit_code: 1 } }, recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }), expect: (r, c) => r.status === 'STOPPED' && /T-A: unit/.test(r.stopped) && !has(c, /^recheck/) },
-  fixCmdSwapped: FIX_AS('bun test test/other.test.ts', false),
-  fixCmdEscalates: FIX_AS('bun test test/other.test.ts', false, { probe: c => has(c, /^esc-Fix/) }),
-  fixCmdSame: FIX_AS("cd /lane && bun test 'test/race.test.ts'", true, { probe: c => !has(c, /^recheck/) }),
-  fixCmdRechecked: FIX_AS('bun test <race file>', true, { recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }), probe: c => c.filter(x => /^recheck/.test(x.label)).length === 1 && !has(c, /^esc-/) }),
-  fixCmdNote: FIX_AS('bun test test/race.test.ts', true, { probe: c => /the same runner with every test path, filter and flag spelled out/.test(c.find(x => /^fix/.test(x.label)).prompt) }),
-  fixSameNameTwoCommands: { // two findings, one check name, two commands: both are owed
-    args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'one', checks: [{ name: 'race', command: 'bun test test/a.test.ts' }] }, { owner: 'T-A', item: 'two', checks: [{ name: 'race', command: 'bun test test/b.test.ts' }] }] },
-    override(L) { if (/^(fix|esc)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: (L.match(/\(l[23] ([^)]+)\)/) || [])[1] || 'haiku', checks: [{ name: 'race', command: 'bun test test/a.test.ts', exit_code: 0 }] } },
-    expect: r => r.status === 'STOPPED' && /missing named check\(s\): race \(2\)/.test(r.stopped),
+  checksEscalationUnproven: {
+    override(L) { if (/^build T-A/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [] } }, damage: on(/^esc-Build/, x => { x.entries[1].exit_code = 1 }),
+    expect: (r, c) => r.status === 'STOPPED' && /wave 1 not DONE: T-A/.test(r.stopped) && !has(c, /^merge wave/),
   },
-  buildCmdLoose: { override(L) { if (/^build T-A/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'typecheck', command: 'tsc', exit_code: 0 }, { name: 'unit', command: 'bun test <a>', exit_code: 0 }] } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-|^recheck/) },
-  checksIntegrateOtherFailed: { integExtra: [{ name: 'lint', command: 'eslint', exit_code: 2 }], expect: r => r.status === 'STOPPED' && /failed check\(s\): lint/.test(r.stopped) },
-  checksIntegrateNone: { args: { prebuilt: 'yes' }, override(L) { if (/^integrate/.test(L)) return { status: 'GREEN', head: SHA('c'), prod_loc: 300, test_loc: 200, linear: true, files: ['src/a.ts'], suite_exit: 0, checks: [] } }, expect: r => r.status === 'STOPPED' && /no check is recorded/.test(r.stopped) },
-  checksMergeWave: { expect: (r, c) => { const p = c.find(x => /^merge wave/.test(x.label)).prompt; return /only those tasks whose merge had a conflict or needed a seam edit/.test(p) && /"task":"T-A","checks":\[\{"name":"typecheck"/.test(p) } },
-  suiteNotRecorded: SUITE({ suite_exit: undefined }),
-  suiteUnexplained: SUITE({ suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }),
-  suiteFailNoFile: SUITE({ suite_exit: 2 }),
-  suiteFailZeroExit: SUITE({ suite_exit: 0, suite_failing: ['test/a.test.ts'] }),
-  suiteFlakyOwnFile: Object.assign(SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0)] }), { files: ['src/a.ts', 'test/a.test.ts'] }),
-  suiteFlakyElsewhere: SUITE_OK(ALONE(APART)),
-  suiteFlakyCoverageMissing: SUITE(ALONE(undefined)),
-  suiteFlakyCoverageUnknown: SUITE(ALONE([{ file: 'test/a.test.ts', evidence: 'could not tell' }])),
-  suiteFlakyCoverageTrue: SUITE(ALONE([{ file: 'test/a.test.ts', covers_changed: true, evidence: 'imports src/a.ts' }])),
-  suiteFlakyCoverageContradicted: SUITE(ALONE(APART.concat([{ file: 'test/a.test.ts', covers_changed: true, evidence: 'mocks src/a.ts' }]))),
-  suiteFlakyCoverageNoReason: SUITE(ALONE([{ file: 'test/a.test.ts', covers_changed: false, evidence: ' ' }])),
-  suiteFlakyCoverageOtherFile: SUITE(ALONE([{ ...APART[0], file: 'test/b.test.ts' }])),
-  suiteFlakyCoverageAsked: { expect: (r, c) => ['suite_flaky_evidence: {file, covers_changed, evidence}', 'vitest list --filesOnly --changed ' + SHA('0'), 'direct and transitive', 'unknown is RED'].every(t => intPrompt(c).includes(t)) },
-  suitePassUnconfirmed: { suite: { suite_failing_complete: undefined }, expect: r => r.status === 'STOPPED' && /not confirmed complete/.test(r.stopped) },
-  suitePassIncomplete: { suite: { suite_failing_complete: false }, expect: r => r.status === 'STOPPED' && /not confirmed complete/.test(r.stopped) },
-  suiteLatePassUnconfirmed: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: { suite_failing_complete: undefined }, expect: r => r.status === 'STOPPED' && /^full suite RED: .*not confirmed complete/.test(r.stopped) },
-  suiteFlakyNoEvidence: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: APART, checks: [ck('alone: test/b.test.ts', 0)] }),
-  suiteFlakyFailedAlone: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0), ck('alone: test/a.test.ts', 1)] }),
-  suiteListIncomplete: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: false, suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0)] }),
-  suiteListUnconfirmed: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: undefined, suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0)] }),
-  suitePreexisting: SUITE_OK(OLD(1, 0)),
-  suitePreexistingOwnFile: Object.assign(SUITE(OLD(1, 0)), { files: ['src/a.ts', 'test/old.test.ts'] }),
-  suitePreexistingPassesAtBase: SUITE(OLD(0, 0)),
-  suitePreexistingNotInBase: SUITE(OLD(1, 128)),
-  suitePreexistingNoExit: SUITE(OLD(undefined, 0)),
-  suitePreexistingNoRun: SUITE(Object.assign(OLD(1, 0), { checks: [ck('in base: test/old.test.ts', 0)] })),
-  suitePreexistingNoExistence: SUITE(Object.assign(OLD(1, 0), { checks: [ck('at base: test/old.test.ts', 1)] })),
-  suitePreexistingOtherFile: SUITE(Object.assign(OLD(1, 0), { checks: [ck('at base: test/old2.test.ts', 1), ck('in base: test/old2.test.ts', 0)] })),
+  checksIntegrateSpec: { expect: (r, c) => { const p = intPrompt(c), s = specOf(p); return s.map(e => e.command).join() === 'bun run typecheck,bun run lint,bun test a,bun run test' && new Set(s.map(e => e.id)).size === s.length && /gstack-check-run --spec "\$D\/spec\.json" --cwd \/lane --out "\$D\/run"/.test(p) } },
+  checksIntegrateOrder: { expect: (r, c) => { const p = intPrompt(c), at = t => p.indexOf(t); return at('codegen step') > 0 && at('codegen step') < at('commit seam fixes via') && at('commit seam fixes via') < at('Size meter') && at('Size meter') < at('PROOF RUN: the last thing') && /Any edit or commit afterwards makes the receipt worthless/.test(p) } },
+  checksIntegrateNoChecks: { args: { ...LITE1, prebuilt: 'yes', waves: [] }, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (/^project checks/.test(L)) return { ...PROJECT, checks: [] } }, expect: r => r.status === 'STOPPED' && /there is no check to prove it/.test(r.stopped) },
+  checksPrebuiltProject: { args: { prebuilt: 'yes', waves: [] }, wt: [], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && count(c, /^project checks/) === 1 && specOf(intPrompt(c)).map(e => e.command).join() === 'bun run typecheck,bun run lint,bun run test' },
+  checksProjectDead: { args: { prebuilt: 'yes', waves: [] }, wt: [], override(L) { if (/^project checks/.test(L)) return null }, expect: r => r.status === 'BLOCKED' && /commands could not be read/.test(r.stopped) },
+  // ---- the receipt is compared by plain equality; each difference alone is no proof ----
+  receiptNone: RED({ damage: on(/^integrate/, x => { x.entries = [] }), why: /no receipt/ }),
+  receiptFailed: RED({ exit: id => (/T-A: unit/.test(id) ? 1 : 0), why: /failed check\(s\): 3 T-A: unit$/ }),
+  receiptMissingEntry: RED({ damage: on(/^integrate/, x => { x.entries.splice(2, 1) }), why: /exactly the commands/ }),
+  receiptExtraEntry: RED({ damage: on(/^integrate/, x => { x.entries.push({ ...x.entries[0], id: 'more' }) }), why: /exactly the commands/ }),
+  receiptOtherId: RED({ damage: on(/^integrate/, x => { x.entries[2].id = 'T-A: unit' }), why: /exactly the commands/ }),
+  receiptHidesExit: RED({ damage: on(/^integrate/, x => { x.entries[2].command += '; echo $?' }), why: /exactly the commands/ }),
+  receiptOtherFile: RED({ damage: on(/^integrate/, x => { x.entries[2].command = 'bun test b' }), why: /exactly the commands/ }),
+  receiptOtherOrder: RED({ damage: on(/^integrate/, x => { x.entries.reverse() }), why: /exactly the commands/ }),
+  receiptOtherTree: RED({ damage: on(/^integrate/, x => { x.cwd = '/repo' }), why: /another worktree/ }),
+  receiptOldHead: RED({ damage: on(/^integrate/, x => { x.head_before = SHA('9') }), why: /not about the head/ }),
+  receiptCommittedDuring: RED({ damage: on(/^integrate/, x => { x.head_after = SHA('9') }), why: /not about the head/ }),
+  receiptOtherHead: RED({ damage: on(/^integrate/, x => { x.head_before = x.head_after = SHA('9') }), why: /not about the head/ }),
+  receiptShortHead: RED({ suite: { head: '2222222' }, damage: on(/^integrate/, x => { x.head_before = x.head_after = '2222222' }), why: /not about the head/ }),
+  receiptDirtyBefore: RED({ damage: on(/^integrate/, x => { x.clean_before = false }), why: /not clean/ }),
+  receiptDirtyAfter: RED({ damage: on(/^integrate/, x => { x.clean_after = false }), why: /not clean/ }),
+  receiptNoExit: RED({ damage: on(/^integrate/, x => { x.entries[2].exit_code = undefined }), why: /lacks an exit code/ }),
+  receiptTextExit: RED({ damage: on(/^integrate/, x => { x.entries[2].exit_code = '0' }), why: /lacks an exit code/ }),
+  // the head that goes to a gate or into a packet is the one the receipt is about
+  headMovedBeforeGate: { override(L) { if (L === 'r1 gate start') return { guard_exit: 0, guard_lines: [], reviewed_sha: SHA('9'), files_since_base: ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }, expect: (r, c) => r.status === 'BLOCKED' && /not at 2{40} the checks passed on/.test(r.stopped) && !has(c, /^r1 seat/) },
+  headMovedAfterP2: { override(L) { if (/r1 consolidate/.test(L)) return Object.assign({}, CONS_CLEAN, { fixes: [{ owner: 'T-A', item: 'rename', severity: 'P2', checks: [] }] }); if (/delta head/.test(L)) return { head: SHA('9'), files: ['src/a.ts'] } }, expect: r => r.status === 'BLOCKED' && /the checks passed on/.test(r.stopped) },
+  headMovedPatch: { args: PATCH, override(L) { if (L === 'PATCH delta files') return { head: SHA('9'), files: ['src/a.ts'] } }, expect: r => r.status === 'BLOCKED' && /the checks passed on/.test(r.stopped) && !r.publish },
+  // ---- commands are location-free: known checkouts become the token, everything else stops the unit at refresh ----
+  placeLane: PLACED('bun test /lane/test/a.test.ts', undefined, 'bun test /lane/test/a.test.ts'),
+  placeTaskWorktree: PLACED('bun test /run/wt/u1-T-A/test/a.test.ts', undefined, 'bun test /lane/test/a.test.ts'),
+  placeRunner: PLACED('/tools/privtest.sh @DB@ @WT@ run test/a.test.ts', DB_ARGS, '/tools/privtest.sh ab_u1 /lane run test/a.test.ts'),
+  placeCd: NOPLACE('cd test && bun test a', /it changes directory/),
+  placeRunDir: NOPLACE('bun test /run/other/a.test.ts', /run or repository path/),
+  placeRepo: NOPLACE('bun test /repo/test/a.test.ts', /run or repository path/),
+  placeOtherTask: NOPLACE('bun test /run/wt/u1-T-A2/a.test.ts', /run or repository path/), // T-A's path is not a prefix match
+  placeEmpty: NOPLACE(' ', /it has no command/),
+  placeLiteralDb: NOPLACE('/tools/privtest.sh ab_u1 @WT@ run test/a.test.ts', /private runner without/, DB_ARGS),
+  placeNoWorktree: NOPLACE('/tools/privtest.sh @DB@ . run test/a.test.ts', /private runner without/, DB_ARGS),
+  placeProject: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, checks: [{ name: 'tc', command: 'cd /x && tsc' }] } } }, expect: r => r.status === 'STOPPED' && /project check "tc": it changes directory/.test(r.stopped) },
+  placeNoSuiteCommand: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, full_suite_command: '' } } }, expect: r => r.status === 'STOPPED' && /full_suite_command: it has no command/.test(r.stopped) },
+  placeNoFileToken: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, test_file_command: 'bun test' } } }, expect: r => r.status === 'STOPPED' && /test_file_command: it lacks @FILE@/.test(r.stopped) },
+  placeBuildFilled: { args: DB_ARGS, override: REFRESHED({ name: 'db', command: '/tools/privtest.sh @DB@ @WT@ run a' }), expect: (r, c) => /\/tools\/privtest\.sh ab_u1_ta \/lane run a/.test(promptOf(c, /^build T-A/)) && !/Named checks: [^\n]*@DB@/.test(promptOf(c, /^build T-A/)) },
+  placeRuleTold: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => [/^refresh/, /^r1 consolidate/].every(re => /runs from the root of any checkout: no cd/.test(promptOf(c, re))) },
+  // ---- fixes: one spec per owner that also holds what earlier owners fixed ----
+  fixUnplaceable: { ...FIXCMD('cd /lane && bun test a'), expect: (r, c) => r.status === 'STOPPED' && /unusable check command\(s\): fix check of T-A "race": it changes directory/.test(r.stopped) && !has(c, /^fix/) },
+  fixReceiptFails: { ...FIXCMD('bun test race'), exit: id => (/race$/.test(id) ? 1 : 0), expect: (r, c) => r.status === 'STOPPED' && has(c, /^esc-Fix/) && /failed check\(s\): \d race/.test(r.stopped) },
+  fixReceiptEscalates: { ...FIXCMD('bun test race'), exit: (id, L) => (/race$/.test(id) && /^fix/.test(L) ? 1 : 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && has(c, /^esc-Fix/) },
+  fixReceiptOtherHead: { ...FIXCMD('bun test race'), damage: on(/^(fix|esc)/, x => { x.head_before = SHA('1') }), expect: r => r.status === 'STOPPED' && /not about the head/.test(r.stopped) },
+  fixSameNameTwoCommands: { // two findings, one check name, two commands: both are in the spec
+    args: { ...PATCH, extraFixes: ['a', 'b'].map(x => ({ owner: 'T-A', item: x, checks: [{ name: 'race', command: `bun test test/${x}.test.ts` }] })) },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && ['a', 'b'].every(x => specOf(promptOf(c, /^fix/)).some(e => e.command === `bun test test/${x}.test.ts`)),
+  },
+  fixLaterOwnerProvesEarlier: {
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'one', severity: 'P1', checks: [{ name: 'one', command: 'bun test one' }] }, { owner: 'T-B', item: 'two', severity: 'P1', checks: [{ name: 'two', command: 'bun test two' }] }) },
+    expect: (r, c) => { const f = c.filter(x => /^fix-r1/.test(x.label)); return r.status === 'READY_TO_PUBLISH' && f.length === 2 && specOf(f[1].prompt).some(e => e.command === 'bun test one') && specOf(f[1].prompt).some(e => e.command === 'bun test two') && !specOf(f[0].prompt).some(e => e.command === 'bun test two') },
+  },
+  // ---- the wave merge: the spec grows by the checks of the tasks it names as conflicted ----
+  mergeNoConflict: { expect: (r, c) => r.status === 'READY_TO_PUBLISH' && specOf(promptOf(c, /^merge wave/)).map(e => e.command).join() === 'bun run typecheck,bun run lint' && /"task":"T-A","entries":\[\{"id":"T-A 1 unit","command":"bun test a"\}\]/.test(promptOf(c, /^merge wave/)) },
+  mergeConflictProven: { conflicts: ['T-A'], expect: r => r.status === 'READY_TO_PUBLISH' },
+  mergeConflictNotRun: { conflicts: ['T-A'], damage: on(/^merge wave/, x => { x.entries.pop() }), expect: (r, c) => r.status === 'STOPPED' && /wave 1 merge RED: .*exactly the commands/.test(r.stopped) && !has(c, /^integrate/) },
+  mergeConflictFails: { conflicts: ['T-A'], exit: (id, L) => (/^merge/.test(L) && id === 'T-A 1 unit' ? 1 : 0), expect: r => r.status === 'STOPPED' && /wave 1 merge RED: failed check\(s\): T-A 1 unit/.test(r.stopped) },
+  mergeOtherHead: { damage: on(/^merge wave/, x => { x.head_after = SHA('9') }), expect: r => r.status === 'STOPPED' && /wave 1 merge RED: .*not about the head/.test(r.stopped) },
+  // a deferred finding keeps the tier of the task that owns it
+  hardeningOwnerTier: {
+    args: { waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }, { id: 'T-B', impl: 'codex', tier: 'T2' }, { id: 'T-C', impl: 'codex', tier: 'T3' }]] }, wt: ['T-B', 'T-C'],
+    override(L) { if (/consolidate/.test(L)) return { ...CONS_CLEAN, deferred_p2: ['T-A', 'T-B', 'T-C', 'integration'].map(owner => ({ finding: `f-${owner}`, owner })) } },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && [['T-A', 'T1'], ['T-B', 'T2'], ['T-C', 'T3'], ['integration', 'T1']].every(([o, t]) => new RegExp(`"finding":"f-${o}"[^}]*"owner_tier":"${t}"`).test(promptOf(c, /hardening rows/))),
+  },
+  // ---- a red full suite: the script orders the runs that could explain it ----
+  suiteRedOther: RED({ suite: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1, '3 T-A: unit': 1 }), why: /failed check\(s\): 3 T-A: unit/ }), // the suite entry excuses nothing else
+  suiteFailNoFile: RED({ exit: codes({ 'full suite': 2 }), why: /no failing file is named/ }),
+  suiteFailZeroExit: RED({ suite: { suite_failing: REDFILE }, why: /exited 0 but/ }),
+  suiteFlakyOwnFile: RED({ ...FLAKY(APART), files: ['src/a.ts', 'test/a.test.ts'], why: /this unit changed/ }),
+  suiteFlakyElsewhere: PASSES(FLAKY(APART)),
+  suiteFlakyCoverageMissing: RED(FLAKY(undefined)),
+  suiteFlakyCoverageUnknown: RED(FLAKY([{ file: 'test/a.test.ts', evidence: 'could not tell' }])),
+  suiteFlakyCoverageTrue: RED(FLAKY([{ file: 'test/a.test.ts', covers_changed: true, evidence: 'imports src/a.ts' }])),
+  suiteFlakyCoverageContradicted: RED(FLAKY(APART.concat([{ file: 'test/a.test.ts', covers_changed: true, evidence: 'mocks src/a.ts' }]))),
+  suiteFlakyCoverageNoReason: RED(FLAKY([{ file: 'test/a.test.ts', covers_changed: false, evidence: ' ' }])),
+  suiteFlakyCoverageOtherFile: RED(FLAKY([{ ...APART[0], file: 'test/b.test.ts' }])),
+  suiteFlakySpec: { ...FLAKY(APART), expect: (r, c) => { const p = promptOf(c, /^proof alone/); return JSON.stringify(specOf(p)) === JSON.stringify([{ id: 'alone: test/a.test.ts', command: "bun test 'test/a.test.ts'" }]) && cwdOf(p) === '/lane' && ['{file, covers_changed, evidence}', 'vitest list --filesOnly --changed ' + SHA('0'), 'direct and transitive', 'unknown is RED'].every(t => p.includes(t)) && !has(c, /^proof base/) } },
+  suiteFlakyOtherHead: RED({ ...FLAKY(APART), damage: on(/^proof alone/, x => { x.head_before = SHA('9') }), why: /could not be run alone: .*not about the head/ }),
+  suiteFlakyOtherFileRun: RED({ ...FLAKY(APART), damage: on(/^proof alone/, x => { x.entries[0].command = "bun test 'test/b.test.ts'" }), why: /could not be run alone: .*exactly the commands/ }),
+  suitePassUnconfirmed: RED({ suite: { suite_failing_complete: undefined }, why: /not confirmed complete/ }),
+  suitePassIncomplete: RED({ suite: { suite_failing_complete: false }, why: /not confirmed complete/ }),
+  suiteListIncomplete: RED({ ...FLAKY(APART), suite: { suite_failing: REDFILE, suite_failing_complete: false }, why: /not confirmed complete/ }),
+  suiteTooMany: RED({ suite: { suite_failing: Array.from({ length: 21 }, (_, i) => `test/f${i}.test.ts`) }, exit: codes({ 'full suite': 1 }), why: /not explained one by one/ }),
+  suiteTokenPath: RED({ suite: { suite_failing: [TOK_PATH] }, exit: codes({ 'full suite': 1 }), secrets: [TOK], why: /credential-shaped name\): <path:/ }),
+  suitePreexisting: PASSES(OLD(1, 0)),
+  suitePreexistingSpec: { ...OLD(1, 0), expect: (r, c) => { const p = promptOf(c, /^proof base/); return JSON.stringify(specOf(p)) === JSON.stringify([{ id: 'in base: test/a.test.ts', command: `git cat-file -e '${SHA('0')}:test/a.test.ts'` }, { id: 'at base: test/a.test.ts', command: "bun test 'test/a.test.ts'" }]) && cwdOf(p) === '/run/wt/u1-suite-base' && p.includes(`worktree add --run-dir /run --task u1-suite-base --base ${SHA('0')} --detach`) } },
+  suitePreexistingPrivtest: { args: DB_ARGS, ...OLD(1, 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^proof alone/, /^alone/).command === "/tools/privtest.sh ab_u1_rerun /lane run 'test/a.test.ts'" && entryOf(c, /^proof base/, /^at base/).command === "/tools/privtest.sh ab_u1_base /run/wt/u1-suite-base run 'test/a.test.ts'" },
+  suitePreexistingPassesAtBase: RED({ ...OLD(0, 0), why: /failure\(s\) of this unit/ }),
+  suitePreexistingNotInBase: RED({ ...OLD(1, 128), why: /failure\(s\) of this unit/ }),
+  suitePreexistingNeverRan: RED({ ...OLD(127, 0), why: /failure\(s\) of this unit/ }),
+  suitePreexistingInLane: RED({ ...OLD(1, 0), damage: on(/^proof base/, x => { x.cwd = '/lane' }), why: /could not be run at the base: .*another worktree/ }),
+  suitePreexistingAtHead: RED({ ...OLD(1, 0), damage: on(/^proof base/, x => { x.head_before = x.head_after = SHA('2') }), why: /could not be run at the base: .*not about the head/ }),
+  suiteProofDead: RED({ ...FLAKY(APART), override(L) { if (/^proof alone/.test(L)) return null }, why: /could not be run alone/ }),
   // ---- a LITE unit that becomes FULL after Integrate still gets its one full-suite run ----
-  suiteLateLoc: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && c.indexOf(late(c)[0]) < c.findIndex(x => /^r1 /.test(x.label)) },
-  suiteLateLocMovedHead: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: { head: SHA('9') }, expect: (r, c) => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) && !has(c, /^r1 /) },
-  suiteLateSensitive: { args: LITE1, wt: [], prod: 100, files: ['prisma/schema.prisma'], suite: { suite_exit: undefined }, late: { suite_exit: 1, suite_failing: ['test/a.test.ts'], suite_failing_complete: true }, expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /^r1 /) },
-  suiteLateGate: Object.assign(LATE_GATE({}), { expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && /it must be [0-9a-f]{40}/.test(late(c)[0].prompt) && c.indexOf(late(c)[0]) > c.findLastIndex(x => /^r\d+ consolidate/.test(x.label)) }),
-  suiteLateGateRed: Object.assign(LATE_GATE({ suite_exit: 1, suite_failing: ['test/a.test.ts'], suite_failing_complete: true }), { expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /\/ship prepare|^push|ledger/) }),
-  suiteLateGateMovedHead: Object.assign(LATE_GATE({ head: SHA('9') }), { expect: (r, c) => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) && !has(c, /\/ship prepare|ledger/) }),
-  suiteLateGateOtherHead: Object.assign(LATE_GATE({ start_head: SHA('9'), head: SHA('9') }), { expect: r => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) }),
-  suiteLateGateDirty: Object.assign(LATE_GATE({ clean: false }), { expect: r => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) }),
-  suiteLateGateNoFiles: Object.assign(LATE_GATE({ files: [] }), { expect: r => r.status === 'BLOCKED' && /no changed files/.test(r.stopped) }),
-  suiteLateGateDead: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1; if (/^full suite/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && /full-suite run failed/.test(r.stopped) && !has(c, /\/ship prepare/) },
+  suiteLateLoc: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && specOf(late(c)[0].prompt).map(e => e.id).join() === 'full suite' && c.indexOf(late(c)[0]) < c.findIndex(x => /^r1 /.test(x.label)) },
+  suiteLateLocMovedHead: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], damage: on(/^full suite/, x => { x.head_after = SHA('9') }), expect: (r, c) => r.status === 'BLOCKED' && /proves nothing: .*not about the head/.test(r.stopped) && !has(c, /^r1 /) },
+  suiteLateSensitive: { args: LITE1, wt: [], prod: 100, files: ['prisma/schema.prisma'], exit: codes({ 'full suite': 1 }), late: { suite_failing: REDFILE }, expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /^r1 /) },
+  suiteLatePassUnconfirmed: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], late: { suite_failing_complete: undefined }, expect: r => r.status === 'STOPPED' && /^full suite RED: .*not confirmed complete/.test(r.stopped) },
+  suiteLateGate: { ...LATE_GATE({}), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && c.indexOf(late(c)[0]) > c.findLastIndex(x => /^r\d+ consolidate/.test(x.label)) },
+  suiteLateGateRed: { ...LATE_GATE({ late: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }) }), expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /\/ship prepare|^push|ledger/) },
+  suiteLateGateOtherHead: { ...LATE_GATE({ damage: on(/^full suite/, x => { x.head_before = x.head_after = SHA('9') }) }), expect: (r, c) => r.status === 'BLOCKED' && /not about the head/.test(r.stopped) && !has(c, /\/ship prepare|ledger/) },
+  suiteLateGateDirty: { ...LATE_GATE({ damage: on(/^full suite/, x => { x.clean_after = false }) }), expect: r => r.status === 'BLOCKED' && /not clean/.test(r.stopped) },
+  suiteLateGateNoFiles: { ...LATE_GATE({ late: { files: [] } }), expect: r => r.status === 'BLOCKED' && /no changed files/.test(r.stopped) },
+  suiteLateGateDead: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (/r1 consolidate/.test(L)) return CONS_P1; if (/^full suite/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && /full-suite run failed/.test(r.stopped) && !has(c, /\/ship prepare/) },
   suiteNeverTwice: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 0 },
-  suiteLiteStaysLite: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && late(c).length === 0 },
-  suiteBadPath: { suite: { suite_exit: 1, suite_failing: ['../x.test.ts'] }, expect: r => r.status === 'BLOCKED' && /invalid_path:suite_failing/.test(r.stopped) },
+  suiteBadPath: { suite: { suite_failing: ['../x.test.ts'] }, exit: codes({ 'full suite': 1 }), expect: r => r.status === 'BLOCKED' && /invalid_path:suite_failing/.test(r.stopped) },
   waveBaseStateFail: { override(L) { if (/^state: Build wave 1/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^build/) },
 }
 
@@ -1107,7 +1146,7 @@ function urlLeaks(ctx, calls, res) {
   return out
 }
 
-export { scenarios }
+export { scenarios, receiptOf }
 // genericOnly: ignore the scenario's own secrets and expect(); ok = no crash and no GENERIC leak (negative controls)
 export async function runScenario(name, scriptPath = DEFAULT_SCRIPT, { genericOnly = false } = {}) {
   const sc = scenarios[name]

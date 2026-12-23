@@ -26,8 +26,8 @@
       "source_start_line": 32,
       "source_sha256": "c1c7f0bd93df51f9a16433770da963fa131c2c9f073af4f2d5aaff52617527fd",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "af3d3ed06925b199df52bd76a076a9bc4334d769d4cf8b64fec3f161d70d100b",
-      "change": "G1: remove inline meter permission; explicitly permit contracted host executor chores/checks. Authorize Read only for installed skill instructions and required review checklist; source inspection, judgment, edits and conflict resolution remain delegated. Top-level Bash list adds gstack-lane scan and the named commands of the publish procedure."
+      "target_sha256": "ccadcc32fcda956c2f27b8eeb9ec4bece3fef089031d1d45bf484a2385c55553",
+      "change": "G1: remove inline meter permission; explicitly permit contracted host executor chores/checks. Authorize Read only for installed skill instructions and required review checklist; source inspection, judgment, edits and conflict resolution remain delegated. Top-level Bash list adds gstack-lane scan and the named commands of the publish procedure. Round two: what the session may edit and run during publish."
     },
     {
       "id": "round1-2",
@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "abd147a6111ae04d9ed194c1a5dcf09c59aefcd0575a04094cc0f7920b31641d",
-      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes. Build wrappers no longer repeat the coder's passing checks; Integrate re-runs every named check. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). States how a check must match the owed command once nothing re-runs it, and the single check-only run."
+      "target_sha256": "f4862facddf4a891a16b74c952856355f40d32641d8471f14caeaa8c3e9c5ba5",
+      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes. Build wrappers no longer repeat the coder's passing checks; Integrate re-runs every named check. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). States how a check must match the owed command once nothing re-runs it, and the single check-only run. Round two: checks after Build are proven by gstack-check-run receipts of location-free commands."
     },
     {
       "id": "round1-6",
@@ -80,8 +80,8 @@
       "source_start_line": 610,
       "source_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "862c83fbf67aaf439fe403817c016dd686aa1ef618021f6e10f594eb47eb1086",
-      "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI. Packet values are pasted as plain words or single-quoted (pr_title_sh). Late documentation edits are limited to hand-written prose (anything else blocks the packet), and an existing PR gets the scanned title and body before the push."
+      "target_sha256": "28da2e67cb8c15f77b5ec92bf0f593b61b41d4dbdbf2f54e41a0f5ebab9fba22",
+      "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI. Packet values are pasted as plain words or single-quoted (pr_title_sh). Late documentation edits are limited to hand-written prose (anything else blocks the packet), and an existing PR gets the scanned title and body before the push. Round two: literal redaction commands, finish-scan-hash-publish order, default branch from the packet, single-quoted docs message, resume by remote ref."
     },
     {
       "id": "round1-8",
@@ -107,8 +107,8 @@
       "source_start_line": 757,
       "source_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
       "target": "sections/workflow-reference.md.tmpl",
-      "target_sha256": "89263aabdca5cf2e760c23b01197d45d2c2620c49504cf1f1c97871e2e7bfce5",
-      "change": "The dispatch model selector adds claude-opus-5-6 and marks claude-opus-5-5 as explicit override only. The launch arguments gain suiteShards. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). checks[] source field; shipAttempt removed."
+      "target_sha256": "5aa65572828fb73f0a771b37c534349c4ab6ac72dfbd073cca1616d6d1b36e38",
+      "change": "The dispatch model selector adds claude-opus-5-6 and marks claude-opus-5-5 as explicit override only. The launch arguments gain suiteShards. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). checks[] source field; shipAttempt removed. Round two: base_branch in the packet, location-free extraFixes checks."
     }
   ]
 }

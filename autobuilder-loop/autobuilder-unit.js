@@ -76,7 +76,7 @@ export const meta = {
 //   shipModel          model for the /ship dispatches (default: haiku max with the skip list, else claude-opus-5-6)
 //   deltaModel         first model of the one-Claude-seat scoped delta review (default: synthesis chain)
 //   extraFixes         [{owner, item, severity?, checks?:[{name, command}]}] operator-ordered fixes (PATCH: the fixes
-//                      to apply); `checks` = the targeted tests / typecheck the fix must pass (enforced via checks[]);
+//                      to apply); `checks` = the targeted tests the fix must pass, as location-free commands (CHECK_RULE);
 //                      an owner that is not a task of `waves` must carry `tier` (T0-T3; optional impl/model) or PATCH stops
 //   extraFixRound      the gate round whose fix list extraFixes join
 //   mergeNotes         extra text for the wave-merge agent
@@ -286,42 +286,10 @@ const synChain = first => uniq([first].concat(SYN_CHAIN))
 
 // ---------- shared prompt fragments -------------------------------------------------------------------
 const PRIV = (db, wt) => opt(A.privtest, p => ` DB-backed tests run on a private database via ${p} ${db} ${wt} reset|run <files> (each file single-quoted; your own database; never another agent's).`)
-// The unit's ONE full-suite run (Integrate). Its result comes back in the suite_* fields, which suiteGap() checks.
-function suiteText(d) {
-  const dir = `${RUN}/attempts/${U}-suite`
-  const run = has(A.privtest)
-    ? `the FULL test suite exactly once, sharded on private databases: ODIR=${dir}/$(date -u +%Y%m%dT%H%M%SZ)-$$; ${SK}/bin/gstack-suite-shards run --runner ${A.privtest} --db-prefix ${DB}_full --worktree ${LANE} --shards ${SHARDS} --out "$ODIR". It can outlast one Bash call: start it once in the background, then poll for "$ODIR/result.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. result.json is one JSON object; only ok:true is a pass. suite_failing_complete = its failing_files_complete, copied as it is: false means something failed without naming a file (a crash, a hook, an unhandled error), which is RED`
-    : `the FULL test suite exactly once, with the project's own full-suite command${d.kind ? ` (${d.covered[0].command})` : ''}. suite_failing_complete = true only when the output attributes every failure to a file you list (a crash, a hook failure or an unhandled error outside a file = false, which is RED)`
-  const again = has(A.privtest) ? `${A.privtest} ${DB}_rerun ${LANE} run <the failed files, each single-quoted>` : 'the project\'s test runner on the failed files'
-  return `${run}. Run it last, on the committed HEAD with a clean tree. Record it in checks[] as "full suite" and set suite_exit to its exit code; suite_failing_complete is always set (a pass in which nothing errored = true). If it fails: re-run ONLY the failed files (${again}), one command per file and never the whole suite, record each in checks[] as exactly "alone: <file>", list every failed file in suite_failing (repo-relative path) and report both results in notes. A failed file that passes alone goes in suite_flaky and is named FLAKY in notes; it still makes the unit RED when this unit's diff touches that test or the code it covers. So give each one an entry in suite_flaky_evidence: {file, covers_changed, evidence}. covers_changed = does the test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED. A failure counts as pre-existing only with proof, and never for a file this unit changed: for each such file record in checks[] exactly "in base: <file>" (git -C ${LANE} cat-file -e '${BASE}:<file>') and exactly "at base: <file>", that file run on its own at ${BASE} in a detached worktree (${GL} worktree add --run-dir ${RUN} --task ${safe(`${U}-suite-base`)} --base ${BASE} --detach --repo ${REPO}; worktree rm it afterwards) and list it in suite_preexisting only when it exists there and fails there too. Every other failed file is RED.${d.covered.length ? ` The briefs ask for the full suite as ${J(d.covered)}: this one run satisfies them.` : ''}${d.apart.length ? ` The briefs also ask for these whole-suite commands of another configuration, which this run does not cover. Run each once as well and record it under exactly the name given here: ${J(d.apart)}. ${CMD_NOTE}` : ''}`
-}
-// '' when the reported full-suite run supports GREEN, else the reason it does not (fail closed)
-function suiteGap(r, kind) {
-  if (!Number.isInteger(r.suite_exit)) return 'the envelope records no full-suite run (suite_exit)'
-  const rec = arr(r.checks).filter(c => c && c.name === 'full suite')
-  if (!rec.length || rec.some(c => c.exit_code !== r.suite_exit)) return 'checks[] does not record the full-suite run with the same exit code'
-  if (kind && !rec.some(c => suiteKind(c.command) === kind)) return 'the "full suite" entry is not the suite command the briefs ask for'
-  if (r.suite_failing_complete !== true) return 'the list of full-suite failures is not confirmed complete (suite_failing_complete)'
-  const failing = arr(r.suite_failing), flaky = arr(r.suite_flaky), old = arr(r.suite_preexisting)
-  if (r.suite_exit === 0 && !failing.length) return ''
-  if (!failing.length) return `the full suite exited ${r.suite_exit} and no failing file is named`
-  const own = failing.filter(f => arr(r.files).includes(f))
-  if (own.length) return `failed test file(s) this unit changed: ${showPaths(own)}`
-  // the excuses need their evidence: at least one check of exactly this name, and every one with the expected result
-  const ran = (name, ok) => { const cs = arr(r.checks).filter(c => c && c.name === name); return cs.length > 0 && cs.every(c => Number.isInteger(c.exit_code) && (c.exit_code === 0) === ok) }
-  // and a flaky file must be shown not to cover what this unit changed
-  const unrelated = f => { const ev = arr(r.suite_flaky_evidence).filter(e => e && e.file === f); return ev.length > 0 && ev.every(e => e.covers_changed === false && String(e.evidence || '').trim() !== '') }
-  const open = failing.filter(f => !(flaky.includes(f) && ran(`alone: ${f}`, true) && unrelated(f)) && !(old.includes(f) && ran(`in base: ${f}`, true) && ran(`at base: ${f}`, false)))
-  return open.length ? `full-suite failure(s) without an explanation and its evidence: ${showPaths(open)}` : ''
-}
-// Repeats are for proof, not for progress: once while building, 5x where nothing re-checks afterwards (Integrate, fixes).
-const CONC = ph => (ph === 'Build'
-  ? 'Multi-connection / concurrency suites the briefs name run once here (Integrate repeats them 5x); a failure is a failure.'
-  : 'Multi-connection / concurrency suites the briefs name run 5x; one flake is a failure.')
-// The full suite runs once per unit, at Integrate. A brief may still name it: the script moves such a check there.
-const NO_SUITE = ph => (ph === 'Build'
-  ? 'Do not run the whole test suite here, even where a brief names it: Integrate runs it once for the unit.'
-  : 'Do not run the whole test suite: CI on the PR is the wide check after a fix.')
+// Build runs a concurrency suite once and never the whole suite. After Build both belong to the proof run (proofText).
+const BUILD_RULE = 'Multi-connection / concurrency suites the briefs name run once here (Integrate repeats them 5x); a failure is a failure. Do not run the whole test suite here, even where a brief names it: Integrate runs it once for the unit.'
+const PROOF_RULE = 'Do not run the whole test suite unless the PROOF RUN holds it: CI on the PR is the wide check after a fix.'
+const runRule = job => (job.spec ? PROOF_RULE : BUILD_RULE)
 // A command that is the WHOLE suite and nothing else. Anchored and closed: a file, a filter (-t, --project, --shard), a
 // pipe, a second command or any unknown flag means "not obviously the full suite", so a targeted check is never dropped.
 const SUITE_CMD_RE = new RegExp('^(?:CI=(?:1|true) )?(?:'
@@ -330,8 +298,7 @@ const SUITE_CMD_RE = new RegExp('^(?:CI=(?:1|true) )?(?:'
   + ')(?: --(?= -)| --?(?:run|ci|silent|quiet|q|verbose|v|coverage|no-coverage|bail|runInBand))*$')
 function isFullSuite(c) {
   if (c && c.scope === 'full_suite') return true
-  let cmd = String((c && c.command) || '').trim().replace(/\s+/g, ' ')
-  if (cmd.startsWith(`cd ${LANE} && `)) cmd = cmd.slice(`cd ${LANE} && `.length)
+  const cmd = String((c && c.command) || '').trim().replace(/\s+/g, ' ')
   if (has(A.privtest) && cmd.startsWith(`${A.privtest} `)) return /^\S+ \S+ (?:run|shards \d)$/.test(cmd.slice(String(A.privtest).length + 1))
   return SUITE_CMD_RE.test(cmd)
 }
@@ -416,25 +383,28 @@ const DOCKER_DEFAULT = 'Build and start the project\'s compose stack from the la
 const STR = { type: 'string' }
 const STRS = { type: 'array', items: STR }
 const CHECKS = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, exit_code: { type: 'number' }, source: { type: 'string', enum: ['coder', 'wrapper'] } }, required: ['name', 'command', 'exit_code'] } } // retro-2026-10-19 item 12; source: who ran it on a CLI lane
-const ENV = { type: 'object', properties: { status: STR, head: STR, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
+// bin/gstack-check-run's receipt.json, copied by the agent that ran it (receiptGap)
+const RECEIPT = { type: 'object', properties: { cwd: STR, head_before: STR, head_after: STR, clean_before: { type: 'boolean' }, clean_after: { type: 'boolean' }, entries: { type: 'array', items: { type: 'object', properties: { id: STR, command: STR, exit_code: { type: 'integer' }, seconds: { type: 'number' }, log: STR }, required: ['id', 'command', 'exit_code'] } } }, required: ['cwd', 'head_before', 'head_after', 'clean_before', 'clean_after', 'entries'] }
+const ENV = { type: 'object', properties: { status: STR, head: STR, receipt: RECEIPT, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
-const SUITE_PROPS = { suite_exit: { type: 'integer' }, suite_failing: STRS, suite_failing_complete: { type: 'boolean' }, suite_flaky: STRS, suite_flaky_evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, suite_preexisting: STRS }
-const SUITE = { type: 'object', properties: Object.assign({ start_head: STR, head: STR, clean: { type: 'boolean' }, files: STRS, checks: CHECKS, notes: STR }, SUITE_PROPS), required: ['start_head', 'head', 'clean', 'files', 'checks', 'suite_exit', 'suite_failing_complete'] }
-const RECHECK = { type: 'object', properties: { start_head: STR, head: STR, clean: { type: 'boolean' }, checks: CHECKS, notes: STR }, required: ['start_head', 'head', 'clean', 'checks'] }
-const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, ...SUITE_PROPS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
+const SUITE_PROPS = { suite_failing: STRS, suite_failing_complete: { type: 'boolean' } }
+const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt', 'suite_failing_complete'] }
+const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, notes: STR }, required: ['receipt'] }
+const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['status', 'head', 'prod_loc', 'test_loc', 'linear', 'files', 'receipt'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
-const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR }, required: ['name', 'command'] } }
-const NAMED_SCOPED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, scope: { type: 'string', enum: ['targeted', 'full_suite'] } }, required: ['name', 'command'] } } // no scope = targeted
+// scope: full_suite = the whole suite (absent = targeted); concurrency: a multi-connection / race suite, repeated 5x as proof
+const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, scope: { type: 'string', enum: ['targeted', 'full_suite'] }, concurrency: { type: 'boolean' } }, required: ['name', 'command'] } }
+const PROJECT = { type: 'object', properties: { checks: NAMED, full_suite_command: STR, test_file_command: STR }, required: ['checks', 'full_suite_command', 'test_file_command'] }
 const FIX_ITEM = { type: 'object', properties: { owner: { type: 'string', enum: OWNERS }, item: STR, severity: { type: 'string', enum: ['P1', 'P2'] }, mutants: STRS, files: STRS, checks: NAMED }, required: ['owner', 'item', 'severity', 'checks'] }
 const DEFER_ITEM = { type: 'object', properties: { finding: STR, files: STRS, owner: STR, target: STR, cost_if_wrong: STR }, required: ['finding'] }
 // retro-2026-10-19 item 9: CONS carries members_present and the CLEAN|DEGRADED|FAIL|BLOCKED verdict enum
 const CONS = { type: 'object', properties: { verdict: { type: 'string', enum: ['CLEAN', 'DEGRADED', 'FAIL', 'BLOCKED'] }, members_present: { type: 'object', properties: { seat_c: STR, seat_x: STR, docker: STR, mutation: STR }, required: ['seat_c', 'seat_x'] }, p1: STRS, fixes: { type: 'array', items: FIX_ITEM }, deferred_p2: { type: 'array', items: DEFER_ITEM }, invalidates: { type: 'array', items: { type: 'string', enum: ['seat_c', 'seat_x', 'docker', 'mutation'] } }, member_downgrades: { type: 'array', items: { type: 'object', properties: { member: { type: 'string', enum: ['docker', 'mutation'] }, reason: STR }, required: ['member', 'reason'] } }, new_p1: { type: 'boolean' }, re_raises: { type: 'number' }, rulings_written: { type: 'number' }, members: STR }, required: ['verdict', 'members_present', 'p1', 'fixes', 'deferred_p2', 'members'] }
 const DC = { type: 'object', properties: { verdict: { type: 'string', enum: ['CLEAN', 'FAIL'] }, p1: STRS, doc_fixes: STRS, members: STR, checks: CHECKS }, required: ['verdict', 'p1', 'doc_fixes', 'members'] }
 const DR = { type: 'object', properties: { verdict: { type: 'string', enum: ['PASS', 'FAIL'] }, reviewed_sha: STR, p1: STRS, p2: STRS, fixes: { type: 'array', items: FIX_ITEM }, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' } }, required: ['name', 'killed'] } }, notes: STR }, required: ['verdict', 'p1'] }
-const REFRESH = { type: 'object', properties: { status: { type: 'string', enum: ['READY', 'BLOCKED'] }, disjoint: { type: 'boolean' }, baseline: { type: 'string', enum: ['GREEN', 'RED', 'UNKNOWN'] }, edits: STRS, open_issues: STRS, tasks: { type: 'array', items: { type: 'object', properties: { id: STR, named_checks: NAMED_SCOPED, mutation_targets: STRS }, required: ['id', 'named_checks'] } } }, required: ['status', 'tasks'] }
+const REFRESH = { type: 'object', properties: { status: { type: 'string', enum: ['READY', 'BLOCKED'] }, disjoint: { type: 'boolean' }, baseline: { type: 'string', enum: ['GREEN', 'RED', 'UNKNOWN'] }, edits: STRS, open_issues: STRS, tasks: { type: 'array', items: { type: 'object', properties: { id: STR, named_checks: NAMED, mutation_targets: STRS }, required: ['id', 'named_checks'] } }, project: PROJECT }, required: ['status', 'tasks', 'project'] }
 const WB = { type: 'object', properties: { head: STR, worktrees: { type: 'array', items: { type: 'object', properties: { task: STR, path: STR, branch: STR, base_sha: STR }, required: ['task', 'path', 'branch', 'base_sha'] } } }, required: ['head', 'worktrees'] }
-const MERGE = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, notes: STR }, required: ['status'] }
+const MERGE = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, conflicts: STRS, receipt: RECEIPT, notes: STR }, required: ['status', 'head', 'conflicts', 'receipt'] }
 const GS = { type: 'object', properties: { guard_exit: { type: 'number' }, guard_lines: STRS, reviewed_sha: STR, files_since_base: STRS, files_since_prev: STRS, rulings: { type: 'number' } }, required: ['guard_exit', 'guard_lines', 'reviewed_sha', 'files_since_base', 'files_since_prev'] }
 const FILES = { type: 'object', properties: { head: STR, files: STRS, snap_tree: STR }, required: ['head', 'files'] }
 const METERS = { type: 'object', properties: { prod_loc: { type: 'number' }, test_loc: { type: 'number' }, line: STR }, required: ['prod_loc', 'test_loc'] }
@@ -536,8 +506,7 @@ const ID_MAP_KEYS = new Set(['prs']) // objects keyed by a unit directory (safe(
 const ID_MAPKEY_RE = /^[A-Za-z0-9._-]{1,60}$/
 // OUTPUT (ids=true): a repo-path list under a path key shows a credential-shaped path as <path:ID> (round 23: never the
 // scrubbed config/<token>.ts form, which still names its structure)
-const SUITE_PATHS = ['suite_failing', 'suite_flaky', 'suite_preexisting']
-const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'].concat(SUITE_PATHS))
+const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'].concat('suite_failing'))
 function scrubDeep(x, seen = new WeakSet(), ids = false, key = '') {
   if (ids && OUT_PATH_KEYS.has(key) && Array.isArray(x)) x = x.map(v => typeof v === 'string' && pathSecret(v) ? `<path:${pathId(v)}>` : v)
   if (typeof x === 'string') return ids && ID_KEYS.has(key) && ID_VAL_RE.test(x) ? x : scrubText(x)
@@ -561,7 +530,7 @@ const strictSchema = s => s === IDL || s === LINE
 // scrubber would rewrite config/sk-<...>.ts or a user:pass@host-shaped path before the classifier sees it); like strict-
 // schema data they are kept verbatim and validated against PATH_OK by the consumer, which BLOCKs on a failure
 // (invalid_path:<field>, the value never echoed). Every other field of these envelopes is scrubbed as usual.
-const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files'].concat(SUITE_PATHS)], [SUITE, ['files'].concat(SUITE_PATHS)]])
+const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files', 'suite_failing']], [SUITE, ['files', 'suite_failing']]])
 // Logical requests include Workflow replay: these are NOT billable-call or token counters.
 // Only string lengths/counts persist. No prompts, reports, paths or provider credentials.
 const measurement = { version: 1, logical_dispatches: 0, prompt_chars: 0, response_chars: 0, null_results: 0, thrown_calls: 0, by_model: {}, by_phase: {} }
@@ -707,210 +676,152 @@ async function finish(res0) {
   return out
 }
 
-// ---------- is this recorded command the owed check? --------------------------------------------------
-// A check counts under its owed name only when the command still runs the same thing. What may differ between the brief and
-// the run is where it ran: the private database, the lane path (or its placeholder), quoting, output redirections and
-// harmless environment. A dropped or swapped file, another runner, an extra filter or a summary ("<8 files>") is no evidence.
-const TEST_FILE_RE = /^[^-].*(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.(?:go|py|rb)|(?:^|\/)test_[^/]*\.py)$/
-const NEUTRAL_ENV_RE = /^(?:CI|NO_COLOR|FORCE_COLOR|GITHUB_ACTIONS|AI_AGENT|CLAUDECODE|NEXT_TELEMETRY_DISABLED|TEST_DB_DISPOSABLE|DIRECT_URL|(?:[A-Z]+_)*DATABASE_URL|PG[A-Z]+|AUTH_SECRET|AUTH_URL)$/
-const ROOT_WORD_RE = /^(?:\$\{?(?:WT|LANE|CWD|PWD|WORKTREE)\}?|WT|\u0001(?:wt|cwd|lane|worktree|task worktree|your worktree)\u0002|\.)$/i
-// shell words, quotes removed; operators as {op}; redirections dropped; \u0001name\u0002 = a <placeholder>. null = unreadable
-function shellWords(cmd) {
-  const s = String(cmd || '').replace(/\$\(pwd\)/g, '$PWD').replace(/<([A-Za-z0-9][^<>|&;]*)>/g, '\u0001$1\u0002'), out = []
-  let cur = null, quote = '', drop = false, hold = false
-  const end = () => { if (cur !== null) { if (!drop) out.push(cur); drop = false; cur = null } }
-  for (let i = 0; i < s.length; i++) {
-    const ch = s[i]
-    if (quote) { if (ch === quote) quote = ''; else if (ch === '\\' && quote === '"' && /["\\$`]/.test(s[i + 1] || '')) cur += s[++i]; else cur += ch; continue }
-    if (ch === '\u0001') hold = true
-    if (hold) { cur = (cur === null ? '' : cur) + ch; if (ch === '\u0002') hold = false; continue }
-    if (ch === "'" || ch === '"') { quote = ch; if (cur === null) cur = ''; continue }
-    if (ch === '\\') { if (s[i + 1] === '\n') { i++; continue } cur = (cur === null ? '' : cur) + (s[++i] || ''); continue }
-    if (ch === '>' || ch === '<' || (ch === '&' && s[i + 1] === '>')) {
-      if (cur !== null && !/^\d$/.test(cur)) end(); else cur = null
-      while (/[<>&]/.test(s[i + 1] || '')) i++
-      drop = true; continue
-    }
-    if (/[;|&()\n]/.test(ch)) { end(); const two = (ch === '&' || ch === '|') && s[i + 1] === ch; if (two) i++; out.push({ op: ch === '\n' ? ';' : two ? ch + ch : ch }); continue }
-    if (/\s/.test(ch)) { end(); continue }
-    if (ch === '#' && cur === null) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue }
-    cur = (cur === null ? '' : cur) + ch
+// ---------- checks: one spec per run, proven by one receipt ---------------------------------------------
+// A check command never says where it runs. The two things that differ per place are tokens the script fills in, so the
+// command that must run is known here to the last character and a receipt is compared by plain equality.
+const DB_TOK = '@DB@', WT_TOK = '@WT@', FILE_TOK = '@FILE@', SUITE_ID = 'full suite'
+const CHECK_RULE = `A check command is one bare command that runs from the root of any checkout: no cd, no lane, run or task-worktree path, nothing that hides its exit status (no "; echo", no "|| true", no pipe into tail)${opt(A.privtest, p => `; a DB-backed test runs as ${p} ${DB_TOK} ${WT_TOK} run <files>, with ${DB_TOK} and ${WT_TOK} left exactly like that (the script fills in the database and the checkout)`)}. concurrency = true for a multi-connection / race suite (the script repeats it 5x).`
+const PROJECT_ASK = `checks = the project's own typecheck and lint commands (only those it has); full_suite_command = its default whole-suite command; test_file_command = the command that runs ONE test file, with ${FILE_TOK} where the file goes`
+const pathRe = p => new RegExp(`(?<![A-Za-z0-9_.@/-])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_.-])`, 'g')
+// -> { command } with the known checkouts replaced by the token, or { why } it could not run anywhere else
+function placeFree(cmd) {
+  let c = String(cmd || '').trim()
+  for (const root of [LANE].concat(TASKS.map(t => `${RUN}/wt/${safe(`${U}-${t.id}`)}`))) c = c.replace(pathRe(root), WT_TOK)
+  const rest = has(A.privtest) ? c.split(A.privtest).join('') : c
+  const why = !c ? 'it has no command'
+    : /(^|[\s;&|(])cd\s/.test(c) ? 'it changes directory'
+      : [RUN, REPO].some(p => pathRe(p).test(rest)) ? 'it names a run or repository path'
+        : rest !== c && !(c.includes(DB_TOK) && c.includes(WT_TOK)) ? `it calls the private runner without ${DB_TOK} and ${WT_TOK}` : ''
+  return why ? { why } : { command: c }
+}
+// the checks of `list` in that form; every one that cannot be is named in `bad`
+const cleanChecks = (list, who, bad) => arr(list).map(c => { const p = placeFree(c && c.command); if (p.why) bad.push(`${who} "${(c && c.name) || 'unnamed'}": ${p.why}`); return Object.assign({}, c, { command: p.command || '' }) })
+const uniqCmd = xs => xs.filter((x, i) => xs.findIndex(y => y.command === x.command) === i).map(x => (xs.some(y => y.command === x.command && y.concurrency) ? Object.assign({}, x, { concurrency: true }) : x))
+const fill = (cmd, db, wt) => cmd.split(DB_TOK).join(db).split(WT_TOK).join(wt)
+// checks -> spec entries for one place. The number keeps ids unique whatever the names are.
+const toSpec = (checks, db, wt, times = 5, pre = '') => uniqCmd(checks).flatMap((c, i) => Array.from({ length: c.concurrency ? times : 1 }, (_, n) => ({ id: `${pre}${i + 1} ${c.name}${n ? ` (repeat ${n + 1})` : ''}`, command: fill(c.command, db, wt) })))
+
+const namedChecks = id => arr(refreshTasks[id] && refreshTasks[id].named_checks)
+let project = { checks: [], full_suite_command: '', test_file_command: '' }
+// Both return '' or every check that cannot be used, by name: a unit stops here, before anything is built on it.
+function takeProject(p, suite) {
+  const bad = [], one = (k, tok) => { const c = placeFree(p && p[k]), why = c.why || (tok && !c.command.includes(tok) ? `it lacks ${tok}` : ''); if (why && suite && !has(A.privtest)) bad.push(`${k}: ${why}`); return why ? '' : c.command }
+  project = { checks: cleanChecks(p && p.checks, 'project check', bad), full_suite_command: one('full_suite_command'), test_file_command: one('test_file_command', FILE_TOK) }
+  return bad.join('; ')
+}
+// Full-suite checks leave the task here and are owed by Integrate instead (suite_checks).
+function takeRefresh(tasks) {
+  const bad = []
+  for (const t of arr(tasks)) {
+    const all = cleanChecks(t.named_checks, `${t.id} check`, bad)
+    refreshTasks[t.id] = Object.assign({}, t, { named_checks: all.filter(c => !isFullSuite(c)), suite_checks: all.filter(isFullSuite) })
   }
-  if (quote || hold) return null
-  end()
-  return out
+  return bad.join('; ')
 }
-const privName = w => { const b = String(w).split('/').pop(); return /^privtest(?:\.sh)?$/.test(b) || (has(A.privtest) && b === String(A.privtest).split('/').pop()) }
-// `mine` = the command was reported as RUN: then only the lane is the right place. A brief may also name the repo or a task worktree.
-function relWord(w, mine) {
-  if (ROOT_WORD_RE.test(w)) return '.'
-  const m = w.match(/^(\$\{?(?:WT|LANE|CWD|PWD|WORKTREE)\}?)\/(.+)$/)
-  if (m) return m[2]
-  const roots = [LANE].concat(mine ? [] : [REPO]), wt = `${RUN}/wt/`
-  if (!mine && w.startsWith(wt)) return w.slice(wt.length).split('/').slice(1).join('/') || '.'
-  for (const r of roots) { if (w === r || w === `${r}/`) return '.'; if (w.startsWith(`${r}/`)) return w.slice(r.length + 1) }
-  return w.replace(/^\.\/(?=.)/, '').replace(new RegExp(`(^|=)${DB}[a-z0-9_]*$`), '$1<db>')
+// Without a refresh (prebuilt, PATCH) nobody has named the project's own commands yet.
+async function loadProject(ph, suite) {
+  const label = `project checks ${UNIT}`
+  const r = await ask(`Name the check commands of the project in ${LANE} (read-only: read its scripts, config and contributor docs; run nothing). ${PROJECT_ASK}. ${CHECK_RULE} Return the envelope.`, { label, phase: ph, model: 'sonnet', effort: 'low', schema: PROJECT })
+  return r ? takeProject(r, suite) : `the project's commands could not be read (${await classify('sonnet', label, ph)})`
 }
-// one simple command -> its canonical words ([] = only sets the place or the database up)
-function canonSegment(ws, mine) {
-  let w = ws.slice()
-  const env = [], lead = []
-  while (/^(?:do|then|else)$/.test(w[0])) lead.push(w.shift())
-  for (;;) {
-    const a = String(w[0]).match(/^([A-Za-z_][A-Za-z0-9_]*)=/)
-    if (w[0] === 'env') { w.shift(); while (w[0] === '-u') { if (!NEUTRAL_ENV_RE.test(w[1] || '')) env.push(`-u ${w[1]}`); w.splice(0, 2) } }
-    else if (a) { const x = w.shift(); if (!NEUTRAL_ENV_RE.test(a[1]) && !/^PATH=.*\$\{?PATH\}?$/.test(x) && !(w.length === 0 && /^(?:WT|LANE|CWD)$/.test(a[1]))) env.push(x) }
-    else if (w[0] === 'timeout' && /^\d+[smh]?$/.test(w[1] || '')) w.splice(0, 2)
-    else break
-    if (!w.length) return lead.concat(env.sort())
+
+// The whole suite is an ordinary entry. With a private runner it is that runner's default suite, sharded.
+const suiteEntry = () => ({ id: SUITE_ID, command: has(A.privtest) ? `${SK}/bin/gstack-suite-shards run --runner ${A.privtest} --db-prefix ${DB}_full --worktree ${LANE} --shards ${SHARDS} --out "$GSTACK_CHECK_OUT/suite"` : fill(project.full_suite_command, `${DB}_full`, LANE) })
+const fileEntry = (id, f, db, wt) => ({ id: `${id}: ${f}`, command: fill(has(A.privtest) ? `${A.privtest} ${DB_TOK} ${WT_TOK} run ${FILE_TOK}` : project.test_file_command, db, wt).split(FILE_TOK).join(shq(f)) })
+// The briefs' own whole-suite checks. Only exactly the default suite is what that entry runs; any option (coverage, a
+// workspace, another config or script) makes it an entry of its own.
+const suiteDemands = () => IDS.flatMap(id => arr(refreshTasks[id] && refreshTasks[id].suite_checks).map(c => Object.assign({}, c, { name: `${id}: ${c.name}` })))
+function suiteSpec() {
+  const same = [project.full_suite_command].concat(has(A.privtest) ? ['vitest run', 'npx vitest run', 'bunx vitest run'].concat(['run', 1, 2, 3, 4, 5, 6].map(n => `${A.privtest} ${DB_TOK} ${WT_TOK} ${n === 'run' ? n : `shards ${n}`}`)) : [])
+  return toSpec(suiteDemands().filter(c => !same.includes(c.command)), `${DB}_own`, LANE, 1, 'suite ').concat(suiteEntry())
+}
+const SUITE_NOTE = `The entry "${SUITE_ID}" is the unit's one full-suite run. suite_failing = every file it failed in (repo-relative), suite_failing_complete = whether that list is the whole story: ${has(A.privtest) ? 'failing_files and failing_files_complete of "$D/run/suite/result.json", copied as they are' : 'true only when its log attributes every failure to a file you list; a crash, a hook failure or an unhandled error outside a file = false; a pass in which nothing errored = true'}. Never re-run a failed file: the script orders that itself.`
+
+// The agent that committed runs the helper on the final clean HEAD and returns the receipt. `more` = text after the spec.
+const proofText = (spec, cwd, tag, more = '') => `PROOF RUN: the last thing you do in ${cwd}, on the committed HEAD with a clean tree (git -C ${cwd} status --porcelain prints nothing). D=${RUN}/attempts/${safe(`${U}-proof-${tag}`)}/$(date -u +%Y%m%dT%H%M%SZ)-$$; mkdir -p "$D"; write the JSON of the SPEC line below, byte for byte, to "$D/spec.json" with a quoted heredoc; start once in the background: ${SK}/bin/gstack-check-run --spec "$D/spec.json" --cwd ${cwd} --out "$D/run" > "$D/log" 2>&1. It runs each command once, as given. Poll for "$D/run/receipt.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. receipt = the content of that file, copied field by field, failures included. Never change, wrap, add or leave out an entry yourself. Any edit or commit afterwards makes the receipt worthless: then do a whole new PROOF RUN in a new D.
+SPEC ${J(spec)}
+${more}`
+const exitOf = (r, id) => (arr(r && r.entries).find(e => e.id === id) || {}).exit_code
+// '' when the receipt is about exactly this spec, in this worktree, on this unchanged clean head. The spec is scrubbed the
+// way ask() scrubs every envelope, so both sides went through the same function.
+function unbound(r, spec, cwd, head) {
+  if (!r || !arr(r.entries).length) return 'no receipt of the checks'
+  if (r.cwd !== cwd) return 'the receipt is about another worktree'
+  if (!SHA_RE.test(String(head || '')) || r.head_before !== head || r.head_after !== head) return `the receipt is not about the head ${head || '(none reported)'}`
+  if (r.clean_before !== true || r.clean_after !== true) return 'the tree was not clean during the checks'
+  if (r.entries.length !== spec.length || spec.some((e, i) => r.entries[i].id !== scrubText(e.id) || r.entries[i].command !== scrubText(e.command))) return 'the receipt does not list exactly the commands that were asked for'
+  return r.entries.some(e => !Number.isInteger(e.exit_code)) ? 'the receipt lacks an exit code' : ''
+}
+// ... and every entry passed. `but` = the suite entry, whose failures suiteGap() judges file by file.
+function receiptGap(r, spec, cwd, head, but = '') {
+  const failed = arr(r && r.entries).filter(e => e.exit_code !== 0 && e.id !== but).map(e => e.id)
+  return !spec.length ? 'there is no check to prove it' : unbound(r, spec, cwd, head) || (failed.length ? `failed check(s): ${failed.join(', ')}` : '')
+}
+// the head the last accepted lane receipt is about: a gate or a packet on any other head has no proof
+let provenHead = ''
+const movedOn = head => (head === provenHead ? '' : `the lane is at ${head}, not at ${provenHead || 'any head'} the checks passed on`)
+
+// '' when the red files of the suite are explained, else why not. The script names the files, builds the runs that could
+// explain them and reads the receipts; an agent only judges what a flaky test covers.
+const MAX_RED = 20
+async function suiteGap(r, changed, head, ph) {
+  const code = exitOf(r.receipt, SUITE_ID), failing = uniq(arr(r.suite_failing))
+  if (r.suite_failing_complete !== true) return 'the list of full-suite failures is not confirmed complete (suite_failing_complete)'
+  if (code === 0) return failing.length ? 'the full suite exited 0 but failing files are named' : ''
+  if (!failing.length) return `the full suite exited ${code} and no failing file is named`
+  const own = failing.filter(f => arr(changed).includes(f))
+  if (own.length) return `failed test file(s) this unit changed: ${showPaths(own)}`
+  if (failing.length > MAX_RED || failing.some(pathSecret)) return `full-suite failures that are not explained one by one (over ${MAX_RED}, or a credential-shaped name): ${showPaths(failing.slice(0, 5))}`
+  const run = async (tag, spec, cwd, at, before, more) => {
+    const label = `proof ${tag} ${UNIT}`
+    const p = await ask(`Check-only run for ${UNIT}: the full suite failed in some files and these runs show why. Edit nothing, commit nothing, fix nothing; a failure is a result. ${before}${proofText(spec, cwd, tag, more)} Return the envelope.`, { label, phase: ph, model: 'sonnet', effort: 'high', schema: PROOF })
+    return { p, why: p ? unbound(p.receipt, spec, cwd, at) : await classify('sonnet', label, ph) }
   }
-  w = w.filter(x => x !== '--').map(x => relWord(x, mine))
-  if (w[0] === 'bash' && privName(w[1])) w.shift()
-  if (/^(?:npx|bunx)$/.test(w[0]) && /^[^-]/.test(w[1] || '')) w.shift()
-  else if (/^(?:bun x|(?:pnpm|yarn|npm) exec)$/.test(`${w[0]} ${w[1]}`) && w.length > 2) w.splice(0, 2)
-  if (w[0] === 'node_modules/.bin/vitest') w[0] = 'vitest'
-  if (w[0] === 'cd' && w[1] === '.' && w.length === 2) w = []
-  else if (privName(w[0]) && w.length > 3 && w[2] === '.' && w[3] === 'run') w = ['vitest', 'run'].concat(w.slice(4))
-  else if (privName(w[0]) && w.length === 4 && w[2] === '.' && w[3] === 'reset') w = ['private-db', 'reset']
-  else if (privName(w[0])) w = ['privtest'].concat(w.slice(1))
-  else if (w[0] === 'vitest' && !/^(?:run|list|bench|related|watch)$/.test(w[1] || '')) w.splice(1, 0, 'run')
-  else if (/^(?:npm|pnpm|yarn)$/.test(w[0]) && w[1] === 'test') w.splice(0, 1, 'run')
-  else if (/^(?:npm|pnpm|yarn|bun)$/.test(w[0]) && w[1] === 'run') w.shift()
-  if (has(A.privtest) && w[0] === 'run' && w[1] === 'test') w = ['vitest', 'run'].concat(w.slice(2)) // the private runner is this project's vitest
-  return lead.concat(env.sort(), w)
+  const a = await run('alone', failing.map(f => fileEntry('alone', f, `${DB}_rerun`, LANE)), LANE, head, '', `For each file of the SPEC that passed return one entry in evidence: {file, covers_changed, evidence}. covers_changed = does that test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED.`)
+  if (a.why) return `the failed files could not be run alone: ${a.why}`
+  const alone = f => exitOf(a.p.receipt, `alone: ${f}`) === 0
+  const unrelated = f => { const ev = arr(a.p.evidence).filter(e => e && e.file === f); return ev.length > 0 && ev.every(e => e.covers_changed === false && String(e.evidence || '').trim() !== '') }
+  const related = failing.filter(f => alone(f) && !unrelated(f))
+  if (related.length) return `flaky test file(s) not shown to be unrelated to this unit: ${showPaths(related)}`
+  const red = failing.filter(f => !alone(f))
+  if (!red.length) return ''
+  // still red alone: pre-existing only when the file exists at the base and fails there too
+  const task = safe(`${U}-suite-base`), wt = `${RUN}/wt/${task}`
+  const b = await run('base', red.flatMap(f => [{ id: `in base: ${f}`, command: `git cat-file -e ${shq(`${BASE}:${f}`)}` }, fileEntry('at base', f, `${DB}_base`, wt)]), wt, BASE, `First ${GL} worktree add --run-dir ${RUN} --task ${task} --base ${BASE} --detach --repo ${REPO}, and install the project's dependencies there (a test that cannot start proves nothing). `, `Afterwards ${GL} worktree rm --run-dir ${RUN} --task ${task} --force.`)
+  if (b.why) return `the failed files could not be run at the base: ${b.why}`
+  const open = red.filter(f => { const c = exitOf(b.p.receipt, `at base: ${f}`); return exitOf(b.p.receipt, `in base: ${f}`) !== 0 || c === 0 || c > 125 }) // 126, 127 and signals = it never ran
+  return open.length ? `full-suite failure(s) of this unit: ${showPaths(open)}` : ''
 }
-// canonical words of a whole command, operators kept as ' && ' etc.; null = unreadable
-function canonCheck(cmd, mine) {
-  const text = String(cmd || '').trim().replace(/([^\s;|&(])\s+\([^()]*\)(?=\s*(?:&&|;|$))/g, (all, last, at) => (mine && (!/\((?:(?:run |final )?x?\d[\d\s/+,=a-z]*|empty|in (?:the )?(?:task )?(?:worktree|lane))\)$/.test(all.trim()) || /\b(?:of|only|first|without|except)\b/.test(all.slice(all.lastIndexOf('(')))) ? all : last)) // a count such as "(12/311)"; in a brief any prose
-  const words = shellWords(text)
-  if (!words) return null
-  const segs = [[]], ops = []
-  for (const x of words) { if (x && x.op) { ops.push(x.op); segs.push([]) } else segs[segs.length - 1].push(x) }
-  if (segs.length > 1 && ops[ops.length - 1] === ';' && segs[segs.length - 1][0] === 'echo' && segs[segs.length - 1].join(' ').includes('$?')) { segs.pop(); ops.pop() }
-  const out = []
-  let pipefail = false
-  segs.forEach((s, i) => {
-    const op = ops[i], prev = ops[i - 1]
-    if (/^set -[a-z]*o pipefail$/.test(s.join(' ')) && (op === ';' || op === '&&')) { pipefail = true; return }
-    if (pipefail && prev === '|' && op === undefined && /^(?:tail|tee)$/.test(s[0])) { out.pop(); return } // output trimming that keeps the exit code
-    const c = s.length ? canonSegment(s, mine) : []
-    if (s.length && (op === '&&' || op === ';') && (!c.length || c.join(' ') === 'private-db reset')) return
-    out.push(...c)
-    if (op) out.push(` ${op} `)
-  })
-  return out
-}
-// the owed files are all there, everything else is the same in the same order; more test files or a reporter are harmless
-function sameCheck(owedCmd, ranCmd) {
-  if (String(owedCmd || '').trim() === String(ranCmd || '').trim()) return true
-  const o = canonCheck(owedCmd, false), r = canonCheck(ranCmd, true)
-  if (!o || !r || !o.length || !r.length) return false
-  const split = ws => { const paths = [], rest = []; let seg = 0; ws.forEach((w, i) => { if (/^ \S+ $/.test(w)) seg++; const flagValue = i > 0 && /^-[^=]*$/.test(ws[i - 1]); ((!flagValue && !/^[-:!\u0001]/.test(w) && (TEST_FILE_RE.test(w) || /[^\s/]\/[^\s]/.test(w))) ? paths : rest).push(w); if (paths.length && typeof paths[paths.length - 1] === 'string') paths.push({ seg, p: paths.pop() }) }); return { paths, rest } }
-  const quiet = (ws, keep) => ws.filter((w, i) => keep.includes(w) || !(/^--(?:reporter=\S+|reporter|no-color|color)$/.test(w) || (ws[i - 1] === '--reporter')))
-  const O = split(o), Rn = split(r)
-  Rn.rest = quiet(Rn.rest, O.rest)
-  if (O.rest.length !== Rn.rest.length || !O.rest.every((w, i) => w === Rn.rest[i] || (/^\u0001[^\u0002]*\u0002$/.test(w) && /^[^-\u0001 ]/.test(Rn.rest[i])))) return false
-  const at = (list, x) => list.some(y => y.seg === x.seg && y.p === x.p)
-  return O.paths.every(x => at(Rn.paths, x)) && Rn.paths.every(x => at(O.paths, x) || (TEST_FILE_RE.test(x.p) && O.paths.some(y => y.seg === x.seg)))
-}
-// one record proves one owed check: the identical command, or the owed name over the same check
-const proves = (owed, c) => (has(owed.command) && String(c.command || '').trim() === String(owed.command).trim()) || (c.name === owed.name && (!has(owed.command) || sameCheck(owed.command, c.command)))
-// A default whole-suite command -> which runner's suite it is ('' = not one). With a private runner the default is vitest.
-const SUITE_KINDS = [['vitest', /^(?:vitest run|privtest \S+ \. shards [1-8])$/], ['script', /^run test$/], ['jest', /^jest$/], ['bun', /^bun test$/], ['pytest', /^(?:python3? -m )?pytest$/], ['go', /^go test \.\/\.\.\.$/], ['cargo', /^cargo test(?: --workspace| --all)?$/], ['make', /^make test$/]]
-function suiteKind(cmd) {
-  const w = canonCheck(cmd, false)
-  if (!w) return ''
-  const s = w.join(' ').replace(/(?: --?(?:run|ci|silent|quiet|q|verbose|v|coverage|no-coverage|bail|runInBand))+$/, '').replace(/^go test \.\.\.$/, 'go test ./...')
-  const k = SUITE_KINDS.find(([, re]) => re.test(s))
-  return k ? k[0] : ''
-}
-// Full-suite demands of the briefs: `covered` = the default suite, which the one sharded run is; `apart` = another
-// configuration, which needs its own passing record. `kind` = the runner the "full suite" record must name (no privtest).
-function suiteDemands() {
-  const all = IDS.flatMap(id => arr(refreshTasks[id] && refreshTasks[id].suite_checks).map(c => ({ name: `${id}: ${c.name}`, command: c.command })))
-  const def = has(A.privtest) ? 'vitest' : (all.map(c => suiteKind(c.command)).find(Boolean) || '')
-  const covered = all.filter(c => def && suiteKind(c.command) === def)
-  return { all, covered, apart: all.filter(c => !covered.includes(c)).filter((c, i, xs) => xs.findIndex(y => y.command.trim() === c.command.trim()) === i), kind: has(A.privtest) || !covered.length ? '' : def }
-}
-// how a check must be recorded, wherever nothing re-runs it later
-const CMD_NOTE = 'In checks[], command = the complete command you ran: the same runner with every test path, filter and flag spelled out. Only the private database name and the worktree path may differ from the command given; a summary ("6 files"), a shortened path, another file set or output piped into another command counts as not run.'
 
 // ---------- build helpers -----------------------------------------------------------------------------
-const namedChecks = id => arr(refreshTasks[id] && refreshTasks[id].named_checks)
-// Full-suite checks leave the task here and are owed by Integrate instead (refreshTasks[id].suite_checks).
-function takeRefresh(tasks) {
-  for (const t of arr(tasks)) {
-    const all = arr(t.named_checks)
-    refreshTasks[t.id] = Object.assign({}, t, { named_checks: all.filter(c => !isFullSuite(c)).map(c => ({ name: c.name, command: c.command })), suite_checks: all.filter(isFullSuite) })
-  }
-}
-// What Integrate owes: every named check of the built tasks, one entry per command, under a name unique in the unit.
-const owedChecks = () => IDS.flatMap(id => namedChecks(id).map(c => ({ name: `${id}: ${c.name}`, command: c.command }))).filter((c, i, xs) => xs.findIndex(y => y.command.trim() === c.command.trim()) === i)
-// '' when Integrate's own checks support GREEN: something was recorded, every owed check ran here, and the last result of
-// every recorded check is 0. The full-suite entries have their own rule (suiteGap).
-function integrateGap(r, owed) {
-  const cs = arr(r.checks).filter(c => c && c.source !== 'coder')
-  if (!cs.length) return 'no check is recorded'
-  const pass = list => list.length > 0 && list[list.length - 1].exit_code === 0
-  const missing = owed.filter(n => !pass(cs.filter(c => proves(n, c))))
-  if (missing.length) return `named check(s) not run and passed here: ${missing.map(n => n.name).join(', ')}`
-  const failed = uniq(cs.map(c => c.name)).filter(n => !/^(?:full suite$|alone: |in base: |at base: )/.test(n) && !pass(cs.filter(c => c.name === n)))
-  return failed.length ? `failed check(s): ${failed.join(', ')}` : ''
-}
-// Owed checks without a usable record (not run, or recorded as a summary or as another command) and without any failure
-// under their name: a failure is a result, never something to run again until it passes.
-const unproven = (owed, checks) => { const cs = arr(checks).filter(c => c && c.source !== 'coder'); return arr(owed).filter(n => has(n.command) && !cs.some(c => proves(n, c)) && !cs.some(c => c.name === n.name && c.exit_code !== 0)) }
-// ONE check-only run of exactly those, so a badly recorded check costs minutes and not the unit. It returns new records or
-// nothing: a dead agent, a moved HEAD or a dirty tree proves nothing and the caller's gap stands.
-async function recheck(owed, tag, ph, at) {
-  const pin = SHA_RE.test(String(at || '')) ? at : ''
-  const p = `Missing-check run for ${UNIT} (${tag}) in lane ${LANE} (branch ${BR}). These checks have no usable record. Check only: edit nothing, commit nothing, fix nothing; a failure is reported as it is. start_head = git -C ${LANE} rev-parse HEAD${pin ? `; it must be ${pin}, otherwise run nothing and return` : ''}. Run each command in ${LANE} exactly as given and record it in checks[] under exactly this name: ${J(owed)}. ${CMD_NOTE}${PRIV(DB, LANE)} ${CONC(ph)} At the end: head = git -C ${LANE} rev-parse HEAD, clean = (git -C ${LANE} status --porcelain prints nothing). Return the envelope.`
-  const r = await ask(p, { label: `recheck ${tag}`, phase: ph, model: 'sonnet', effort: 'low', schema: RECHECK })
-  const ok = r && SHA_RE.test(String(r.start_head || '')) && r.head === r.start_head && (!pin || r.head === pin) && r.clean === true
-  incidents.push({ step: `recheck ${tag}`, class: 'check', note: `no usable record of ${owed.map(n => n.name).join(', ')}: ${ok ? 'run once more' : 'the extra run proves nothing'}` })
-  return ok ? arr(r.checks).filter(c => c && Number.isInteger(c.exit_code)).map(c => ({ name: c.name, command: c.command, exit_code: c.exit_code })) : []
-}
-
-// v1.8 decision D-C + retro-2026-10-19 item 12: a failed check, or a named check missing from checks[], escalates once
-// A result the lane's coder reported itself (source coder) counts only in the Build phase, where Integrate re-runs every
-// named check; after that nothing re-runs them, so only a check somebody else ran is evidence.
-function checkGap(job, env, ph) {
+// v1.8 decision D-C + retro-2026-10-19 item 12: a failed or missing check escalates once. A build result counts as reported
+// (by the lane's coder too), because Integrate proves every check again. A job with a spec (fix, escalation) needs its receipt.
+function checkGap(job, env, cwd) {
   if (!env) return 'no envelope'
-  const cs = arr(env.checks).filter(c => ph === 'Build' || c.source !== 'coder')
-  if (!cs.length) return 'checks[] missing'
-  const failed = cs.filter(c => Number(c.exit_code) !== 0).map(c => c.name)
-  if (failed.length) return `failed check(s): ${failed.join(', ')}`
-  const missing = arr(job.named).filter(n => !cs.some(c => (ph === 'Build' && c.name === n.name) || proves(n, c)))
-  if (missing.length) return `missing named check(s): ${missing.map(n => n.name).join(', ')}`
-  if (!/^DONE/.test(String(env.status || ''))) return `status ${env.status}`
-  return ''
-}
-// checkGap where nothing re-runs the checks later: checks that merely lack a usable record get the one extra run first
-async function provenGap(job, env, ph) {
-  const gap = checkGap(job, env, ph)
-  if (!gap || !env || ph === 'Build' || !/^missing named check/.test(gap)) return gap
-  const owed = unproven(job.named, env.checks)
-  if (owed.length) env.checks = arr(env.checks).concat(await recheck(owed, `${job.tag || ph} ${job.id}`, ph, env.head))
-  return checkGap(job, env, ph)
+  const cs = arr(env.checks), failed = cs.filter(c => Number(c.exit_code) !== 0).map(c => c.name)
+  const missing = arr(job.named).filter(n => !cs.some(c => c.name === n.name)).map(n => n.name)
+  const gap = job.spec ? receiptGap(env.receipt, job.spec, cwd, env.head)
+    : !cs.length ? 'checks[] missing' : failed.length ? `failed check(s): ${failed.join(', ')}` : missing.length ? `missing named check(s): ${missing.join(', ')}` : ''
+  return gap || (/^DONE/.test(String(env.status || '')) ? '' : `status ${env.status}`)
 }
 
 function claudePrompt(job, where, from, m, why, ph) {
   const loc = where.kind === 'lane' ? `the lane ${LANE} on branch ${BR}` : `task worktree ${where.cwd} (gstack-lane task ${where.task}, base_sha ${where.base})`
   // ruling R9: every commit goes through gstack-lane's secret/filter guard (never a raw git commit)
   const commit = where.kind === 'lane' ? `${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>"` : `${GL} commit --run-dir ${RUN} --task ${where.task} --base ${where.base} -m "<summary>"`
-  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${CONC(ph)} ${NO_SUITE(ph)} Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task.${ph === 'Build' ? '' : ` ${CMD_NOTE}`} Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}. Return the envelope${['T2', 'T3'].includes(job.tier) ? ' (actual_model = the literal model id you are running as, from your own system context, never the name you were asked for)' : ''}.`
+  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${runRule(job)}${job.spec ? '' : ' Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task.'} Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}.${job.spec ? ` ${proofText(job.spec, where.cwd, `${job.tag || 'esc'}-${job.id}`, 'A failed entry: fix it, commit, new PROOF RUN.')}` : ''} Return the envelope${['T2', 'T3'].includes(job.tier) ? ' (actual_model = the literal model id you are running as, from your own system context, never the name you were asked for)' : ''}.`
 }
 
 // CLI-lane implementation (L3 Codex or L2 second Claude account) through gstack-lane, inside a Sonnet wrapper.
 async function laneImpl(o) {
   const { lane, model, job, where, why, tag, ph } = o
-  // First build only: the wrapper does not repeat what the coder ran, because Integrate re-runs every named check. Fixes,
-  // escalations and PATCH have no later run, so there the wrapper verifies everything itself.
-  const split = ph === 'Build' && !tag.startsWith('esc')
+  // First build only: the wrapper does not repeat what the coder ran, because Integrate re-runs every named check. A job
+  // with a spec (fix, escalation, PATCH) is proven by the wrapper's own PROOF RUN after the commit.
+  const split = !job.spec
   const coderChecks = split ? ' End with a CHECKS block about your final code, one line for typecheck, for lint and for each named check of the JOB: CHECK <name> | <exact command> | exit <code> for one you ran, NOT_RUN <name> | <reason> for one you could not. Report what happened, failures included.' : ''
   const verify = split
     ? `Verify what the coder could not. Read the CHECKS block at the end of the output of the LAST run. Take over an entry (source "coder") only when it is a CHECK line with exit 0 whose command is exactly the JOB's command, and the check needs no database or Docker. Run every other one yourself in cwd (source "wrapper"): not reported, NOT_RUN, non-zero, a different command, database-backed, or no readable CHECKS block; typecheck and lint follow the same rule.`
-    : `Verify what the sandbox could not: the changes in cwd, typecheck, lint, every named check of the JOB, each run by you whatever the coder reports. ${CMD_NOTE}`
+    : `Read the changes in cwd, commit them (step 6), then do the PROOF RUN yourself, whatever the coder reports. ${proofText(job.spec, where.cwd, `${tag}-${job.id}`)}`
   const effort = lane === 'l3' ? l3Effort(o.effort) : (o.effort || 'high')
   const atask = safe(`${U}-${job.id}-${tag}`)
   const laneName = lane === 'l3' ? 'Codex (L3)' : 'second-account Claude (L2)'
@@ -922,12 +833,12 @@ async function laneImpl(o) {
   const prompt = `You are the Sonnet wrapper for ONE ${laneName} development run launched through gstack-lane (${GL}). You launch it, verify it, commit it and report. You never edit repository files yourself and never dispatch subagents.${why ? ` Context: ${why}.` : ''}
 JOB (${job.id}, tier ${job.tier}): ${job.text}
 1. Workspace: ${ws} Install dependencies there if the project needs them and they are missing.
-2. Attempt dir (fresh, never reused): AID=$(date -u +%Y%m%dT%H%M%SZ)-$$; ADIR=${RUN}/attempts/${atask}/$AID; mkdir -p "$ADIR". Write "$ADIR/prompt.txt" = the JOB text above, then: "Docker and private test databases may be unreachable from your sandbox: write DB-backed tests, run only DB-free tests, typecheck and lint yourself. ${NO_SUITE(ph)} Do NOT run git commit or any git write (the wrapper commits). End with a short summary: files changed, tests you ran with results, tests you could not run, the commit message to use, concerns.${coderChecks}"
+2. Attempt dir (fresh, never reused): AID=$(date -u +%Y%m%dT%H%M%SZ)-$$; ADIR=${RUN}/attempts/${atask}/$AID; mkdir -p "$ADIR". Write "$ADIR/prompt.txt" = the JOB text above, then: "Docker and private test databases may be unreachable from your sandbox: write DB-backed tests, run only DB-free tests, typecheck and lint yourself. ${runRule(job)} Do NOT run git commit or any git write (the wrapper commits). End with a short summary: files changed, tests you ran with results, tests you could not run, the commit message to use, concerns.${coderChecks}${job.spec ? ` The checks that will decide: ${J(job.spec)}` : ''}"
 3. Run (Bash timeout 600000 per call) the helper command ${GL} run --run-dir ${RUN} --lane ${lane} --mode impl --tier ${job.tier} --model ${model} --effort ${effort} --cwd <cwd> --prompt-file "$ADIR/prompt.txt" --out "$ADIR/impl.json" --timeout 3600${allow}. ${POLL('<that command>', '$ADIR/impl.json', 3900)} Then ${GL} summary --out "$ADIR/impl.json"; a missing status file is BLOCKED with failure_class error. Read class, exit and runtime_model from "$ADIR/impl.json.status.json". Accept only class ok, exit 0 and a non-null runtime_model. class quota or auth (including skipped cooling/absent): stop and return status LANE_UNAVAILABLE with failure_class = that class and reset_at = next_probe_at of ${lane} in ${RUN}/lanes.json. class timeout, throttle or error: ONE more run in a fresh attempt dir, then BLOCKED with failure_class.
-4. ${verify}${PRIV(`${DB}_${slug(job.id)}`, '<cwd>')} ${CONC(ph)} ${NO_SUITE(ph)}
-5. At most 2 fix passes: a new run (fresh attempt dir) whose prompt is the JOB plus the failure summary (failing names + key lines, under 60 lines).
+4. ${verify}${PRIV(`${DB}_${slug(job.id)}`, '<cwd>')} ${runRule(job)}
+5. At most 2 fix passes: a new run (fresh attempt dir) whose prompt is the JOB plus the failure summary (failing names + key lines, under 60 lines)${split ? '' : '; then commit and do a new PROOF RUN'}.
 6. Commit: ${commit} -m "<the proposed message, ending with the line ${TRAILER}>". The helper refuses credential-shaped paths: report a refusal verbatim, never work around it.
-7. Write ${job.report}. Return the envelope: checks[] = {name, command, exit_code${split ? ', source' : ''}} for every check of step 4${split ? ', the ones taken over from the coder included (never one without a result)' : ' (each one you ran)'}; requested_model=${model}; actual_model = the runtime_model of the run whose changes you committed (runs that report different models: the one that is not ${model}); failure_class when not DONE.`
+7. Write ${job.report}. Return the envelope: ${split ? 'checks[] = {name, command, exit_code, source} for every check of step 4, the ones taken over from the coder included (never one without a result)' : 'receipt, and head = the commit it is about'}; requested_model=${model}; actual_model = the runtime_model of the run whose changes you committed (runs that report different models: the one that is not ${model}); failure_class when not DONE.`
   const label = `${tag} ${job.id} (${lane} ${model})`
   let env = await ask(prompt, { label, phase: ph, model: 'sonnet', effort: 'high', schema: envFor(job) })
   if (!env) {
@@ -944,11 +855,17 @@ async function escalate(job, where, prior, gap, ph) {
   const why = `escalated ONCE (v1.8 D-C) after a Haiku attempt (head ${(prior && prior.head) || 'unknown'}): ${gap}. Finish the job so every named check passes`
   incidents.push({ step: `${ph} ${job.id}`, class: 'check', note: why })
   say(`${job.id}: Haiku ${gap} -> escalating once`)
-  let env = await laneImpl({ lane: 'l3', model: 'gpt-6.1-sol', effort: 'medium', job, where, why, tag: `esc-${ph}`, ph })
-  if (env && env.status !== 'LANE_UNAVAILABLE') return env
-  env = await laneImpl({ lane: 'l2', model: 'claude-sonnet-5-5', effort: 'high', job, where, why, tag: `esc-${ph}`, ph })
-  if (env && env.status !== 'LANE_UNAVAILABLE') return env
-  return ask(claudePrompt(job, where, '', { model: 'sonnet', effort: 'high' }, why, ph), { label: `esc-${ph} ${job.id} (L1 sonnet)`, phase: ph, model: 'sonnet', effort: 'high', schema: ENV })
+  // nobody escalates a second time, so this attempt proves itself (a fix job brings its spec along)
+  if (!job.spec) job = Object.assign({}, job, { spec: toSpec(project.checks.concat(namedChecks(job.id)), `${DB}_${slug(job.id)}`, where.cwd, 1) })
+  let env = null
+  for (const [lane, model, effort] of [['l3', 'gpt-6.1-sol', 'medium'], ['l2', 'claude-sonnet-5-5', 'high']]) {
+    env = await laneImpl({ lane, model, effort, job, where, why, tag: `esc-${ph}`, ph })
+    if (env && env.status !== 'LANE_UNAVAILABLE') break
+    env = null
+  }
+  if (!env) env = await ask(claudePrompt(job, where, '', { model: 'sonnet', effort: 'high' }, why, ph), { label: `esc-${ph} ${job.id} (L1 sonnet)`, phase: ph, model: 'sonnet', effort: 'high', schema: ENV })
+  const open = env && /^DONE/.test(String(env.status || '')) ? checkGap(job, env, where.cwd) : ''
+  return open ? Object.assign({}, env, { status: 'BLOCKED', failure_class: 'check', test_result: open }) : env
 }
 
 // In-session (L1) implementation; L1 quota spills to L2 with the same model family (never Fable via claude -p).
@@ -965,7 +882,7 @@ async function claudeImpl(job, where, from, m, why, ph) {
     } else env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: m.model, effort: m.effort, schema: ENV })
   }
   if (/haiku/.test(ran)) { // v1.8 decision D-C: Haiku dev dispatches must prove their checks
-    const gap = await provenGap(job, env, ph)
+    const gap = checkGap(job, env, where.cwd)
     if (gap) env = await escalate(job, where, env, gap, ph)
   }
   return env
@@ -1191,35 +1108,31 @@ For each mutant: apply exactly that temporary mutation through Bash (python3 or 
 }
 
 // ---------- fix pass + scoped delta review ------------------------------------------------------------
-// one entry per check; two different commands under one name are two checks (the later one gets a number), never one dropped
-const byName = xs => xs.filter(x => x && x.name).reduce((out, x) => {
-  if (out.some(y => y.command === x.command && (has(x.command) || y.name === x.name))) return out
-  let name = x.name
-  for (let n = 2; out.some(y => y.name === name); n++) name = `${x.name} (${n})`
-  return out.concat([Object.assign({}, x, { name })])
-}, [])
-function fixText(owner, tag, items, findings, named) {
-  return `Fix ${tag} for ${UNIT}, owner ${owner}. Briefs: ${BRIEFS || B}. Findings: ${findings}. Fix exactly: ${J(items.map(f => ({ severity: f.severity, item: f.item, mutants: arr(f.mutants) })))}, each with a test that fails without the fix (where a finding names a mutant, re-run exactly that mutant: apply it through Bash, run its test, restore the file from the index, confirm git status --porcelain is empty). Re-run typecheck, lint and the affected tests. Named checks (each MUST appear in checks[] as {name, command, exit_code}; a missing or failing one fails the fix): ${J(named)}.`
+function fixText(owner, tag, items, findings) {
+  return `Fix ${tag} for ${UNIT}, owner ${owner}. Briefs: ${BRIEFS || B}. Findings: ${findings}. Fix exactly: ${J(items.map(f => ({ severity: f.severity, item: f.item, mutants: arr(f.mutants) })))}, each with a test that fails without the fix (where a finding names a mutant, re-run exactly that mutant: apply it through Bash, run its test, restore the file from the index, confirm git status --porcelain is empty). Run the affected tests while you work; the PROOF RUN is what counts.`
 }
 
 // Owner-routed, sequential in the lane: Claude owners first, then Codex owners, the integration owner LAST.
 // Routing follows the skill's "Fix rounds" row: the original author's lane chain (implChain); P2 fix-now = Haiku max
-// unless a T2/T3 task owns it. Every fix job carries named checks (the finding's targeted tests + the owner's checks),
-// so checkGap can fail it.
+// unless a T2/T3 task owns it. Every fix job carries a spec: the project's checks, the finding's targeted tests, the
+// owner's checks and those of the owners fixed before it, whose receipts this owner's commits outdate.
 async function fixPass(fixes, tag, findings, ph) {
   const by = {}
   for (const f of fixes) { const o = OWNERS.includes(f.owner) ? f.owner : 'integration'; (by[o] = by[o] || []).push(f) }
   const rank = o => (o === 'integration' ? 2 : (byId[o] && byId[o].impl === 'claude') ? 0 : 1)
   const owners = Object.keys(by).sort((a, b) => rank(a) - rank(b))
   const where = { kind: 'lane', cwd: LANE }
-  const out = {}
+  const out = {}, bad = []
+  let all = project.checks
   for (const owner of owners) {
     const items = by[owner], t = byId[owner], hasP1 = items.some(f => f.severity === 'P1')
     // a fix proves itself with targeted checks; a full-suite check stays only when the operator's own extraFixes asks for it
-    const wide = items.filter(f => !f.ordered).flatMap(f => arr(f.checks)).filter(isFullSuite)
+    const checks = f => cleanChecks(f.checks, `fix check of ${owner}`, bad)
+    const wide = items.filter(f => !f.ordered).flatMap(checks).filter(isFullSuite)
     if (wide.length) incidents.push({ step: `fix ${tag} ${owner}`, class: 'check', note: `full-suite check(s) not run in a fix round (CI on the PR is the wide check): ${wide.map(c => c.name).join(', ')}` })
-    const named = byName(items.flatMap(f => arr(f.checks)).filter(c => !wide.includes(c)).concat(namedChecks(owner)))
-    const job = { id: owner, tag, tier: t ? tierOf(t) : (hasP1 ? 'T2' : 'T1'), named, text: fixText(owner, tag, items, findings, named), report: `${R}/fix-${U}-${tag}-${safe(owner)}.md` }
+    all = uniqCmd(all.concat(items.flatMap(f => checks(f).filter(c => f.ordered || !isFullSuite(c))), namedChecks(owner)))
+    if (bad.length) return { stop: { stopped: `fix ${tag}: unusable check command(s): ${uniq(bad).join('; ')}`, failure_class: 'check' } }
+    const job = { id: owner, tag, tier: t ? tierOf(t) : (hasP1 ? 'T2' : 'T1'), spec: toSpec(all, `${DB}_${slug(owner)}`, LANE), text: fixText(owner, tag, items, findings), report: `${R}/fix-${U}-${tag}-${safe(owner)}.md` }
     let env
     if (t && !isLow(t)) env = await runChain(job, where, '', implChain(t), ph) // T2/T3 owner: its tier row, P1 or P2
     else if (t && t.impl === 'codex' && hasP1) env = await runChain(job, where, '', [{ lane: 'l3', model: tierGuard(t).model || 'gpt-6.1-sol', effort: t.effort || 'high' }, { lane: 'l1', low: true, m: HAIKU }], ph)
@@ -1227,9 +1140,10 @@ async function fixPass(fixes, tag, findings, ph) {
     else if (hasP1) env = await runChain(job, where, '', [{ lane: 'l1', model: 'claude-opus-5-6', effort: 'high' }, { lane: 'l2', model: 'claude-opus-5-6', effort: 'high' }, { lane: 'l3', model: 'gpt-6.1-sol', effort: 'high' }], ph) // integration owner row
     else env = await claudeImpl(job, where, '', HAIKU, '', ph)
     out[owner] = env
-    if (!env || !/^DONE/.test(String(env.status || ''))) return { stop: { stopped: `fix ${tag} owner ${owner} not DONE${env && env.failure_class ? ` (${env.failure_class})` : ''}`, fix: env, failure_class: env && env.failure_class } }
-    const gap = await provenGap(job, env, ph) // after any escalation: an unverified fix never counts as DONE
+    if (!env || !/^DONE/.test(String(env.status || ''))) return { stop: { stopped: `fix ${tag} owner ${owner} not DONE${env && env.failure_class ? ` (${env.failure_class}${env.failure_class === 'check' ? `: ${env.test_result}` : ''})` : ''}`, fix: env, failure_class: env && env.failure_class } }
+    const gap = checkGap(job, env, LANE) // after any escalation: an unverified fix never counts as DONE
     if (gap) return { stop: { stopped: `fix ${tag} owner ${owner} not verified: ${gap}`, fix: env, failure_class: 'check' } }
+    provenHead = env.head
   }
   return { out }
 }
@@ -1246,7 +1160,7 @@ async function headFiles(label, from, ph, extra) {
 // retro-2026-10-19 item 1: ONE Claude seat over the fix delta + the mutants the fixes name; not a round.
 // Both range ends are literal SHAs (never a moving ref); the review must report reviewed_sha == toSha.
 async function deltaReview(tag, fromSha, toSha, mutants, findings, why, rerun, scope) {
-  const p = `Scoped delta review (one Claude seat; ${why}) for ${UNIT}: RANGE=${fromSha}..${toSha} in ${LANE} (branch ${BR}); diff exactly this range, never HEAD; reviewed_sha = ${toSha}.${scope ? ` Review ONLY the changes to these paths: ${scopeText(scope, fromSha, toSha)} The rest of the range is upstream code merged from the base branch, already reviewed there.` : ''}${opt(A.deltaKnown, k => ' ' + k)}${rerun ? ' A previous attempt at this review was incomplete: complete it now.' : ''} Already adjudicated in this unit (do not re-file without new facts): read ${RULINGS} first. Review ONLY this delta against what it claims to fix (${findings}) and the briefs (${BRIEFS || B}): each change does what was asked, carries a test that fails without it where it changes behaviour, and introduces no new defect. Re-run exactly these mutants: ${J(mutants)} — apply each through Bash, run its named test${PRIV(`${DB}_delta`, LANE)}, restore the file from the index, confirm git -C ${LANE} status --porcelain is empty at the end; a mutant a fix claimed to kill that survives is [P1]. Never edit anything else; never commit. ${SEV} Append the claims you adjudicate to ${RULINGS} (temp file + mv; keep every existing entry; entry shape {claim_id, disposition, reason, round: ${J(tag)}, member: "delta"}). Write ${R}/gate-${U}-${tag}-delta.md. Return the envelope: verdict PASS only when you COMPLETED the review and keep no [P1]; verdict FAIL with every kept [P1] in p1 (and owner-routed fixes, owner in ${J(OWNERS)}, each with the checks that verify it) when you keep one; if you could not complete the review, verdict FAIL with p1 EMPTY and the reason in notes. p2 = the remaining [P2] findings.`
+  const p = `Scoped delta review (one Claude seat; ${why}) for ${UNIT}: RANGE=${fromSha}..${toSha} in ${LANE} (branch ${BR}); diff exactly this range, never HEAD; reviewed_sha = ${toSha}.${scope ? ` Review ONLY the changes to these paths: ${scopeText(scope, fromSha, toSha)} The rest of the range is upstream code merged from the base branch, already reviewed there.` : ''}${opt(A.deltaKnown, k => ' ' + k)}${rerun ? ' A previous attempt at this review was incomplete: complete it now.' : ''} Already adjudicated in this unit (do not re-file without new facts): read ${RULINGS} first. Review ONLY this delta against what it claims to fix (${findings}) and the briefs (${BRIEFS || B}): each change does what was asked, carries a test that fails without it where it changes behaviour, and introduces no new defect. Re-run exactly these mutants: ${J(mutants)} — apply each through Bash, run its named test${PRIV(`${DB}_delta`, LANE)}, restore the file from the index, confirm git -C ${LANE} status --porcelain is empty at the end; a mutant a fix claimed to kill that survives is [P1]. Never edit anything else; never commit. ${SEV} Append the claims you adjudicate to ${RULINGS} (temp file + mv; keep every existing entry; entry shape {claim_id, disposition, reason, round: ${J(tag)}, member: "delta"}). Write ${R}/gate-${U}-${tag}-delta.md. Return the envelope: verdict PASS only when you COMPLETED the review and keep no [P1]; verdict FAIL with every kept [P1] in p1 (and owner-routed fixes, owner in ${J(OWNERS)}, each with the checks that verify it: ${CHECK_RULE}) when you keep one; if you could not complete the review, verdict FAIL with p1 EMPTY and the reason in notes. p2 = the remaining [P2] findings.`
   return callChain(`${tag} delta review`, synChain(A.deltaModel || synFirst(1, 1)), p, { label: `${tag} delta review${rerun ? ' (re-run)' : ''}`, phase: curPhase, effort: 'high', schema: DR })
 }
 // the review scope in a prompt: plain paths verbatim (JSON); a credential-shaped path only by its <path:ID>, with the
@@ -1414,6 +1328,9 @@ git -C "$L" fetch --quiet origin "$B" >/dev/null 2>"$E" || { echo "$P head=none 
 git -C "$L" merge --quiet --ff-only "origin/$B" >/dev/null 2>&1 || { echo "$P head=none remote_head=none reason=not_ff"; exit 0; }
 H=$(git -C "$L" rev-parse HEAD 2>/dev/null); RH=$(git -C "$L" rev-parse "origin/$B" 2>/dev/null)
 echo "$P head=@{H:-none} remote_head=@{RH:-none} reason=ok"`.split('@{').join('${')
+// the repository's default branch as the host names it (the PR's base): one allowlisted "DEFAULT <branch>" line, never a guess
+const DEFAULT_SH = String.raw`B=$(env -u GH_REPO -u GH_HOST gh repo view @X@ --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null)
+if [[ "$B" =~ ^[A-Za-z0-9._/-]{1,255}$ ]]; then echo "DEFAULT $B"; else echo "DEFAULT_FAIL"; fi`
 const IDL = { type: 'object', properties: { lines: STRS }, required: ['lines'] }
 const ID_OK = /^ID (\S+) ok ([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+) scheme=(https|http|git|ssh|scp) user=((?:[A-Za-z0-9_][A-Za-z0-9_.-]*)?) port=([0-9]{0,5})$/
 const ID_FAIL = /^ID (\S+) fail scheme=([a-z0-9+.-]+) host_ok=([01]) reason=([a-z_]+)$/
@@ -1433,9 +1350,9 @@ const sameId = (x, y) => x.arg === y.arg // host/owner/repo case-insensitive (al
 // the gh rule every dispatch on the ship / PATCH paths gets (no bare gh anywhere)
 const ghRule = rid => `Run every gh command as ${GHX} (never a bare gh): gh pr / run / release / workflow subcommands with --repo '${rid.arg}'; gh repo view with the repository positional ('${rid.arg}', never --repo); gh api with --hostname '${rid.host}' and repos/${rid.slug}/... paths (never --repo). Run every gh and every network git command (fetch, pull, push, ls-remote) with its stderr redirected to a private temp file (2>file) and report only an error code (http_404, http_401, http_403, http_5xx, network, auth or other), never tool stderr, which can carry URLs and credentials.`
 // -> { arg, slug, host, owner, repo } or { why } (BLOCK)
-async function repoIdentity(tag, ph) {
+async function repoIdentity(tag, ph, known) {
   const r = await ask(`Rote repository identity for ${UNIT} (${tag}). Write the block below verbatim to a temp file with a quoted heredoc and run it with: R=${shq(REPO)} L=${shq(LANE)} bash <file> (then delete the file). It prints only parsed identities and reason codes, never a URL. lines = its stdout lines, verbatim and in order. Run no other command: never read, print or quote a git remote URL yourself.
-${ID_SH}`, { label: `repo identity (${tag})`, phase: ph, model: 'haiku', effort: 'low', schema: IDL })
+${ID_SH}${known ? `\n${DEFAULT_SH.replace('@X@', shq(known))}` : ''}`, { label: `repo identity (${tag})`, phase: ph, model: 'haiku', effort: 'low', schema: IDL })
   if (!r || !Array.isArray(r.lines)) return { why: 'repository identity did not report' }
   const lines = r.lines.map(String)
   const a = idOf(lines, 'repo'), b = idOf(lines, 'lane')
@@ -1454,7 +1371,9 @@ ${ID_SH}`, { label: `repo identity (${tag})`, phase: ph, model: 'haiku', effort:
   }
   if (n !== 1) return { why: `the lane origin has ${n} effective push URLs; exactly one is supported` }
   // lowercase forms only: they feed the comparisons and the --repo / --hostname / repos/<owner>/<repo> arguments
-  return { arg: b.arg, slug: `${b.lcOwner}/${b.lcRepo}`, host: b.lcHost, owner: b.lcOwner, repo: b.lcRepo }
+  const base_branch = (lines.map(x => x.match(/^DEFAULT (\S+)$/)).find(Boolean) || [])[1] || ''
+  if (known && !branchOk(base_branch)) return { why: `the default branch of ${known} could not be read` }
+  return { base_branch, arg: b.arg, slug: `${b.lcOwner}/${b.lcRepo}`, host: b.lcHost, owner: b.lcOwner, repo: b.lcRepo }
 }
 const LINE = { type: 'object', properties: { line: STR }, required: ['line'] }
 // "SETUP recorded_pr= recorded_branch= state= cross= head_repo= head_ref= head= remote_head= reason=" -> object or null
@@ -1516,9 +1435,9 @@ async function prBody(tag, file, chain, effort, what) {
   return { title }
 }
 // The values the session pastes into commands. All but the title are allowlisted plain words (no quote, space, $ or
-// backtick can occur): repo by HOST_RE / NAME_RE, branch by branchOk, base and head by SHA_RE, lane and the body file by
+// backtick can occur): repo by HOST_RE / NAME_RE, branch and base_branch by branchOk, base and head by SHA_RE, lane and the body file by
 // SAFE_PATH. They were validated on intake; this is the last look at what really goes into the packet.
-const plainWords = pk => ['repo', 'branch', 'base', 'head', 'lane', 'pr_body_file'].every(k => typeof pk[k] === 'string') && pk.repo.split('/').length === 3 && pk.repo.split('/').every((x, i) => (i ? NAME_RE : HOST_RE).test(x) && !x.startsWith('-')) && branchOk(pk.branch) && SHA_RE.test(pk.base) && SHA_RE.test(pk.head) && SAFE_PATH.test(pk.lane) && SAFE_PATH.test(pk.pr_body_file)
+const plainWords = pk => ['repo', 'branch', 'base', 'head', 'lane', 'pr_body_file'].every(k => typeof pk[k] === 'string') && pk.repo.split('/').length === 3 && pk.repo.split('/').every((x, i) => (i ? NAME_RE : HOST_RE).test(x) && !x.startsWith('-')) && branchOk(pk.branch) && branchOk(String(pk.base_branch || '')) && SHA_RE.test(pk.base) && SHA_RE.test(pk.head) && SAFE_PATH.test(pk.lane) && SAFE_PATH.test(pk.pr_body_file)
 // Everything the orchestrator session needs to publish, from validated values only. The title is free text written by an
 // agent, so it also comes as pr_title_sh, one single-quoted shell word: pasted as is, nothing in it is evaluated. record_pr is the complete
 // gstack-autobuilder-ops state request; the session fills in the PR number (0 = not published, which PATCH refuses).
@@ -1530,11 +1449,11 @@ function packetOf(rid, head, body, file, blob, o) {
   return pk
 }
 // The push URLs are read again (URL-blind) as the last step: a redirect set up since the first check must not reach the
-// session that pushes.
+// session that pushes. The same step reads the default branch, the base of the PR.
 async function sameRepo(tag, rid) {
-  const again = await repoIdentity(`${tag} pre-publish`, 'Ship')
-  if (again.why) return `pre-publish identity check: ${again.why}`
-  return again.arg === rid.arg ? '' : `pre-publish identity check: the lane now pushes to ${again.arg}, not ${rid.arg}`
+  const again = await repoIdentity(`${tag} pre-publish`, 'Ship', rid.arg)
+  if (again.why) return { why: `pre-publish identity check: ${again.why}` }
+  return again.arg === rid.arg ? again : { why: `pre-publish identity check: the lane now pushes to ${again.arg}, not ${rid.arg}` }
 }
 
 // ---------- gate loop (retro items 1, 2, 3, 4, 5, 9; v1.8 D-B, D-E) -----------------------------------
@@ -1614,6 +1533,7 @@ async function gateLoop() {
     const gsb = badPaths(gs, ['files_since_base', 'files_since_prev'], `gate start of round ${round}`)
     if (gsb) return { stop: { stopped: `BLOCKED: ${gsb}`, failure_class: 'error' } }
     if (frozenSha && gs.reviewed_sha !== frozenSha) return { stop: { stopped: `BLOCKED: the INVALID re-run of round ${round} is at ${gs.reviewed_sha}, not the frozen SHA ${frozenSha} (HEAD moved); the unresolved review must be re-run on the same code`, failure_class: 'error' } }
+    if (movedOn(gs.reviewed_sha)) return { stop: { stopped: `BLOCKED: gate round ${round}: ${movedOn(gs.reviewed_sha)}`, failure_class: 'check' } }
     frozenSha = ''
     const sinceBase = arr(gs.files_since_base)
     const delta = round === 1 ? sinceBase : arr(gs.files_since_prev)
@@ -1673,7 +1593,7 @@ async function gateLoop() {
     const consP = `Consolidate the ${UNIT} gate, round ${round} (flow ${flow}, gate class ${GATE_CLASS}). Envelopes this round: ${J(envs)}. Carried members (not re-run; their range is unaffected): ${J(carried)}. Read every report they name (Seat X's review text is at its report path; trust the text over any summary). A member with status INVALID or ABSENT supplies no evidence either way.
 RULINGS REGISTER ${RULINGS}: read it FIRST. A claim already in it is not re-verified; a member re-raising it without a new fact is recorded as "re-raise" and counts as PASS for that claim. Verify every NEW claimed [P1] in code (${LANE}, RANGE ${BASE}...${gs.reviewed_sha}); keep it or downgrade it with a code-cited reason. Fail-closed. Apply ${SECF} A Docker failure or a concurrency-suite flake is [P1]. CHANGELOG and docs prose is never [P1]. Then rewrite the register (temp file + mv; JSON array; keep every existing entry) adding one entry per claim adjudicated this round: {claim_id (short hash of file + one-line gist), disposition (kept-P1 | downgraded-P2 | refuted | deferred-to <id> | out-of-scope | re-raise), reason (one sentence, code-cited), round: ${round}, member}.
 Verdict rules (the script re-checks them): CLEAN = Seat C and Seat X both PRESENT with completed reviews and zero kept [P1]; DEGRADED = zero kept [P1] but a seat, or a scheduled Docker/mutation check, ABSENT (never CLEAN); FAIL = any kept [P1] (p1 MUST then list them); BLOCKED = the gate cannot be decided (say why in members). P2 fix-now items never block CLEAN and never trigger a full round.
-p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in earlier rounds. fixes = every kept [P1] (severity P1) plus cheap in-scope P2 fix-now items (severity P2), each with owner in ${J(OWNERS)}, the mutants to re-run to verify it, its files, and checks = the named checks that verify it ({name, command}: the targeted tests plus typecheck). deferred_p2 = the remaining P2s {finding, files, owner, target, cost_if_wrong}. invalidates = members whose evidence the P1 fixes will invalidate beyond the FAILed ones. member_downgrades = each Docker or mutation FAIL you did NOT keep as a [P1], with its code-cited reason. new_p1 = true when a kept [P1] was not raised in any earlier round. members_present = per seat PRESENT|ABSENT|INVALID, per check PASS|FAIL|SKIPPED|ABSENT. Write ${R}/gate-${U}-r${round}-consolidated.md. Return the envelope.`
+p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in earlier rounds. fixes = every kept [P1] (severity P1) plus cheap in-scope P2 fix-now items (severity P2), each with owner in ${J(OWNERS)}, the mutants to re-run to verify it, its files, and checks = the named checks that verify it ({name, command, concurrency}: the targeted tests; typecheck and lint are added anyway). ${CHECK_RULE} deferred_p2 = the remaining P2s {finding, files, owner, target, cost_if_wrong}. invalidates = members whose evidence the P1 fixes will invalidate beyond the FAILed ones. member_downgrades = each Docker or mutation FAIL you did NOT keep as a [P1], with its code-cited reason. new_p1 = true when a kept [P1] was not raised in any earlier round. members_present = per seat PRESENT|ABSENT|INVALID, per check PASS|FAIL|SKIPPED|ABSENT. Write ${R}/gate-${U}-r${round}-consolidated.md. Return the envelope.`
     const c = await callChain(`r${round} consolidate`, synChain(synFirst(A.synConsFrom || 99, round)), consP, { label: `r${round} consolidate`, phase: 'Gate', effort: 'high', schema: CONS })
     if (!c.r) return { stop: { stopped: `BLOCKED: consolidator failed in round ${round} (${c.class}); a consolidator failure, not a gate verdict`, failure_class: c.class } }
     const cons = c.r
@@ -1726,7 +1646,7 @@ p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in
     if (fx.stop) return { stop: fx.stop }
     const hf = await headFiles(`r${round}-p2 delta head`, gs.reviewed_sha, 'Fix')
     if (!hf) return { stop: { stopped: `BLOCKED: P2 fix delta inventory unreadable in round ${round}`, failure_class: 'error' } }
-    if (hf.bad) return { stop: { stopped: `BLOCKED: ${hf.bad}`, failure_class: 'error' } }
+    if (hf.bad || movedOn(hf.head)) return { stop: { stopped: `BLOCKED: ${hf.bad || movedOn(hf.head)}`, failure_class: 'error' } }
     const dc = await deltaChecked(`r${round}-p2`, gs.reviewed_sha, hf.head, uniq(p2.flatMap(f => arr(f.mutants))), `the P2 fix-now items of ${R}/gate-${U}-r${round}-consolidated.md`, 'P2 fix-now verification')
     if (dc.outcome === 'FAILED') return { stop: { stopped: `BLOCKED: scoped delta review failed (${dc.class}); a member failure, not a gate verdict`, failure_class: dc.class } }
     rounds.push({ delta_review: `r${round}-p2`, verdict: dc.r.verdict, outcome: dc.outcome, p1: arr(dc.r.p1).length, counts_as_round: false })
@@ -1746,7 +1666,7 @@ p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in
 function refreshPrompt() {
   const plan = WAVES.map((w, i) => `wave ${i + 1}: ` + w.map(t => `${t.id} [${tierOf(t)}] (${t.impl === 'codex' ? 'Codex' : 'Claude'}: ${routeDesc(t)})`).join(' || ')).join('; then ')
   return `Brief refresh for ship-unit ${UNIT} (flow ${flow}, gate class ${GATE_CLASS}) right before build. Base ${BASE}; lane ${LANE} (branch ${BR} starts at ${BASE}).${opt(A.context, x => ` Unit context: ${x}`)}
-For ${BRIEFS}: verify every path, anchor, symbol, signature, enum/migration fact and base precondition against the code at ${BASE} (read-only); fix stale items in place (edit only under ${B}). Execution plan: ${plan}; the first Claude task of a wave runs in the lane, every other task in its own gstack-lane worktree, and each wave's worktree branches merge into the lane before the next wave. Make the briefs agree (bases, who commits, reports at ${R}/<id>-report.md). Confirm tasks in the same wave are file-disjoint (name overlaps + hunk placement). For each task list its NAMED CHECKS (every command the brief requires to pass: typecheck, lint, named tests — name + exact command) with its scope: targeted, or full_suite when the command runs the whole test suite (Integrate runs that once for the unit; leave the brief's wording alone); and its mutation targets (the P1 set under ${SECF}). Baseline at ${BASE}: GREEN when typecheck passes and the tests the briefs name that already exist there pass. Do not run the full suite for it: CI on ${BASE} is the wider evidence (when you can read its result, say it in open_issues only if it is red).${PRIV(`${DB}_ref`, LANE)} Write ${R}/${U}-brief-refresh.md. Return the envelope (status READY or BLOCKED; disjoint; baseline; tasks[] with named_checks and mutation_targets).`
+For ${BRIEFS}: verify every path, anchor, symbol, signature, enum/migration fact and base precondition against the code at ${BASE} (read-only); fix stale items in place (edit only under ${B}). Execution plan: ${plan}; the first Claude task of a wave runs in the lane, every other task in its own gstack-lane worktree, and each wave's worktree branches merge into the lane before the next wave. Make the briefs agree (bases, who commits, reports at ${R}/<id>-report.md). Confirm tasks in the same wave are file-disjoint (name overlaps + hunk placement). For each task list its NAMED CHECKS (every command the brief requires to pass: typecheck, lint, named tests — name + command) with its scope: targeted, or full_suite when the command runs the whole test suite (Integrate runs that once for the unit; leave the brief's wording alone). ${CHECK_RULE} Turn a brief's command into that form. project: ${PROJECT_ASK}, in the same form. Also list each task's mutation targets (the P1 set under ${SECF}). Baseline at ${BASE}: GREEN when typecheck passes and the tests the briefs name that already exist there pass. Do not run the full suite for it: CI on ${BASE} is the wider evidence (when you can read its result, say it in open_issues only if it is red).${PRIV(`${DB}_ref`, LANE)} Write ${R}/${U}-brief-refresh.md. Return the envelope (status READY or BLOCKED; disjoint; baseline; tasks[] with named_checks and mutation_targets; project).`
 }
 
 async function runWave(wi) {
@@ -1776,7 +1696,8 @@ async function runWave(wi) {
     const t = p.t
     // where.base is the script's own FROM (trusted), never the agent-reported value
     const where = p.inLane ? { kind: 'lane', cwd: LANE } : { kind: 'task', cwd: wtInfo[p.wtTask].path, task: p.wtTask, base: FROM }
-    const job = { id: t.id, tier: tierOf(t), named: namedChecks(t.id), report: `${R}/${t.id}-report.md`, text: `Implement task ${t.id} (${UNIT}, tier ${tierOf(t)}) exactly per ${B}/${t.id}.md${has(A.prebuilt) ? '' : ` (refreshed: ${R}/${U}-brief-refresh.md)`}. Named checks: ${J(namedChecks(t.id))}.${opt(t.note, n => ' ' + n)}` }
+    const named = namedChecks(t.id).map(c => ({ name: c.name, command: fill(c.command, `${DB}_${slug(t.id)}`, where.cwd) }))
+    const job = { id: t.id, tier: tierOf(t), named, report: `${R}/${t.id}-report.md`, text: `Implement task ${t.id} (${UNIT}, tier ${tierOf(t)}) exactly per ${B}/${t.id}.md${has(A.prebuilt) ? '' : ` (refreshed: ${R}/${U}-brief-refresh.md)`}. Named checks: ${J(named)}.${opt(t.note, n => ' ' + n)}` }
     return runChain(job, where, FROM, implChain(t), 'Build') // the skill's routing table, tier guard first
   }))
   const built = {}
@@ -1785,8 +1706,12 @@ async function runWave(wi) {
   if (bad.length) return { stop: { stopped: `wave ${wi + 1} not DONE: ${bad.join(', ')}`, built } }
   if (wtTasks.length) {
     const branches = wtTasks.map(x => ({ task: x, branch: wtInfo[x].branch }))
-    const m = await callChain(`merge wave ${wi + 1}`, ['claude-opus-5-6', 'claude-opus-4-8'], `In lane ${LANE} (branch ${BR}), merge these task branches in this order: ${J(branches)} (git -C ${LANE} merge --no-ff <branch> -m "integrate <task> into ${UNIT}" with the trailer "${TRAILER}"); resolve conflicts preserving each brief's intent (${BRIEFS}).${opt(A.mergeNotes, x => ' ' + x)} Verify typecheck and lint, plus the named checks of only those tasks whose merge had a conflict or needed a seam edit (Integrate re-runs all of them): ${J(wave.map(t => ({ task: t.id, checks: namedChecks(t.id) })))}.${PRIV(DB, LANE)} ${CONC('Build')} ${NO_SUITE('Build')} Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line; a secret_path= / filter_path= refusal = status RED with the lines in notes). ${EDIT_NOTE} Then remove each merged task worktree: ${GL} worktree rm --run-dir ${RUN} --task <task>. Return the envelope (status GREEN or RED, head, notes).`, { label: `merge wave ${wi + 1}`, phase: 'Build', effort: 'high', schema: MERGE })
+    const base = toSpec(project.checks, DB, LANE, 1), rest = wave.map(t => ({ task: t.id, entries: toSpec(namedChecks(t.id).filter(c => !project.checks.some(x => x.command === c.command)), DB, LANE, 1, `${t.id} `) }))
+    const m = await callChain(`merge wave ${wi + 1}`, ['claude-opus-5-6', 'claude-opus-4-8'], `In lane ${LANE} (branch ${BR}), merge these task branches in this order: ${J(branches)} (git -C ${LANE} merge --no-ff <branch> -m "integrate <task> into ${UNIT}" with the trailer "${TRAILER}"); resolve conflicts preserving each brief's intent (${BRIEFS}).${opt(A.mergeNotes, x => ' ' + x)}${PRIV(DB, LANE)} ${BUILD_RULE} Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line; a secret_path= / filter_path= refusal = status RED with the lines in notes). ${EDIT_NOTE} Remove each merged task worktree: ${GL} worktree rm --run-dir ${RUN} --task <task>. conflicts = the id of every task whose merge had a conflict or needed a seam edit ([] when none; Integrate re-runs all checks). ${proofText(base, LANE, `wave${wi + 1}`, `Before you write the spec, append to that array, in this order, the entries of each task in conflicts and of no other: ${J(rest)}. An array that is still empty = no PROOF RUN. A failed entry that a seam caused: fix it, commit, new PROOF RUN; any other failure = status RED.`)} Return the envelope (status GREEN or RED, head = the commit the receipt is about, conflicts, receipt, notes).`, { label: `merge wave ${wi + 1}`, phase: 'Build', effort: 'high', schema: MERGE })
     if (!m.r || m.r.status !== 'GREEN') return { stop: { stopped: `wave ${wi + 1} merge ${m.r ? 'RED' : `failed (${m.class})`}`, built, merge: m.r, failure_class: m.r ? '' : m.class } }
+    const spec = base.concat(rest.filter(x => arr(m.r.conflicts).includes(x.task)).flatMap(x => x.entries))
+    const gap = spec.length ? receiptGap(m.r.receipt, spec, LANE, m.r.head) : ''
+    if (gap) return { stop: { stopped: `wave ${wi + 1} merge RED: ${gap}`, built, merge: m.r, failure_class: 'check' } }
   }
   return { built }
 }
@@ -1816,7 +1741,7 @@ async function shipPhase(g, integ) {
 
   // ledger + hardening rows (v1.8 decision D-E): rote, content decided by the consolidator
   const seen = new Set(), items = []
-  const addItem = (d, sev) => { const k = String(d.finding || ''); if (!k || seen.has(k)) return; seen.add(k); const t = byId[d.aparter]; items.push({ finding: k, files: arr(d.files), severity: sev, owner_tier: t ? tierOf(t) : 'T1', ruling: d.ruling || 'deferred by the gate consolidator', target: d.target || '', cost_if_wrong: d.cost_if_wrong || '' }) }
+  const addItem = (d, sev) => { const k = String(d.finding || ''); if (!k || seen.has(k)) return; seen.add(k); const t = byId[d.owner]; items.push({ finding: k, files: arr(d.files), severity: sev, owner_tier: t ? tierOf(t) : 'T1', ruling: d.ruling || 'deferred by the gate consolidator', target: d.target || '', cost_if_wrong: d.cost_if_wrong || '' }) }
   arr(g.deferred).forEach(d => addItem(d, 'P2'))
   if (shippedOpen) arr(cons.fixes).forEach(f => addItem({ finding: f.item, files: f.files, owner: f.owner, ruling: 'unapplied at the round cap' }, f.severity))
   // every row has an id fixed here: the deferred items first, then the P1s the operator ships open
@@ -1902,26 +1827,27 @@ ${INV_SH}`
   const lateCode = gd.g.files_since.filter(f => !BOOKKEEP_RE.test(f))
   if (lateCode.length) return finish({ stopped: `BLOCKED: unreviewed change after the reviewed head ${fl.head}: ${showPaths(lateCode)}`, final: cons })
   const moved = await sameRepo('ship', rid)
-  if (moved) return finish({ stopped: `BLOCKED: ${moved}`, final: cons, failure_class: 'error' })
-  const publish = packetOf(rid, gd.g.head, body, file, gd.g.body_blob, { reviewed_tree: skip ? prep.r.reviewed_tree : gd.g.reviewed_tree, gated_head: gatedHead, verdict: g.verdict, shipped_open: shippedOpen, members: cons.members_present, rounds: rounds.filter(x => x.round).map(x => `r${x.round}:${x.verdict} ${x.members}`), known_issues: known })
+  if (moved.why) return finish({ stopped: `BLOCKED: ${moved.why}`, final: cons, failure_class: 'error' })
+  const publish = packetOf(rid, gd.g.head, body, file, gd.g.body_blob, { base_branch: moved.base_branch, reviewed_tree: skip ? prep.r.reviewed_tree : gd.g.reviewed_tree, gated_head: gatedHead, verdict: g.verdict, shipped_open: shippedOpen, members: cons.members_present, rounds: rounds.filter(x => x.round).map(x => `r${x.round}:${x.verdict} ${x.members}`), known_issues: known })
   if (!publish) return finish({ stopped: 'BLOCKED: the publish packet is incomplete', final: cons, failure_class: 'error' })
   return finish({ status: 'READY_TO_PUBLISH', publish, integ, final: cons, ship: prep.r, ship_delta: shipDelta, factcheck: fc.r, gated_head: gatedHead })
 }
 
 // A unit that became FULL after a LITE Integrate has no full-suite run yet: run it now, once, as a pure check of `want`
 // (the gated head after the gate; before the gate, whatever HEAD Integrate left). '' = GREEN, else why the unit stops.
-// It changes nothing: a run that moved HEAD or left the tree dirty is a stop, so nothing ungated can ship.
+// It changes nothing: its receipt must be about exactly that head, before and after, with a clean tree.
 async function lateSuite(integ, want) {
-  const label = `full suite ${UNIT}`, demands = suiteDemands()
-  const p = `Full-suite check of ship-unit ${UNIT} in lane ${LANE} (branch ${BR}); the unit became FULL after its LITE integration, so this run is still missing. Check only: edit nothing, commit nothing, fix nothing; a failure is reported, not repaired. start_head = git -C ${LANE} rev-parse HEAD before the run${want ? ` (it must be ${want}; otherwise run nothing and return what you see)` : ''}. files = git -C ${LANE} diff --name-only ${BASE}...HEAD. Run ${suiteText(demands)} At the end: head = git -C ${LANE} rev-parse HEAD, clean = (git -C ${LANE} status --porcelain prints nothing). Append the result to ${R}/${U}-integration.md. Return the envelope.`
+  const label = `full suite ${UNIT}`, spec = suiteSpec()
+  const p = `Full-suite check of ship-unit ${UNIT} in lane ${LANE} (branch ${BR}); the unit became FULL after its LITE integration, so this run is still missing. Check only: edit nothing, commit nothing, fix nothing; a failure is reported, not repaired. HEAD must be ${want}: otherwise run nothing and say so in notes. files = git -C ${LANE} diff --name-only ${BASE}...HEAD. ${proofText(spec, LANE, 'late-suite', SUITE_NOTE)} Append the result to ${R}/${U}-integration.md. Return the envelope.`
   const c = await callChain(label, ['claude-opus-5-6', 'claude-opus-4-8'], p, { label, phase: curPhase, effort: 'high', schema: SUITE })
   const r = c.r
   if (!r) return `BLOCKED: the full-suite run failed (${c.class})`
-  const bad = badPaths(r, ['files'].concat(SUITE_PATHS), 'full-suite run')
+  const bad = badPaths(r, ['files', 'suite_failing'], 'full-suite run')
   if (bad) return `BLOCKED: ${bad}`
-  if (!SHA_RE.test(String(r.start_head || '')) || r.head !== r.start_head || r.clean !== true || (want && r.head !== want)) return `BLOCKED: the full-suite run did not leave the lane exactly as it found it${want ? ` at the gated head ${want}` : ''}`
+  const no = unbound(r.receipt, spec, LANE, want)
+  if (no) return `BLOCKED: the full-suite run proves nothing: ${no}`
   if (!arr(r.files).length) return 'BLOCKED: the full-suite run reports no changed files of the unit'
-  const gap = suiteGap(Object.assign({}, r, { files: uniq(arr(r.files).concat(arr(integ.files))) }), demands.kind) || (demands.apart.length ? integrateGap(r, demands.apart) : '')
+  const gap = receiptGap(r.receipt, spec, LANE, want, SUITE_ID) || await suiteGap(r, uniq(arr(r.files).concat(arr(integ.files))), want, curPhase)
   return gap ? `full suite RED: ${gap}` : ''
 }
 
@@ -1944,10 +1870,14 @@ async function unitFlow() {
     const c = await callChain(`refresh ${UNIT}`, synChain(synFirst(1, 1)), refreshPrompt(), { label: `refresh ${UNIT}`, phase: 'Refresh', effort: 'high', schema: REFRESH })
     if (!c.r) return finish({ stopped: `BLOCKED: brief refresh failed (${c.class})`, failure_class: c.class })
     refresh = c.r
-    takeRefresh(refresh.tasks)
+    const bad = [takeRefresh(refresh.tasks), takeProject(refresh.project, true)].filter(Boolean).join('; ')
     if (refresh.status !== 'READY' || refresh.disjoint === false || refresh.baseline === 'RED') {
       return finish({ stopped: `refresh not ready (status ${refresh.status}, disjoint ${refresh.disjoint}, baseline ${refresh.baseline})`, refresh, decision: `${UNIT}: brief refresh found ${J(arr(refresh.open_issues))}` })
     }
+    if (bad) return finish({ stopped: `refresh not ready: check command(s) that cannot run in every checkout: ${bad}`, refresh, failure_class: 'check' })
+  } else {
+    const bad = await loadProject('Refresh', true)
+    if (bad) return finish({ stopped: `BLOCKED: ${bad}`, failure_class: 'check' })
   }
 
   enter('Build')
@@ -1987,21 +1917,21 @@ async function unitFlow() {
   enter('Integrate')
   await writeState('Integrate')
   // retro-2026-10-19 item 6: SHIP_METER on production LOC, the skill's step-f meter (METER) + the R7 linear rule (LINEAR)
-  // LITE runs targeted tests, unless a brief of a built task demanded the full suite
-  const demands = suiteDemands(), named = owedChecks()
-  const needsSuite = flow !== 'LITE' || demands.all.length > 0
-  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test. Run each of these named checks yourself, whatever an earlier step reported, and record it in checks[] under exactly this name: ${J(named)}. ${CMD_NOTE}${PRIV(DB, LANE)} ${CONC('Integrate')} ${!needsSuite ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any. Then run ' + suiteText(demands)} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
+  // LITE runs targeted tests, unless a brief of a built task demanded the full suite.
+  // Seams are fixed and committed first: the receipt is about the head that goes to the gate.
+  const needsSuite = flow !== 'LITE' || suiteDemands().length > 0
+  const spec = toSpec(project.checks.concat(IDS.flatMap(id => namedChecks(id).map(c => Object.assign({}, c, { name: `${id}: ${c.name}` })))), DB, LANE).concat(needsSuite ? suiteSpec() : [])
+  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. In this order: 1) any codegen step the project needs; ${needsSuite ? 'migrations apply cleanly and idempotently on a fresh private database when the unit adds any' : 'the tests of touched modules that no brief names (no full suite); a failure = RED'}.${PRIV(DB, LANE)} 2) Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. The PROOF RUN is long: have typecheck and the tests near a seam green before it. ${EDIT_NOTE} 3) Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. 4) ${proofText(spec, LANE, 'integrate', `A failed entry that a seam caused: fix it, commit, then steps 3 and 4 again. Any other failure: return the receipt as it is; the script judges it, so it does not change status.${needsSuite ? ` ${SUITE_NOTE}` : ''}`)} Write ${R}/${U}-integration.md. Return the envelope (head = the commit the receipt is about).`
   const ic = await callChain(`integrate ${UNIT}`, ['claude-opus-5-6', 'claude-opus-4-8'], intP, { label: `integrate ${UNIT}`, phase: 'Integrate', effort: 'high', schema: INT })
   const integ = ic.r
   if (!integ) return finish({ stopped: `BLOCKED: integration agent failed (${ic.class})`, failure_class: ic.class, refresh, built })
   if (integ.status !== 'GREEN') return finish({ stopped: 'integration RED', refresh, built, integ })
   if (!Number.isFinite(Number(integ.prod_loc)) || !Number.isFinite(Number(integ.test_loc)) || Number(integ.prod_loc) < 0 || Number(integ.test_loc) < 0 || !Array.isArray(integ.files) || typeof integ.linear !== 'boolean') return finish({ stopped: 'SHIP_METER STOP: the integration envelope lacks a meter reading, the file list or the linear flag (fail closed)', refresh, built, integ })
-  const ib = badPaths(integ, ['files'].concat(SUITE_PATHS), 'integration file list')
+  const ib = badPaths(integ, ['files', 'suite_failing'], 'integration file list')
   if (ib) return finish({ stopped: `BLOCKED: ${ib}`, refresh, built, failure_class: 'error' })
-  const owed = named.concat(demands.apart), unproved = arr(integ.checks).length ? unproven(owed, integ.checks) : []
-  if (unproved.length) integ.checks = integ.checks.concat(await recheck(unproved, 'integrate', 'Integrate', integ.head))
-  const sg = integrateGap(integ, owed) || (needsSuite ? suiteGap(integ, demands.kind) : '')
+  const sg = receiptGap(integ.receipt, spec, LANE, integ.head, needsSuite ? SUITE_ID : '') || (needsSuite ? await suiteGap(integ, integ.files, integ.head, 'Integrate') : '')
   if (sg) return finish({ stopped: `integration RED: ${sg}`, refresh, built, integ })
+  provenHead = integ.head
   if (meterStop) integ.meter_stop = meterStop
   const prod = Number(integ.prod_loc), test = Number(integ.test_loc)
   integ.loc = prod + test
@@ -2022,7 +1952,7 @@ async function unitFlow() {
   // flow can become FULL after Integrate decided what to run (LOC cap, sensitive path; later a kept [P1] in the gate)
   let suiteRan = needsSuite
   if (flow !== 'LITE' && !suiteRan) {
-    const why = await lateSuite(integ, '')
+    const why = await lateSuite(integ, integ.head)
     if (why) return finish({ stopped: why, refresh, built, integ, failure_class: /^BLOCKED/.test(why) ? 'error' : 'check' })
     suiteRan = true
   }
@@ -2076,12 +2006,14 @@ ${PSETUP_SH}`, { label: `PATCH #${N} setup`, phase: 'Fix', model: 'haiku', effor
   if (st.head_ref !== BR) return finish({ stopped: `BLOCKED: PR #${N} head branch is ${st.head_ref || 'unknown'}, not ${BR}` })
   if (!SHA_RE.test(String(st.head || '')) || st.head !== st.remote_head) return finish({ stopped: `BLOCKED: PATCH lane not ready (${st.head || 'no head'}; ${st.reason})` })
   const from = st.head
+  const noCmd = await loadProject('Fix', false)
+  if (noCmd) return finish({ stopped: `BLOCKED: ${noCmd}`, failure_class: 'check' })
   const findings = `the PATCH request for PR #${N}${opt(A.context, x => `: ${x}`)}`
   const fx = await fixPass(fixes, 'patch', findings, 'Fix')
   if (fx.stop) return finish(fx.stop)
   const hf = await headFiles('PATCH delta files', from, 'Fix')
   if (!hf) return finish({ stopped: 'BLOCKED: PATCH delta file inventory unreadable', failure_class: 'error' })
-  if (hf.bad) return finish({ stopped: `BLOCKED: ${hf.bad}`, failure_class: 'error' })
+  if (hf.bad || movedOn(hf.head)) return finish({ stopped: `BLOCKED: ${hf.bad || movedOn(hf.head)}`, failure_class: 'error' })
   const files = hf.files
   if (!files.length) return finish({ stopped: 'PATCH produced no change' })
   const sens = sensitiveFiles(files)
@@ -2109,8 +2041,8 @@ ${PSETUP_SH}`, { label: `PATCH #${N} setup`, phase: 'Fix', model: 'haiku', effor
   const late = gd.g.files_since.filter(f => !PROSE_RE.test(f))
   if (late.length) return finish({ stopped: `BLOCKED: unreviewed change after the reviewed head ${hf.head}: ${showPaths(late)}`, review })
   const moved = await sameRepo(`PATCH #${N}`, rid)
-  if (moved) return finish({ stopped: `BLOCKED: PATCH ${moved}`, review, failure_class: 'error' })
-  const publish = packetOf(rid, gd.g.head, body, file, gd.g.body_blob, { pr: Number(N), patch_from: from, reviewed_tree: gd.g.reviewed_tree, verdict: review.delta ? 'PATCH_DELTA_PASS' : 'PATCH_FACTCHECK_CLEAN', members: (review.delta || review.factcheck).members || (review.delta ? 'one Claude seat' : 'fact-check'), rounds: [], known_issues: [] })
+  if (moved.why) return finish({ stopped: `BLOCKED: PATCH ${moved.why}`, review, failure_class: 'error' })
+  const publish = packetOf(rid, gd.g.head, body, file, gd.g.body_blob, { base_branch: moved.base_branch, pr: Number(N), patch_from: from, reviewed_tree: gd.g.reviewed_tree, verdict: review.delta ? 'PATCH_DELTA_PASS' : 'PATCH_FACTCHECK_CLEAN', members: (review.delta || review.factcheck).members || (review.delta ? 'one Claude seat' : 'fact-check'), rounds: [], known_issues: [] })
   if (!publish) return finish({ stopped: 'BLOCKED: the publish packet is incomplete', review, failure_class: 'error' })
   return finish({ status: 'READY_TO_PUBLISH', publish, pr: Number(N), head: gd.g.head, review })
 }

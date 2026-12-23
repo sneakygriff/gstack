@@ -81,12 +81,18 @@ test('READY_TO_PUBLISH: every consumer hands the packet to the session, and the 
  const all=['SKILL.md','sections/build.md','sections/contracts.md','sections/release.md','sections/workflow-reference.md'].map(read).join('\n');
  expect(all).not.toMatch(/shipAttempt|script returns READY \(|returns `PUBLISHED/);
  const release=read('sections/release.md');const steps=release.split('**Publish the packet')[1].split('**After publication')[0];
- const order=['**Authority.**','`pr_body_blob`','Step 14.5','**plain prose only**','gstack-lane commit --cwd','--name-status <packet head> HEAD','gstack-lane scan --cwd','gh pr list --repo','"Known issues (shipped open)"','redaction scans','gh pr edit <n>','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','gh pr create','headRefName,headRefOid','record_pr','gstack-ci-state --pr'];
- const at=order.map(x=>steps.indexOf(x));expect(at).not.toContain(-1);expect([...at].sort((a,b)=>a-b)).toEqual(at);
+ const order=['**Authority.**','`pr_body_blob`','Step 14.5','**plain prose only**','gstack-lane commit --cwd','--name-status <packet head> HEAD','gstack-lane scan --cwd','gh pr list --repo','"Known issues (shipped open)"','--from-file <pr_body_file>','<pr_title_sh> | ~/','git hash-object --no-filters <pr_body_file>`. Directly before','gh pr edit <n>','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','gh pr create --repo','headRefName,headRefOid','record_pr','gstack-ci-state --pr'];
+ const flat=steps.replace(/\s+/g,' ');const at=order.map(x=>flat.indexOf(x));expect(at).not.toContain(-1);expect([...at].sort((a,b)=>a-b)).toEqual(at);
  const audit=steps.split('**Documentation audit')[1].split('4. **PR text.**')[0].replace(/\s+/g,' ');
  expect(audit).toContain('ends in `.md`, `.txt`, `.rst` or `.adoc` and is not generated output');expect(audit).toMatch(/Any other edit — a `\.tmpl` or `\.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing/);
  expect(audit).toContain('each `M` or `A`');expect(audit).not.toContain('permitted doc paths');
  expect(steps.replace(/\s+/g,' ')).toContain('a stacked unit carries over every entry of its "Known issues (shipped open)" section that the new text lacks');
  expect(steps).not.toMatch(/push (?:-f\b|--force)|--no-verify/);expect(steps).toMatch(/never reword,\s+wrap or reroute/);
- for(const bin of ['gstack-lane','gstack-ci-state','gstack-autobuilder-ops'])expect(fs.existsSync(path.join(import.meta.dir,'..','bin',bin))).toBe(true);
+ // the session edits one file and compares names; the content diff and the doc edits are the audit subagent's
+ expect(audit).toContain("Reading the content diff and every doc edit are that subagent's work");
+ expect(read('sections/contracts.md').replace(/\s+/g,' ')).toContain("During publish you may edit one file, the packet's PR body file, and run only the file-name checks step f names; the content diff and every documentation edit belong to the audit subagent.");
+ expect(flat).toContain("Run nothing else from ship's Step 19");expect(steps).not.toContain('<default branch>');
+ const resume=release.split('**On a resume**')[1].split('**After publication')[0].replace(/\s+/g,' ');
+ for(const rule of ['The ref is `head`: pushed, go on at step 7','absent, or an ancestor of `head`','not pushed yet','Anything else is `BLOCKED`'])expect(resume).toContain(rule);
+ for(const bin of ['gstack-lane','gstack-ci-state','gstack-autobuilder-ops','gstack-redact','gstack-check-run','gstack-suite-shards'])expect(fs.existsSync(path.join(import.meta.dir,'..','bin',bin))).toBe(true);
 });
