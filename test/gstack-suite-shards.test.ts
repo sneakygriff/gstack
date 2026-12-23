@@ -1,4 +1,4 @@
-import { test, expect, afterEach } from 'bun:test';
+import { test, expect, afterEach, afterAll } from 'bun:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -6,6 +6,8 @@ import { spawn, spawnSync } from 'node:child_process';
 
 const root = path.resolve(import.meta.dir, '..');
 const helper = path.join(root, 'bin/gstack-suite-shards');
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'suite-shards-home-')); // the prefix locks live here
+process.env.GSTACK_HOME = home; afterAll(() => fs.rmSync(home, { recursive: true, force: true }));
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -73,6 +75,10 @@ for (const [name, [body, reason]] of Object.entries(RED)) test(`fails although e
 const LOOSE: Record<string, string> = {
   'a crash after a green summary': `${PASS}; exit 1`,
   'an unhandled error next to a named failure': `printf ' FAIL  test/a.test.ts > x\\n Test Files  1 failed | 2 passed (3)\\n      Tests  1 failed | 9 passed (10)\\n     Errors  1 error\\n'; exit 1`,
+  'two summaries, the names from the first': `printf ' FAIL  test/a.test.ts > x\\n Test Files  1 failed (1)\\n      Tests  1 failed (1)\\n Test Files  1 failed | 2 passed (3)\\n      Tests  1 failed | 9 passed (10)\\n'; exit 1`,
+  'a FAIL line that names no file': `printf ' FAIL  test/a.test.ts > x\\n FAIL  global setup\\n Test Files  1 failed | 2 passed (3)\\n      Tests  1 failed | 9 passed (10)\\n'; exit 1`,
+  'a FAIL line after the summary': `printf ' FAIL  test/a.test.ts > x\\n Test Files  1 failed | 2 passed (3)\\n      Tests  1 failed | 9 passed (10)\\n FAIL  test/b.test.ts > y\\n'; exit 1`,
+  'more names than failed files': `printf ' FAIL  test/a.test.ts > x\\n FAIL  test/b.test.ts > x\\n Test Files  1 failed | 2 passed (3)\\n      Tests  1 failed | 9 passed (10)\\n'; exit 1`,
   'fewer names than failed files': `printf ' FAIL  test/a.test.ts > x\\n Test Files  2 failed | 2 passed (4)\\n      Tests  2 failed | 9 passed (11)\\n'; exit 1`,
 };
 for (const [name, body] of Object.entries(LOOSE)) test(`the failing list is incomplete: ${name}`, () => {
@@ -125,16 +131,36 @@ test('database names stay within 50 bytes, distinct per shard and per long prefi
   expect(fs.readdirSync(g.dir).filter(n => n.startsWith('args-'))).toEqual([]);
 }, 30_000);
 
-test('a second run on the same output dir is refused while the first is alive; a dead lock is taken over', () => {
-  const f = fixture(PASS); fs.mkdirSync(path.join(f.out, '.lock'), { recursive: true });
-  fs.writeFileSync(path.join(f.out, '.lock/pid'), String(process.pid));
-  const r = run(argv(f)); expect(r.code).toBe(2); expect(r.err).toContain('another run holds');
-  expect(fs.existsSync(path.join(f.dir, 'args-1'))).toBe(false); expect(fs.existsSync(path.join(f.out, '.lock/pid'))).toBe(true);
-  const dead = spawnSync('true', [], { timeout: 5000 }).pid!;
-  fs.writeFileSync(path.join(f.out, '.lock/pid'), String(dead)); expect(run(argv(f)).code).toBe(0);
+test('line and column behind a file name are dropped; a name printed under an earlier summary is not this run', () => {
+  const at = run(argv(fixture(`printf ' FAIL  test/a.test.ts:12:3 > x\\n FAIL  test/b.test.ts:9:1\\n Test Files  2 failed | 1 passed (3)\\n      Tests  2 failed (2)\\n'; exit 1`), '1'));
+  expect(at.res.failing_files).toEqual(['test/a.test.ts', 'test/b.test.ts']); expect(at.res.failing_files_complete).toBe(true);
+  const two = run(argv(fixture(`printf ' FAIL  test/old.test.ts > x\\n Test Files  1 failed (1)\\n      Tests  1 failed (1)\\n FAIL  test/new.test.ts > x\\n Test Files  1 failed (1)\\n      Tests  1 failed (1)\\n'; exit 1`), '1'));
+  expect(two.res.failing_files).toEqual(['test/new.test.ts']); expect(two.res.failing_files_complete).toBe(false);
 }, 30_000);
 
-for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]] as const) test(`${signal} stops the shards' whole process groups and nothing else`, async () => {
+test('a lock is never taken over, not even a dead one: the refusal says what to check', () => {
+  const f = fixture(PASS); fs.mkdirSync(path.join(f.out, '.lock'), { recursive: true });
+  for (const pid of [process.pid, spawnSync('true', [], { timeout: 5000 }).pid!]) {
+    fs.writeFileSync(path.join(f.out, '.lock/pid'), String(pid));
+    const r = run(argv(f)); expect(r.code).toBe(2);
+    expect(r.err).toContain(`another run holds ${f.out}/.lock (pid ${pid})`); expect(r.err).toContain('check that no shard survived it');
+    expect(fs.existsSync(path.join(f.dir, 'args-1'))).toBe(false); expect(fs.existsSync(path.join(f.out, '.lock/pid'))).toBe(true);
+  }
+}, 30_000);
+
+test('an orphan keeps its databases: a new --out on the same prefix is refused, another prefix runs, a finished run frees it', async () => {
+  const f = fixture(`if [ "$1" = ab_orphan_s1of1 ] && [ ! -e "$D/go" ]; then echo $$ > "$D/pid"; while [ ! -e "$D/go" ]; do sleep 0.1; done; fi\n${PASS}`);
+  const p = spawn(helper, argv(f, '1', 'ab_orphan'), { stdio: 'ignore' }), gone = new Promise(r => p.on('close', r));
+  await until(() => fs.existsSync(path.join(f.dir, 'pid')) && fs.readFileSync(path.join(f.dir, 'pid'), 'utf8').trim() !== '');
+  const shard = Number(fs.readFileSync(path.join(f.dir, 'pid'), 'utf8')), next = { ...f, out: path.join(f.dir, 'out2') };
+  try {
+    p.kill('SIGKILL'); await gone; expect(alive(shard)).toBe(true);
+    const r = run(argv(next, '1', 'ab_orphan')); expect(r.code).toBe(2); expect(r.err).toContain('suite-shards-ab_orphan-');
+    expect(run(argv(next, '1', 'ab_other')).code).toBe(0); expect(run(argv(next, '1', 'ab_other')).code).toBe(0);
+  } finally { fs.writeFileSync(path.join(f.dir, 'go'), ''); await until(() => !alive(shard)); }
+}, 40_000);
+
+for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]] as const) test(`${signal} stops the shards' whole process groups and nothing else`, async () => {
   // The runner's own child is what a signal to the runner alone would leave behind.
   // Each process reports the signal it received: a KILL at the end of the grace would not leave a mark.
   const name = signal.slice(3);
@@ -151,7 +177,7 @@ for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]] as const) test(
     expect(await exited).toBe(code);
     await until(() => pids.every(x => !alive(x)), 5000);
     // A background child of a non-interactive shell starts with INT ignored; the closing KILL is what ends it.
-    for (const who of ['got-runner-1', 'got-runner-2', ...(name === 'TERM' ? ['got-child-1', 'got-child-2'] : [])]) expect([who, fs.existsSync(path.join(f.dir, who))]).toEqual([who, true]);
+    for (const who of ['got-runner-1', 'got-runner-2', ...(name !== 'INT' ? ['got-child-1', 'got-child-2'] : [])]) expect([who, fs.existsSync(path.join(f.dir, who))]).toEqual([who, true]);
     expect(JSON.parse(out)).toMatchObject({ ok: false, interrupted: name });
     expect(alive(other.pid!)).toBe(true); expect(fs.existsSync(path.join(f.out, '.lock'))).toBe(false);
   } finally { other.kill('SIGKILL'); if (p.exitCode === null) p.kill('SIGKILL'); }

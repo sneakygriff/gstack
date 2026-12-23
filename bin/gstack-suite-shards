@@ -14,14 +14,17 @@
 # Output: one JSON line on stdout, also written to <out>/result.json; logs in <out>/shard-<i>.log.
 # Exit: 0 only when every shard exited 0 AND reports at least one test file that ran, none that
 # failed and no error outside a test. 1 = a shard failed, ran nothing or printed no readable summary,
-# or its log could not be read to the end. 2 = bad arguments, or a
-# run on the same --out is still alive. 130/143 = interrupted; INT/TERM go to the process groups of
-# the shards this run started and to nothing else.
+# or its log could not be read to the end. 2 = bad arguments, or another run holds the lock of this
+# --out or of this --db-prefix (a lock is never taken over: a dead run's shards may still be alive).
+# 129/130/143 = interrupted; HUP/INT/TERM go to the process groups of the shards this run started
+# and to nothing else.
+# failing_files_complete is true only when each log holds one summary, every FAIL line names a file and
+# their number is that summary's count of failed files.
 set -u
 export LC_ALL=C
 
 ss_die() { printf 'gstack-suite-shards: %s\n' "$1" >&2; exit 2; }
-ss_usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
+ss_usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
   run) shift ;;
@@ -51,15 +54,18 @@ done
 case "$OUT" in /*) ;; *) ss_die "--out must be an absolute path" ;; esac
 mkdir -p "$OUT" || ss_die "cannot create --out"
 
-# A second run would drop the databases the first one is using.
-if ! mkdir "$OUT/.lock" 2>/dev/null; then
-  ss_pid="$(cat "$OUT/.lock/pid" 2>/dev/null || true)"
-  if [ -z "$ss_pid" ] || kill -0 "$ss_pid" 2>/dev/null; then
-    ss_die "another run holds $OUT/.lock (pid ${ss_pid:-unknown}); wait for it, or use a new --out and --db-prefix"
-  fi
-fi
-printf '%s\n' "$$" > "$OUT/.lock/pid" || ss_die "cannot write the lock"
-trap 'rm -f "$OUT/.lock/pid"; rmdir "$OUT/.lock" 2>/dev/null' EXIT
+# A second run would drop the databases the first one is using, so the prefix is locked too, whatever the --out.
+# A lock left by a killed run stays: its shards can outlive it, and only a person can tell.
+LOCKS=()
+ss_unlock() { local l; for l in ${LOCKS[@]+"${LOCKS[@]}"}; do rm -f "$l/pid"; rmdir "$l" 2>/dev/null; done; }
+trap ss_unlock EXIT
+ss_lock() { # <dir>
+  mkdir -p "$(dirname "$1")" || ss_die "cannot create the lock directory of $1"
+  mkdir "$1" 2>/dev/null || ss_die "another run holds $1 (pid $(cat "$1/pid" 2>/dev/null || echo unknown)). Wait for it. If that process is gone, check that no shard survived it (ps -axo pid,command | grep '${PREFIX}_') and only then remove $1"
+  LOCKS+=("$1"); printf '%s\n' "$$" > "$1/pid" || ss_die "cannot write the lock"
+}
+ss_lock "${GSTACK_HOME:-$HOME/.gstack}/locks/suite-shards-${PREFIX:0:100}-$(printf '%s' "$PREFIX" | cksum | cut -d' ' -f1)"
+ss_lock "$OUT/.lock"
 rm -f "$OUT/result.json" "$OUT"/shard-[1-6].log
 
 ss_db() { # <i>
@@ -85,6 +91,7 @@ ss_forward() { # <signal> <exit code>
 }
 trap 'ss_forward TERM 143' TERM
 trap 'ss_forward INT 130' INT
+trap 'ss_forward HUP 129' HUP
 
 START=$(date +%s)
 i=1
@@ -115,8 +122,9 @@ while [ "$i" -le "$N" ]; do
 done
 WALL=$(( $(date +%s) - START ))
 
-# Read each log: the LAST summary counts, colours stripped. Tab-separated: S = the shard, F = a failing
-# file, C = its counts (always the parser's last line), X = the parser itself failed.
+# Read each log: the LAST summary counts, with the names printed above it since the one before, colours stripped.
+# Tab-separated: S = the shard, F = a failing file, C = its counts (always the parser's last line; the third field says
+# the names are not the whole story), X = the parser itself failed.
 i=1
 while [ "$i" -le "$N" ]; do
   log="$OUT/shard-$i.log"; [ -f "$log" ] || : > "$log"
@@ -129,14 +137,15 @@ while [ "$i" -le "$N" ]; do
         split(parts[k], a, " "); if (a[2] == "passed") p += a[1]; else if (a[2] == "failed") f += a[1]; else o += a[1]
       }
     }
-    /^ *Test Files  / { s = $0; sub(/^ *Test Files +/, "", s); counts(s); files = bad ? "" : p "\t" f "\t" o; tests = ""; loose = 0 }
+    /^ *Test Files  / { s = $0; sub(/^ *Test Files +/, "", s); counts(s); files = bad ? "" : p "\t" f "\t" o; tests = ""; loose = 0; sums++; last = names; names = ""; split("", seen) }
     /^ *Tests  / { s = $0; sub(/^ *Tests +/, "", s); if (s ~ /^no tests *$/) tests = "0\t0\t0"; else { counts(s); tests = bad ? "" : p "\t" f "\t" o } }
     /^ *Errors  +[1-9][0-9]* error/ { loose = 1 } # vitest: errors outside any test, so no file is named
     /^ *FAIL  / {
-      s = $0; sub(/^ *FAIL +/, "", s); sub(/^\|[^|]*\| +/, "", s); sub(/ > .*$/, "", s); sub(/ +\[ .*$/, "", s); sub(/ +$/, "", s)
-      if (s != "" && !(s in seen)) { seen[s] = 1; print "F\t" s }
+      s = $0; sub(/^ *FAIL +/, "", s); sub(/^\|[^|]*\| +/, "", s); sub(/ > .*$/, "", s); sub(/ +\[ .*$/, "", s); sub(/ +$/, "", s); sub(/(:[0-9]+)+$/, "", s)
+      if (s !~ /[^ \/]\.[A-Za-z0-9]+$/) odd = 1
+      else if (!(s in seen)) { seen[s] = 1; names = names "F\t" s "\n" }
     }
-    END { print "C\t" id "\t" (loose + 0) "\t" ((files != "" && tests != "") ? files "\t" tests : "none") }'
+    END { printf "%s", last; print "C\t" id "\t" (loose + 0) (odd || sums > 1 || names != "" ? "?" : "") "\t" ((files != "" && tests != "") ? files "\t" tests : "none") }'
   case "${PIPESTATUS[*]}" in '0 0') ;; *) printf 'X\t%s\n' "$i" ;; esac
   i=$((i + 1))
 done | awk -F'\t' -v want="$N" -v wall="$WALL" -v stopped="$STOPPED" '
@@ -146,7 +155,7 @@ done | awk -F'\t' -v want="$N" -v wall="$WALL" -v stopped="$STOPPED" '
   $1 == "F" { named[id]++; if (!($2 in seen)) { seen[$2] = 1; fl = fl (fl == "" ? "" : ",") q($2) } }
   $1 == "X" { broken[$2] = 1 }
   $1 == "C" && $2 == id {
-    records[id]++; loose[id] = $3; have[id] = 0
+    records[id]++; loose[id] = $3 + 0; vague[id] = ($3 ~ /\?/); have[id] = 0
     if ($4 != "none") { have[id] = (NF == 9); for (k = 4; k <= 9; k++) if ($k !~ /^[0-9]+$/) have[id] = 0; for (k = 1; k <= 6; k++) c[id, k] = $(k + 3) }
     else if (NF != 4) broken[id] = 1
   }
@@ -164,8 +173,8 @@ done | awk -F'\t' -v want="$N" -v wall="$WALL" -v stopped="$STOPPED" '
       else if (c[i, 2] > 0 || c[i, 5] > 0) why = "summary reports failures"
       else if (loose[i]) why = "errors outside a test"
       if (why != "") allbad = 1
-      # A red shard explains itself only when it names every failed file and nothing failed outside a file.
-      if (why != "" && (!have[i] || named[i] + 0 == 0 || named[i] < c[i, 2] || loose[i])) partial = 1
+      # A red shard explains itself only when it names exactly its failed files and nothing failed outside a file.
+      if (vague[i] || (why != "" && (!have[i] || named[i] + 0 == 0 || named[i] != c[i, 2] || loose[i]))) partial = 1
       sh = sh (sh == "" ? "" : ",") "{\"shard\":" i ",\"ok\":" (why == "" ? "true" : "false") ",\"exit\":" code[i] ",\"reason\":" q(why) \
         ",\"db\":" q(db[i]) ",\"files\":" (have[i] ? obj(c[i, 1], c[i, 2], c[i, 3]) : "null") ",\"tests\":" (have[i] ? obj(c[i, 4], c[i, 5], c[i, 6]) : "null") ",\"log\":" q(log_[i]) "}"
     }
