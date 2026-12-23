@@ -97,8 +97,9 @@ ready tasks into the script's `waves`.
   the script writes the exact commands, the agent runs them unchanged through `gstack-check-run` on the committed, clean
   HEAD, and the script compares ids, commands, worktree, head and exit codes for equality. Integrate, the merge
   checks, fixes, escalations and PATCH count only that way, and a later commit voids the receipt. Hence check commands are
-  **location-free** (run from the root of any checkout, no `cd`, no lane path, `@DB@` and `@WT@` for a private runner);
-  one that is not stops the unit at refresh.
+  **location-free** (run from the root of any checkout, no `cd`, no lane path, `@DB@` and `@WT@` for a private runner)
+  and never hide a failure (no `||`, no background `&`); one that breaks this stops the unit at refresh. A test file that
+  also fails at the base is excused only when an unchanged control file passes there in the same receipt.
 
 A failing task: re-query ground truth via a fresh subagent before re-dispatching; 2 failed
 re-dispatches of the SAME task → `BLOCKED` with its last envelope.

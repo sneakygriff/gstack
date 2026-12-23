@@ -388,7 +388,7 @@ const RECEIPT = { type: 'object', properties: { cwd: STR, head_before: STR, head
 const ENV = { type: 'object', properties: { status: STR, head: STR, receipt: RECEIPT, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
-const SUITE_PROPS = { suite_failing: STRS, suite_failing_complete: { type: 'boolean' } }
+const SUITE_PROPS = { suite_failing: STRS, suite_failing_complete: { type: 'boolean' }, suite_control: STR }
 const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt', 'suite_failing_complete'] }
 const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, notes: STR }, required: ['receipt'] }
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['status', 'head', 'prod_loc', 'test_loc', 'linear', 'files', 'receipt'] }
@@ -680,8 +680,8 @@ async function finish(res0) {
 // A check command never says where it runs. The two things that differ per place are tokens the script fills in, so the
 // command that must run is known here to the last character and a receipt is compared by plain equality.
 const DB_TOK = '@DB@', WT_TOK = '@WT@', FILE_TOK = '@FILE@', SUITE_ID = 'full suite'
-const CHECK_RULE = `A check command is one bare command that runs from the root of any checkout: no cd, no lane, run or task-worktree path, nothing that hides its exit status (no "; echo", no "|| true", no pipe into tail)${opt(A.privtest, p => `; a DB-backed test runs as ${p} ${DB_TOK} ${WT_TOK} run <files>, with ${DB_TOK} and ${WT_TOK} left exactly like that (the script fills in the database and the checkout)`)}. concurrency = true for a multi-connection / race suite (the script repeats it 5x).`
-const PROJECT_ASK = `checks = the project's own typecheck and lint commands (only those it has); full_suite_command = its default whole-suite command; test_file_command = the command that runs ONE test file, with ${FILE_TOK} where the file goes`
+const CHECK_RULE = `A check command is one bare command that runs from the root of any checkout: no cd, no lane, run or task-worktree path, nothing that hides its exit status: no "||", no background "&", no "&&" together with ";" or a second line, not even inside quotes (split it into two checks, or name a script); it runs under bash -e -o pipefail${opt(A.privtest, p => `; a DB-backed test runs as ${p} ${DB_TOK} ${WT_TOK} run <files>, with ${DB_TOK} and ${WT_TOK} left exactly like that (the script fills in the database and the checkout)`)}. concurrency = true for a multi-connection / race suite (the script repeats it 5x).`
+const PROJECT_ASK = `checks = the project's own typecheck and lint commands (only those it has); full_suite_command = its default whole-suite command; test_file_command = the command that runs ONE test file, with ${FILE_TOK} as a word of its own where the file goes, and no quotes`
 const pathRe = p => new RegExp(`(?<![A-Za-z0-9_.@/-])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_.-])`, 'g')
 // -> { command } with the known checkouts replaced by the token, or { why } it could not run anywhere else
 function placeFree(cmd) {
@@ -690,6 +690,7 @@ function placeFree(cmd) {
   const rest = has(A.privtest) ? c.split(A.privtest).join('') : c
   const why = !c ? 'it has no command'
     : /(^|[\s;&|(])cd\s/.test(c) ? 'it changes directory'
+    : c.includes('||') || c.replace(/&&|[<>]&|&>/g, '').includes('&') || (c.includes('&&') && /[;\n]/.test(c)) ? 'it can hide a failure ("||", a background "&", or "&&" together with ";" or a second line)'
       : [RUN, REPO].some(p => pathRe(p).test(rest)) ? 'it names a run or repository path'
         : rest !== c && !(c.includes(DB_TOK) && c.includes(WT_TOK)) ? `it calls the private runner without ${DB_TOK} and ${WT_TOK}` : ''
   return why ? { why } : { command: c }
@@ -702,10 +703,12 @@ const fill = (cmd, db, wt) => cmd.split(DB_TOK).join(db).split(WT_TOK).join(wt)
 const toSpec = (checks, db, wt, times = 5, pre = '') => uniqCmd(checks).flatMap((c, i) => Array.from({ length: c.concurrency ? times : 1 }, (_, n) => ({ id: `${pre}${i + 1} ${c.name}${n ? ` (repeat ${n + 1})` : ''}`, command: fill(c.command, db, wt) })))
 
 const namedChecks = id => arr(refreshTasks[id] && refreshTasks[id].named_checks)
+// plain text, no shell reading: any quote, escape or comment sign in the command is refused
+const fileWord = c => { const w = c.split(/\s+/).filter(x => x.includes(FILE_TOK)); return w.length > 0 && w.every(x => x === FILE_TOK) && !/['"`\\#]/.test(c) }
 let project = { checks: [], full_suite_command: '', test_file_command: '' }
 // Both return '' or every check that cannot be used, by name: a unit stops here, before anything is built on it.
 function takeProject(p, suite) {
-  const bad = [], one = (k, tok) => { const c = placeFree(p && p[k]), why = c.why || (tok && !c.command.includes(tok) ? `it lacks ${tok}` : ''); if (why && suite && !has(A.privtest)) bad.push(`${k}: ${why}`); return why ? '' : c.command }
+  const bad = [], one = (k, tok) => { const c = placeFree(p && p[k]), why = c.why || (tok && !fileWord(c.command) ? `it needs ${tok} as a word of its own, without quotes` : ''); if (why && suite && !has(A.privtest)) bad.push(`${k}: ${why}`); return why ? '' : c.command }
   project = { checks: cleanChecks(p && p.checks, 'project check', bad), full_suite_command: one('full_suite_command'), test_file_command: one('test_file_command', FILE_TOK) }
   return bad.join('; ')
 }
@@ -735,7 +738,7 @@ function suiteSpec() {
   const same = [project.full_suite_command].concat(has(A.privtest) ? ['vitest run', 'npx vitest run', 'bunx vitest run'].concat(['run', 1, 2, 3, 4, 5, 6].map(n => `${A.privtest} ${DB_TOK} ${WT_TOK} ${n === 'run' ? n : `shards ${n}`}`)) : [])
   return toSpec(suiteDemands().filter(c => !same.includes(c.command)), `${DB}_own`, LANE, 1, 'suite ').concat(suiteEntry())
 }
-const SUITE_NOTE = `The entry "${SUITE_ID}" is the unit's one full-suite run. suite_failing = every file it failed in (repo-relative), suite_failing_complete = whether that list is the whole story: ${has(A.privtest) ? 'failing_files and failing_files_complete of "$D/run/suite/result.json", copied as they are' : 'true only when its log attributes every failure to a file you list; a crash, a hook failure or an unhandled error outside a file = false; a pass in which nothing errored = true'}. Never re-run a failed file: the script orders that itself.`
+const SUITE_NOTE = `The entry "${SUITE_ID}" is the unit's one full-suite run. suite_failing = every file it failed in (repo-relative), suite_failing_complete = whether that list is the whole story: ${has(A.privtest) ? 'failing_files and failing_files_complete of "$D/run/suite/result.json", copied as they are' : 'true only when its log attributes every failure to a file you list; a crash, a hook failure or an unhandled error outside a file = false; a pass in which nothing errored = true'}. When it failed, suite_control = one test file that passed in this run, that git -C ${LANE} diff --name-only ${BASE}...HEAD does not list and that needs the same setup as the failed ones (a database test when they are): it shows whether the base can run tests at all. None = leave it out. Never re-run a failed file: the script orders that itself.`
 
 // The agent that committed runs the helper on the final clean HEAD and returns the receipt. `more` = text after the spec.
 const proofText = (spec, cwd, tag, more = '') => `PROOF RUN: the last thing you do in ${cwd}, on the committed HEAD with a clean tree (git -C ${cwd} status --porcelain prints nothing). D=${RUN}/attempts/${safe(`${U}-proof-${tag}`)}/$(date -u +%Y%m%dT%H%M%SZ)-$$; mkdir -p "$D"; write the JSON of the SPEC line below, byte for byte, to "$D/spec.json" with a quoted heredoc; start once in the background: ${SK}/bin/gstack-check-run --spec "$D/spec.json" --cwd ${cwd} --out "$D/run" > "$D/log" 2>&1. It runs each command once, as given. Poll for "$D/run/receipt.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. receipt = the content of that file, copied field by field, failures included. Never change, wrap, add or leave out an entry yourself. Any edit or commit afterwards makes the receipt worthless: then do a whole new PROOF RUN in a new D.
@@ -777,7 +780,9 @@ async function suiteGap(r, changed, head, ph) {
     const p = await ask(`Check-only run for ${UNIT}: the full suite failed in some files and these runs show why. Edit nothing, commit nothing, fix nothing; a failure is a result. ${before}${proofText(spec, cwd, tag, more)} Return the envelope.`, { label, phase: ph, model: 'sonnet', effort: 'high', schema: PROOF })
     return { p, why: p ? unbound(p.receipt, spec, cwd, at) : await classify('sonnet', label, ph) }
   }
-  const a = await run('alone', failing.map(f => fileEntry('alone', f, `${DB}_rerun`, LANE)), LANE, head, '', `For each file of the SPEC that passed return one entry in evidence: {file, covers_changed, evidence}. covers_changed = does that test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED.`)
+  // the control: a test file that passes here and must pass at the base too, or a failure there proves nothing
+  const ctl = String(r.suite_control || ''), named = ctl !== '' && !failing.includes(ctl)
+  const a = await run('alone', failing.map(f => fileEntry('alone', f, `${DB}_rerun`, LANE)).concat(named ? fileEntry('control', ctl, `${DB}_rerun`, LANE) : []), LANE, head, '', `For each "alone:" file of the SPEC that passed return one entry in evidence: {file, covers_changed, evidence}. covers_changed = does that test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED.`)
   if (a.why) return `the failed files could not be run alone: ${a.why}`
   const alone = f => exitOf(a.p.receipt, `alone: ${f}`) === 0
   const unrelated = f => { const ev = arr(a.p.evidence).filter(e => e && e.file === f); return ev.length > 0 && ev.every(e => e.covers_changed === false && String(e.evidence || '').trim() !== '') }
@@ -785,10 +790,12 @@ async function suiteGap(r, changed, head, ph) {
   if (related.length) return `flaky test file(s) not shown to be unrelated to this unit: ${showPaths(related)}`
   const red = failing.filter(f => !alone(f))
   if (!red.length) return ''
-  // still red alone: pre-existing only when the file exists at the base and fails there too
+  if (exitOf(a.p.receipt, `control: ${ctl}`) !== 0) return `no usable control (suite_control: an unchanged test file that passes in the lane), so nothing can show these failures are older than this unit: ${showPaths(red)}`
+  // still red alone: pre-existing only when the file exists at the base and fails there too, where the control passes
   const task = safe(`${U}-suite-base`), wt = `${RUN}/wt/${task}`
-  const b = await run('base', red.flatMap(f => [{ id: `in base: ${f}`, command: `git cat-file -e ${shq(`${BASE}:${f}`)}` }, fileEntry('at base', f, `${DB}_base`, wt)]), wt, BASE, `First ${GL} worktree add --run-dir ${RUN} --task ${task} --base ${BASE} --detach --repo ${REPO}, and install the project's dependencies there (a test that cannot start proves nothing). `, `Afterwards ${GL} worktree rm --run-dir ${RUN} --task ${task} --force.`)
+  const b = await run('base', [{ id: `control in base: ${ctl}`, command: `git cat-file -e ${shq(`${BASE}:${ctl}`)}` }, { id: `control unchanged: ${ctl}`, command: `git --literal-pathspecs diff --quiet ${BASE} ${head} -- ${shq(ctl)}` }, fileEntry('control', ctl, `${DB}_base`, wt)].concat(red.flatMap(f => [{ id: `in base: ${f}`, command: `git cat-file -e ${shq(`${BASE}:${f}`)}` }, fileEntry('at base', f, `${DB}_base`, wt)])), wt, BASE, `First ${GL} worktree add --run-dir ${RUN} --task ${task} --base ${BASE} --detach --repo ${REPO}, and install the project's dependencies there (a test that cannot start proves nothing). `, `Afterwards ${GL} worktree rm --run-dir ${RUN} --task ${task} --force.`)
   if (b.why) return `the failed files could not be run at the base: ${b.why}`
+  if (['control in base', 'control unchanged', 'control'].some(k => exitOf(b.p.receipt, `${k}: ${ctl}`) !== 0)) return `the control ${showPaths([ctl])} is not an unchanged test file that passes at the base, so the failures there prove nothing: ${showPaths(red)}`
   const open = red.filter(f => { const c = exitOf(b.p.receipt, `at base: ${f}`); return exitOf(b.p.receipt, `in base: ${f}`) !== 0 || c === 0 || c > 125 }) // 126, 127 and signals = it never ran
   return open.length ? `full-suite failure(s) of this unit: ${showPaths(open)}` : ''
 }

@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "f4862facddf4a891a16b74c952856355f40d32641d8471f14caeaa8c3e9c5ba5",
-      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes. Build wrappers no longer repeat the coder's passing checks; Integrate re-runs every named check. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). States how a check must match the owed command once nothing re-runs it, and the single check-only run. Round two: checks after Build are proven by gstack-check-run receipts of location-free commands."
+      "target_sha256": "a84471365f9fa540783839b6f2ecf3f89a0f2e3aab595b9bb7645707ef072429",
+      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes. Build wrappers no longer repeat the coder's passing checks; Integrate re-runs every named check. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). States how a check must match the owed command once nothing re-runs it, and the single check-only run. Round two: checks after Build are proven by gstack-check-run receipts of location-free commands. Round two: check commands never hide a failure; a base failure is excused only with a passing control in the same receipt."
     },
     {
       "id": "round1-6",

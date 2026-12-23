@@ -88,7 +88,8 @@ const codes = m => id => m[id] || 0
 const FLAKY = (evidence, o = {}) => ({ suite: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }), evidence, ...o })
 const APART = [{ file: 'test/a.test.ts', covers_changed: false, evidence: 'imports only src/z.ts, unchanged' }]
 // ... or fails alone too, and at the base it ends with these exit codes
-const OLD = (atBase, inBase, o = {}) => ({ suite: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': atBase, 'in base: test/a.test.ts': inBase }), ...o })
+const OLDCODES = { 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': 1 }
+const OLD = (atBase, inBase, o = {}) => ({ suite: { suite_failing: REDFILE, suite_control: 'test/ok.test.ts' }, exit: codes({ 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': atBase, 'in base: test/a.test.ts': inBase }), ...o })
 const PASSES = o => ({ ...o, expect: r => r.status === 'READY_TO_PUBLISH' })
 const late = c => c.filter(x => /^full suite /.test(x.label))
 const LATE_GATE = o => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], ...o, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 } })
@@ -100,6 +101,7 @@ const REFRESHED = (...checks) => L => (L.startsWith('refresh') ? T_A(...checks) 
 const DB_ARGS = { privtest: '/tools/privtest.sh' }
 // a check whose command cannot run in every checkout stops the unit at refresh, by name
 const NOPLACE = (command, why, args) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'STOPPED' && /T-A check "odd"/.test(r.stopped) && why.test(r.stopped) && !has(c, /^build|^wave/) })
+const NOFILE = test_file_command => ({ override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, test_file_command } } }, expect: r => r.status === 'STOPPED' && /test_file_command: it needs @FILE@ as a word of its own/.test(r.stopped) })
 const PLACED = (command, args, want) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^integrate/, /T-A: odd$/).command === want })
 const FIXCMD = (command, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command }] }] }, ...o })
 const CONS_FIX = (...fixes) => ({ verdict: 'FAIL', members_present: {}, p1: ['x'], fixes, deferred_p2: [], members: 'x' })
@@ -1059,7 +1061,15 @@ const scenarios = {
   placeNoWorktree: NOPLACE('/tools/privtest.sh @DB@ . run test/a.test.ts', /private runner without/, DB_ARGS),
   placeProject: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, checks: [{ name: 'tc', command: 'cd /x && tsc' }] } } }, expect: r => r.status === 'STOPPED' && /project check "tc": it changes directory/.test(r.stopped) },
   placeNoSuiteCommand: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, full_suite_command: '' } } }, expect: r => r.status === 'STOPPED' && /full_suite_command: it has no command/.test(r.stopped) },
-  placeNoFileToken: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, test_file_command: 'bun test' } } }, expect: r => r.status === 'STOPPED' && /test_file_command: it lacks @FILE@/.test(r.stopped) },
+  placeNoFileToken: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, test_file_command: 'bun test' } } }, expect: r => r.status === 'STOPPED' && /test_file_command: it needs @FILE@ as a word of its own/.test(r.stopped) },
+  placeFileQuoted: NOFILE("bash -c 'bun test @FILE@ --bail'"),
+  placeFileInWord: NOFILE('bun test --file=@FILE@'),
+  placeHiddenOr: NOPLACE('false || true', /it can hide a failure/),
+  placeHiddenBackground: NOPLACE('false & wait', /it can hide a failure/),
+  placeHiddenAndList: NOPLACE('false && true; true', /it can hide a failure/),
+  placeHiddenAndLines: NOPLACE('false && true\ntrue', /it can hide a failure/),
+  placeAndAllowed: PLACED('bun run gen && bun test a 2>&1 | cat', undefined, 'bun run gen && bun test a 2>&1 | cat'),
+  placeTwoLinesAllowed: PLACED('bun run gen; bun test a', undefined, 'bun run gen; bun test a'), // bash -e stops at the first
   placeBuildFilled: { args: DB_ARGS, override: REFRESHED({ name: 'db', command: '/tools/privtest.sh @DB@ @WT@ run a' }), expect: (r, c) => /\/tools\/privtest\.sh ab_u1_ta \/lane run a/.test(promptOf(c, /^build T-A/)) && !/Named checks: [^\n]*@DB@/.test(promptOf(c, /^build T-A/)) },
   placeRuleTold: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => [/^refresh/, /^r1 consolidate/].every(re => /runs from the root of any checkout: no cd/.test(promptOf(c, re))) },
   // ---- fixes: one spec per owner that also holds what earlier owners fixed ----
@@ -1108,7 +1118,24 @@ const scenarios = {
   suiteTooMany: RED({ suite: { suite_failing: Array.from({ length: 21 }, (_, i) => `test/f${i}.test.ts`) }, exit: codes({ 'full suite': 1 }), why: /not explained one by one/ }),
   suiteTokenPath: RED({ suite: { suite_failing: [TOK_PATH] }, exit: codes({ 'full suite': 1 }), secrets: [TOK], why: /credential-shaped name\): <path:/ }),
   suitePreexisting: PASSES(OLD(1, 0)),
-  suitePreexistingSpec: { ...OLD(1, 0), expect: (r, c) => { const p = promptOf(c, /^proof base/); return JSON.stringify(specOf(p)) === JSON.stringify([{ id: 'in base: test/a.test.ts', command: `git cat-file -e '${SHA('0')}:test/a.test.ts'` }, { id: 'at base: test/a.test.ts', command: "bun test 'test/a.test.ts'" }]) && cwdOf(p) === '/run/wt/u1-suite-base' && p.includes(`worktree add --run-dir /run --task u1-suite-base --base ${SHA('0')} --detach`) } },
+  suitePreexistingSpec: { ...OLD(1, 0), expect: (r, c) => { const p = promptOf(c, /^proof base/); return JSON.stringify(specOf(p)) === JSON.stringify([
+    { id: 'control in base: test/ok.test.ts', command: `git cat-file -e '${SHA('0')}:test/ok.test.ts'` },
+    { id: 'control unchanged: test/ok.test.ts', command: `git --literal-pathspecs diff --quiet ${SHA('0')} ${SHA('2')} -- 'test/ok.test.ts'` },
+    { id: 'control: test/ok.test.ts', command: "bun test 'test/ok.test.ts'" },
+    { id: 'in base: test/a.test.ts', command: `git cat-file -e '${SHA('0')}:test/a.test.ts'` }, { id: 'at base: test/a.test.ts', command: "bun test 'test/a.test.ts'" }]) && cwdOf(p) === '/run/wt/u1-suite-base' && p.includes(`worktree add --run-dir /run --task u1-suite-base --base ${SHA('0')} --detach`) && entryOf(c, /^proof alone/, /^control/).command === "bun test 'test/ok.test.ts'" } },
+  // two files that fail under the private runner on every unit: excused, with one control per receipt and one base worktree
+  suitePreexistingEveryUnit: {
+    args: DB_ARGS, suite: { suite_failing: ['test/seed.db.test.ts', 'test/band.db.test.ts'], suite_control: 'test/ok.db.test.ts' }, exit: id => (/^full suite|^alone|^at base/.test(id) ? 1 : 0),
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && [/^proof alone/, /^proof base/].every(l => c.filter(x => l.test(x.label)).length === 1 && specOf(promptOf(c, l)).filter(e => /^control:/.test(e.id)).length === 1)
+      && entryOf(c, /^proof base/, /^control:/).command === "/tools/privtest.sh ab_u1_base /run/wt/u1-suite-base run 'test/ok.db.test.ts'" && specOf(promptOf(c, /^proof base/)).length === 7,
+  },
+  suiteControlMissing: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE } }), why: /no usable control/ }),
+  suiteControlIsRed: RED({ ...OLD(1, 0, { suite: { suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_control: 'test/b.test.ts' } }), evidence: [{ file: 'test/b.test.ts', covers_changed: false, evidence: 'imports nothing' }], why: /no usable control/ }),
+  suiteControlFailsHere: RED({ ...OLD(1, 0), exit: codes({ ...OLDCODES, 'control: test/ok.test.ts': 1 }), why: /no usable control/ }),
+  suiteControlFailsAtBase: RED({ ...OLD(1, 0), exit: (id, L) => (/^control: /.test(id) && /^proof base/.test(L) ? 1 : OLDCODES[id] || 0), why: /failures there prove nothing/ }),
+  suiteControlNotInBase: RED({ ...OLD(1, 0), exit: codes({ ...OLDCODES, 'control in base: test/ok.test.ts': 128 }), why: /failures there prove nothing/ }),
+  suiteControlChanged: RED({ ...OLD(1, 0), exit: codes({ ...OLDCODES, 'control unchanged: test/ok.test.ts': 1 }), why: /failures there prove nothing/ }),
+  suiteControlNotNeeded: PASSES(FLAKY(APART)), // passes alone: no control named, none asked for
   suitePreexistingPrivtest: { args: DB_ARGS, ...OLD(1, 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^proof alone/, /^alone/).command === "/tools/privtest.sh ab_u1_rerun /lane run 'test/a.test.ts'" && entryOf(c, /^proof base/, /^at base/).command === "/tools/privtest.sh ab_u1_base /run/wt/u1-suite-base run 'test/a.test.ts'" },
   suitePreexistingPassesAtBase: RED({ ...OLD(0, 0), why: /failure\(s\) of this unit/ }),
   suitePreexistingNotInBase: RED({ ...OLD(1, 128), why: /failure\(s\) of this unit/ }),

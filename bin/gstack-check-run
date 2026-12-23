@@ -4,9 +4,10 @@
 # Usage: gstack-check-run --spec <json file> --cwd <worktree> --out <absolute dir>
 #
 # Spec = [{"id": "...", "command": "..."}], ids unique. Every command runs once, unchanged, one after another, as
-#   bash -o pipefail -c <command>     (in --cwd, no stdin, its own process group)
+#   bash -e -o pipefail -c <command>  (in --cwd, no stdin, its own process group)
 # and a failure never stops the ones after it. A command holds the BARE check: its own exit status must be the check's.
-# pipefail keeps a failure in front of a pipe; "; echo done" or "|| true" would still hide one, so never add those.
+# -e and pipefail stop at a failure before a ";", a line end or a pipe. "|| true", a background "&" and "a && b; c" would
+# still hide one, so never use those.
 # GSTACK_CHECK_OUT is set to --out for a command that needs a fresh directory of its own.
 #
 # --out must not exist yet, so a second start, or an old receipt, can never stand in for this run.
@@ -20,7 +21,7 @@ export LC_ALL=C
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 
 cr_die() { printf 'gstack-check-run: %s\n' "$1" >&2; exit 2; }
-case "${1:-}" in -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 SPEC=""; WT=""; OUT=""
 while [ $# -gt 0 ]; do
   case "$1" in --spec|--cwd|--out) [ $# -ge 2 ] || cr_die "$1 needs a value" ;; *) cr_die "unknown argument: $1" ;; esac
@@ -55,7 +56,7 @@ for ((n = 0; n < N; n++)); do
   [ -z "$STOPPED" ] || break
   cmd="$(printf '%s' "$SPEC_JSON" | jq -r ".[$n].command")"
   start=$(date +%s)
-  (cd "$WT" && exec bash -o pipefail -c "$cmd") > "$OUT/$((n + 1)).log" 2>&1 < /dev/null &
+  (cd "$WT" && exec bash -e -o pipefail -c "$cmd") > "$OUT/$((n + 1)).log" 2>&1 < /dev/null &
   PID=$!
   [ -z "$STOPPED" ] || cr_forward "$STOPPED" "$STOP_CODE" # it landed between the launch and its bookkeeping
   while :; do

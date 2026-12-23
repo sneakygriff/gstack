@@ -44,6 +44,12 @@ test('a failure is recorded, never stops the rest, and a pipe does not hide it',
   expect(r.code).toBe(1); expect(r.rc.entries.map((e: any) => e.exit_code)).toEqual([7, 1, 0]);
 }, 30_000);
 
+test('a failing first command stops the entry, across ";" and across lines', () => {
+  const f = fixture(), r = run(argv(f, [{ id: 'a', command: 'false; true' }, { id: 'b', command: 'false\ntrue' }, { id: 'c', command: `false; touch '${f.dir}/ran'` }, { id: 'd', command: 'true; true' }]));
+  expect(r.code).toBe(1); expect(r.rc.entries.map((e: any) => e.exit_code)).toEqual([1, 1, 1, 0]); expect(fs.existsSync(`${f.dir}/ran`)).toBe(false);
+  // what the shell cannot stop is refused before a spec is written (autobuilder placeFree)
+}, 30_000);
+
 test('a moved head or a dirty tree shows in the receipt and is never exit 0', () => {
   const f = fixture();
   fs.writeFileSync(path.join(f.wt, 'new.txt'), 'x');
