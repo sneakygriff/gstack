@@ -45,18 +45,56 @@ finding dedup), **Address Greptile review comments (if PR exists)**, **Adversari
 (always-on)**, **Outside Voices — Advisory Panel (recommendation only; the user decides)**, and replace
 **Bind the reviews** with saving `gstack-wtree` (after the base merge) as `reviewed_tree`; skip the
 **Verification Gate** too — the script binds `reviewed_tree` to the merged gated tree and refuses a
-pushed tree that differs beyond release bookkeeping. Do only merge base, that snapshot, version bump,
-CHANGELOG entry, commit, push, PR, CI bind. CHANGELOG accuracy is ONE Haiku-max fact-check, claim by claim against the code at the PR head, BEFORE the CI run, folded into the same
+head to publish that differs beyond release bookkeeping. Do only merge base, that snapshot, version bump,
+CHANGELOG entry, commit; the unit script stops there, before any push. CHANGELOG accuracy is ONE Haiku-max fact-check, claim by claim against the code at the head to publish, folded into the same
 commit — no multi-member delta gate. A code change /ship still makes (e.g. a merge-conflict
 resolution) gets the scoped delta review. **Fail closed (ship and PATCH):** a delta review, fact-check,
-file inventory or push whose result is missing, incomplete or not an explicit PASS blocks publication —
-never a pass, never a `[P1]`; an incomplete one re-runs once, then the unit is `BLOCKED` with the
-reason. Prepare returns `reviewed_tree` (missing → `BLOCKED`); publish returns `PUBLISHED | BLOCKED`,
-and only `PUBLISHED` (pushed, at the guarded head) counts as published. The /ship checkpoint is part of THIS loop's contract — an
+file inventory, PR text or guard scan whose result is missing, incomplete or not an explicit PASS means no
+packet — never a pass, never a `[P1]`; an incomplete review re-runs once, then the unit is `BLOCKED` with the
+reason. Prepare returns `reviewed_tree` (missing → `BLOCKED`). The /ship checkpoint is part of THIS loop's contract — an
 operational step, not one of the human-owned business skills.
 
-**After /ship returns, resolve the PR before building on top of it.** /ship updates the SAME PR on
-re-invocation — stacking N checkpoints on one branch makes the final PR the full-run diff again. With
+**Publish the packet (you, in this session).** `READY_TO_PUBLISH` (ship and PATCH) means committed,
+reviewed and scanned — NOT pushed. A workflow agent cannot see who asked for a push, so the script never
+publishes; you hold the user's request, and here every command is visible to them and to the repository's hooks.
+Work from the result's `publish` packet with literal values, one plain command per step. **A step that fails,
+answers nothing or answers something else stops the publication.**
+1. **Authority.** Go on only if the user's own request or the policy packet's *Publishing* answer covers pushing this
+   branch and opening its PR; otherwise AskUserQuestion first, naming repo, branch, head and PR title.
+   `shipped_open: true` also needs the recorded shortcut decision.
+2. **Packet still true.** In `lane`: clean `git status --porcelain`, `git rev-parse HEAD` = `head`, and
+   `git hash-object --no-filters <pr_body_file>` = `pr_body_blob`.
+3. **Documentation audit (ship units; a PATCH skips it).** Run ship's Step 14.5
+   (`ship/sections/documentation.md`) on the lane, base `base` — it needs the Agent tool, which workflow agents
+   lack. `blocked` follows its Blocked recovery. If it edited docs: commit with `gstack-lane commit --cwd <lane>
+   --base <base> -m "docs: <what>"`, then `git diff --name-only <packet head> HEAD` must list exactly the audit's
+   validated `files_updated`, all permitted doc paths; anything else is `BLOCKED`. Re-run `gstack-lane scan --cwd
+   <lane> --base <base>` and use its `scanned_head` as the head from here on (it must print `scan=clean`). Put the
+   audit's outcome under `## Documentation` in the body file.
+4. **PR text.** Run the redaction scans of ship's Step 19 (`ship/sections/pr-body.md`) on the title and body file.
+   PATCH: add the packet's follow-up section to the open PR's body now, before the push — editing a PR after a push
+   can cancel its running CI.
+5. **Push** exactly that commit, never forced: `git -C <lane> push origin <head>:refs/heads/<branch>`. A rejected push
+   (non-fast-forward) is `BLOCKED`, not a reason to force.
+6. **Verify through the forge API**, never over git (a redirected remote would fool both): `env -u GH_REPO -u GH_HOST
+   gh api --hostname <host> repos/<owner>/<repo>/git/ref/heads/<branch>` must name `refs/heads/<branch>` and `head`.
+7. **PR.** A PATCH, or a unit stacked on its open PR, keeps that PR. Otherwise `env -u GH_REPO -u GH_HOST gh pr create
+   --repo <repo> --base <default branch> --head <branch> --title "<pr_title>" --body-file <pr_body_file>`, a plain
+   command so the repository's hooks see it. Then `gh pr view <n> --repo <repo> --json
+   number,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid`: OPEN, not
+   cross-repository, this repository, this branch, this head.
+8. **Record it.** Fill the PR number (in `phase` and `prs`) and the final head into the packet's `record_pr` and pass it to
+   `gstack-autobuilder-ops state '<json>'`. PATCH accepts only a PR recorded there, so an unrecorded PR is unfinished.
+9. **CI, for that head.** Prefer the project's or the app's own PR/CI tool. Without one: `gstack-ci-state --pr <n> --repo
+   <repo> --head <head> --wait 7200` (read-only; run it in the background). Only its exit 0 / `status=READY` is green;
+   `ci:none` is green only when you have established that the repository has no CI. The unit is `READY` now, not earlier.
+
+A hook, permission check or remote that refuses a step is reported with its text and the unit waits: never reword,
+wrap or reroute the command to get past it. On a resume, check the remote head and the PR first (steps 6-7) and
+continue from the first step that is not done; a replayed packet is not proof that nothing was published.
+
+**After publication, resolve the PR before building on top of it.** A further checkpoint on the same branch updates the
+SAME PR — stacking N checkpoints on one branch makes the final PR the full-run diff again. With
 **merge-on-green = yes**, wait for green CI and squash-merge it yourself (no question). Otherwise
 AskUserQuestion ONCE per checkpoint (unattended: queued — merging is a one-way door):
 - **A) Land it now (recommended)** — the user merges (or /land-and-deploy runs); the next unit gets

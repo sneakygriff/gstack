@@ -34,7 +34,7 @@ only for ready tasks with DISJOINT `owns` sets and the two gate seats.
 
 **Envelope contract:** the fields in the dispatch template above; `STATUS` is DONE /
 DONE_WITH_CONCERNS / NEEDS_CONTEXT / BLOCKED; CLI lanes report `runtime_model` from the CLI's own output,
-never self-report (null = unknown); `checks[]` is `{name, command, exit_code}`. Never full
+never self-report (null = unknown); `checks[]` is `{name, command, exit_code}` plus, in the Build phase, `source` (`coder` | `wrapper`: who ran it). Never full
 diffs/logs/files. Parallel = N dispatch calls in ONE turn.
 
 **Follow-ups contract.** The milestone set is frozen at resolution (step 0); completion is
@@ -54,15 +54,18 @@ Workflow:
          dockerFocus, dockerGlobs, shipNotes, prebuilt, maxRounds (3), autoFourth (true),
          synModel, synGateFrom, synConsFrom, seatCModel (fable), seatXModel (only gpt-6-astra),
          shipModel, deltaModel, extraFixes ([{owner, item, checks, tier?, impl?, model?}]),
-         extraFixRound, mergeNotes, shipOpenP1, shipOpenP1Markers, shipExtra, shipAttempt,
+         extraFixRound, mergeNotes, shipOpenP1, shipOpenP1Markers, shipExtra,
          gateAttempt (gate cache-buster, +1 per resume after a quota wait), deltaKnown, privtest,
          suiteShards (1-6, default 4: parallel shards of the one full-suite run at Integrate; needs privtest),
          liteLocCap (400), sensitiveGlobs (replaces the S1 classifier + structural globs), acceptDegraded (the operator's record)}
   resumeFromRunId: <state.json workflow_run_id>   # resume only; every other arg byte-identical except gateAttempt
 ```
 Omit an optional arg rather than passing an empty value — prompts stay byte-stable so a resume replays
-from cache. Record the returned run id in `state.json`. The script returns READY (PR open, CI green),
-STOPPED with a classified cause, or BLOCKED; it never merges.
+from cache. Record the returned run id in `state.json`. The script returns READY_TO_PUBLISH with a `publish` packet
+(repo, branch, exact head, base, reviewed tree, verdict, members, rounds, ledger ids, known issues, PR title and body
+file, `record_pr`), STOPPED with a classified cause, or BLOCKED; no packet means nothing may be published. It never
+pushes, opens a PR, waits for CI or merges: publish the packet yourself (release, *Publish the packet*). `READY` — PR
+open, CI green for that head — is your verdict after that.
 
 **Resume paths.** <!-- retro-2026-10-19 item 5 --> <!-- retro-2026-10-19 item 11 -->
 1. **Any resume** (new session, `/context-restore`, after a stop) reads `$RUN_DIR/state.json` BEFORE

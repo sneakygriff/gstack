@@ -75,3 +75,14 @@ test('the documented synthesis fallback and override list are the ones the workf
  const seatC=read('sections/manual-gate.md.tmpl').match(/on the exact allowlist\s+\(([^;]+);/)![1];
  expect([...seatC.matchAll(/`([^`]+)`/g)].map(m=>m[1]).sort()).toEqual(list('SEATC_MODELS').sort());
 });
+
+test('READY_TO_PUBLISH: every consumer hands the packet to the session, and the procedure keeps its order and guards',()=>{
+ for(const f of ['SKILL.md','sections/build.md','sections/contracts.md','sections/release.md','sections/workflow-reference.md','sections/continuous-queue.md'])expect([f,read(f).includes('READY_TO_PUBLISH')]).toEqual([f,true]);
+ const all=['SKILL.md','sections/build.md','sections/contracts.md','sections/release.md','sections/workflow-reference.md'].map(read).join('\n');
+ expect(all).not.toMatch(/shipAttempt|script returns READY \(|returns `PUBLISHED/);
+ const release=read('sections/release.md');const steps=release.split('**Publish the packet')[1].split('**After publication')[0];
+ const order=['**Authority.**','`pr_body_blob`','Step 14.5','gstack-lane scan --cwd','redaction scans','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','gh pr create','headRefOid','record_pr','gstack-ci-state --pr'];
+ const at=order.map(x=>steps.indexOf(x));expect(at).not.toContain(-1);expect([...at].sort((a,b)=>a-b)).toEqual(at);
+ expect(steps).not.toMatch(/push (?:-f\b|--force)|--no-verify/);expect(steps).toMatch(/never reword,\s+wrap or reroute/);
+ for(const bin of ['gstack-lane','gstack-ci-state','gstack-autobuilder-ops'])expect(fs.existsSync(path.join(import.meta.dir,'..','bin',bin))).toBe(true);
+});

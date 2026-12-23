@@ -21,15 +21,12 @@ async function run(body, extra) {
     if (/docker|mutation/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS' }
     if (/consolidate/.test(L)) return { verdict: 'CLEAN', members_present: { seat_c: 'PRESENT', seat_x: 'PRESENT' }, p1: [], fixes: [], deferred_p2: [], members: 'x' }
     if (/\/ship prepare/.test(L)) return { status: 'COMMITTED', code_changed: false, reviewed_tree: SHA('e') }
-    if (/\/ship publish/.test(L)) return { status: 'PUBLISHED', pr_number: 1, head: SHA('d') }
     if (/files/.test(L)) return { head: SHA('d'), files: ['CHANGELOG.md'], snap_tree: SHA('e') }
-    if (/pre-push guard/.test(L)) return { exit_code: 0, lines: ['no_changes=true'], head: SHA('d'), files_since: [], tree_delta: [] }
+    if (/ PR body$/.test(L)) return { status: 'WRITTEN', title: 't' }
+    if (/ rows$/.test(L)) return (JSON.parse((p.match(/with exactly these ids in the order given: (\[.*?\])/) || [])[1] || '[]').join('\n') || 'none')
+    if (/guard scan$/.test(L)) return { exit_code: 0, lines: ['scan=clean', `scanned_head=${SHA('d')}`, `base_sha=${SHA('0')}`, 'commits=1'], head: SHA('d'), files_since: [], tree_delta: [], reviewed_tree: SHA('8'), body_blob: SHA('6') }
     if (/fact-check/.test(L)) return { verdict: 'CLEAN', p1: [], doc_fixes: [], members: 'f' }
     if (/^repo identity/.test(L)) return { lines: ['ID repo ok github.com/a/b scheme=scp user=git port=', 'ID lane ok github.com/a/b scheme=scp user=git port=', 'ID push1 ok github.com/a/b scheme=scp user=git port=', 'PUSH_N 1'] }
-    if (/ verify push$/.test(L)) return { line: `API exit=0 ref=ok sha=${SHA('d')} reason=ok` }
-    if (/ push$/.test(L)) return { line: `PUSH exit=0 local=${SHA('d')} reason=ok` }
-    if (L === 'find PR') return { line: `PR exit=0 number=1 state=OPEN cross=false head_repo=a/b head_ref=b head=${SHA('d')}` }
-    if (/CI/.test(L)) return { line: `CI status=READY head=${SHA('d')} reason=ci:pass pass=1 fail=0 pending=0` }
     if (L === 'gated head') return SHA('c')
     return 'ok'
   }
@@ -37,7 +34,7 @@ async function run(body, extra) {
   const r = await new AF('args', 'agent', 'parallel', 'phase', 'log', body)(args, agent, async t => Promise.all(t.map(f => f())), () => {}, () => {})
   return { prompts, status: r.status }
 }
-export const OPTIONAL_ARGS = ['gateAttempt', 'context', 'gateFocus', 'dockerFocus', 'shipNotes', 'mergeNotes', 'shipExtra', 'shipAttempt', 'deltaKnown', 'privtest', 'synModel', 'deltaModel', 'shipModel', 'verdictParser', 'suiteShards']
+export const OPTIONAL_ARGS = ['gateAttempt', 'context', 'gateFocus', 'dockerFocus', 'shipNotes', 'mergeNotes', 'shipExtra', 'deltaKnown', 'privtest', 'synModel', 'deltaModel', 'shipModel', 'verdictParser', 'suiteShards']
 export async function runStable(scriptPath = DEFAULT_SCRIPT) {
   const { body } = loadScript(scriptPath)
   const a = await run(body, {})
@@ -49,5 +46,5 @@ export async function runStable(scriptPath = DEFAULT_SCRIPT) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const r = await runStable(process.argv[2] || DEFAULT_SCRIPT)
   console.log('absent:', r.absentStatus, r.prompts, 'empty:', r.emptyStatus, 'identical:', r.identical, '| with optional args differs (expected):', r.changesWhenSet)
-  process.exitCode = r.identical && r.changesWhenSet && r.absentStatus === 'READY' ? 0 : 1
+  process.exitCode = r.identical && r.changesWhenSet && r.absentStatus === 'READY_TO_PUBLISH' ? 0 : 1
 }

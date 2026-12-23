@@ -423,6 +423,17 @@
 #       (nothing staged → `no_changes=true`, exit 0). --out stamps result_sha/base_sha into
 #       <f>.status.json.
 #
+#   gstack-lane scan --cwd <worktree> --base <sha>
+#       The guard to run BEFORE publishing a branch: the commit guard's history scan (every
+#       commit in <base>..HEAD, merges against each parent, plus the net diff) with the same
+#       rules and the same inert git, and nothing else. It can never stage, commit, reset or
+#       refresh the index. REFUSES (exit 1) on an offender (`secret_path=<path>
+#       commit=<sha|net>`), a dirty or untracked worktree (`dirty=true`), a detached HEAD, a
+#       base that is not an ancestor, an initialized submodule, a HEAD that moved, or any
+#       enumeration failure. Only a complete clean scan prints `scan=clean`,
+#       `scanned_head=<sha>`, `base_sha=<sha>` and `commits=<n>` (exit 0): publish exactly
+#       scanned_head, and treat a missing line as a failed scan.
+#
 #   gstack-lane worktree add --run-dir <dir> --task <id> [--base <ref>] [--detach] [--repo <path>]
 #       Creates <dir>/wt/<id> on new branch ab/<basename(dir)>/<id> from --base (default
 #       HEAD), or with --detach a detached checkout at the resolved SHA (frozen review
@@ -3555,8 +3566,76 @@ _gl_commit_control() { # <worktree> [all|common|wt] — common = config hooks in
     echo "hookspath unset"
   fi
 }
+# The history half of the secret guard, shared by `commit` and `scan`. It only READS: no index, ref or worktree write.
+# F1/E7/H4/H5: every path touched by ANY commit in <base>..<head> — each commit enumerated on its own (rev-list; ids
+# never mixed with names), merges diffed against EACH parent (diff-tree -m), deletions too, renames as delete+add —
+# PLUS the net <base>→<head> diff. All NUL-delimited raw records (pre/post blob ids for the content-conditional names),
+# replace refs ignored (GL_CG). Offenders go to stdout and GL_BAD. Any enumeration failure returns 1 with GL_SCAN_WHY
+# set: the caller refuses (fail closed). GL_SCAN_N = commits enumerated.
+_gl_scan_history() { # <base sha> <head sha> <private temp dir>
+  local base="$1" head="$2" sd="$3" commit
+  GL_SCAN_WHY=""; GL_SCAN_N=0
+  "${GL_CG[@]}" rev-list "$base..$head" > "$sd/commits" 2>/dev/null || { GL_SCAN_WHY="could not enumerate the task's commits (fail closed)"; return 1; }
+  while IFS= read -r commit; do
+    case "$commit" in ''|*[!0-9a-f]*) GL_SCAN_WHY="unexpected rev-list output (fail closed)"; return 1 ;; esac
+    "${GL_CG[@]}" diff-tree -m -r --raw -z --no-abbrev --no-renames --no-commit-id --no-ext-diff --no-textconv --ignore-submodules=all --diff-filter=ACDMRT "$commit" > "$sd/c" 2>/dev/null \
+      || { GL_SCAN_WHY="could not enumerate commit $commit (fail closed)"; return 1; }
+    _gl_scan_raw "$commit" "$sd/c" || { GL_SCAN_WHY="could not read the paths of commit $commit (fail closed)"; return 1; }
+    GL_SCAN_N=$((GL_SCAN_N + 1))
+  done < "$sd/commits"
+  "${GL_CG[@]}" diff --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=all --diff-filter=ACDMRT "$base" "$head" > "$sd/net" 2>/dev/null \
+    || { GL_SCAN_WHY="could not enumerate the net <base>→HEAD diff (fail closed)"; return 1; }
+  _gl_scan_raw net "$sd/net" || { GL_SCAN_WHY="could not read the net <base>→HEAD paths (fail closed)"; return 1; }
+}
+
+# ── scan (the pre-push guard: the commit guard's history scan, read-only) ─────
+cmd_scan() {
+  local cwd="" base_arg="" wt top base head cur tmpd
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --cwd|--base)
+        [ "$#" -ge 2 ] || _gl_usage_err "$1 requires a value"
+        case "$1" in --cwd) cwd="$2" ;; --base) base_arg="$2" ;; esac
+        shift 2 ;;
+      -h|--help) _gl_help; exit 0 ;;
+      *) _gl_usage_err "scan: unknown option: $1" ;;
+    esac
+  done
+  [ -n "$cwd" ] || _gl_usage_err "scan: --cwd <worktree> is required"
+  [ -n "$base_arg" ] || _gl_usage_err "scan: --base <sha> is required"
+  _gl_valid_rev "$base_arg" || _gl_usage_err "scan: --base is not a plain revision (no leading -, whitespace or shell syntax)"
+  _gl_no_ctl --cwd "$cwd"
+  export GIT_OPTIONAL_LOCKS=0   # `git status` must not even refresh the index file
+  _gl_scan_refuse() { [ -z "$tmpd" ] || rm -rf "$tmpd"; echo "gstack-lane: REFUSING — $1" >&2; exit "$EX_ERROR"; }
+  wt="$(_gl_realdir "$cwd")" || _gl_scan_refuse "--cwd is not a directory: $cwd"
+  top="$(git -C "$wt" rev-parse --show-toplevel 2>/dev/null || true)"
+  { [ -n "$top" ] && [ "$(_gl_realdir "$top" || true)" = "$wt" ]; } || _gl_scan_refuse "--cwd must be the top level of a git worktree"
+  _gl_commit_git_init "$wt" || _gl_scan_refuse "a configured filter/diff driver in $wt cannot be neutralized (fail closed)"
+  _gl_has_submodules "$wt" && _gl_scan_refuse "$wt has an initialized git submodule (git status would run its own filters); scan it by hand"
+  base="$("${GL_CG[@]}" rev-parse --verify --quiet "$base_arg^{commit}" 2>/dev/null)" || _gl_scan_refuse "--base does not resolve to a commit: $base_arg"
+  head="$("${GL_CG[@]}" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" || _gl_scan_refuse "HEAD does not resolve to a commit"
+  [[ "$base" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ && "$head" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || _gl_scan_refuse "--base or HEAD did not resolve to a commit id"
+  "${GL_CG[@]}" merge-base --is-ancestor "$base" "$head" 2>/dev/null || _gl_scan_refuse "--base $base is not an ancestor of HEAD"
+  cur="$("${GL_CG[@]}" symbolic-ref -q --short HEAD 2>/dev/null || true)"
+  [ -n "$cur" ] || _gl_scan_refuse "$wt is detached (review snapshot) — not a branch to publish"
+  tmpd="$(mktemp -d "${TMPDIR:-/tmp}/gstack-lane-scan.XXXXXX")" || _gl_scan_refuse "no private temp directory"
+  # What is not committed is not scanned, so a dirty tree is no evidence about the head to publish.
+  _gl_scan_clean() {
+    "${GL_CG[@]}" status --porcelain -z --untracked-files=all > "$tmpd/status" 2>/dev/null || _gl_scan_refuse "could not read the worktree status (fail closed)"
+    [ ! -s "$tmpd/status" ] || { echo "dirty=true"; _gl_scan_refuse "$wt has uncommitted or untracked changes; nothing was scanned as clean"; }
+  }
+  _gl_scan_clean
+  GL_BAD=""
+  _gl_scan_history "$base" "$head" "$tmpd" || _gl_scan_refuse "$GL_SCAN_WHY"
+  [ -z "$GL_BAD" ] || _gl_scan_refuse "secret-shaped path(s) in the commits:$GL_BAD — not clean to publish"
+  _gl_scan_clean
+  [ "$("${GL_CG[@]}" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null)" = "$head" ] || _gl_scan_refuse "HEAD moved during the scan"
+  rm -rf "$tmpd"
+  printf 'scan=clean\nscanned_head=%s\nbase_sha=%s\ncommits=%s\n' "$head" "$base" "$GL_SCAN_N"
+  exit 0
+}
 cmd_commit() {
-  local msg="" out="" base cur p commit head result cwd="" base_arg="" top tmpd rc meta k v
+  local msg="" out="" base cur p head result cwd="" base_arg="" top tmpd rc meta k v
   GL_WT_RUN=""; GL_WT_TASK=""
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -3642,21 +3721,8 @@ cmd_commit() {
     exit "$EX_ERROR"
   }
   GL_BAD=""
-  # F1/E7/H4/H5: every path touched by ANY commit in <base>..HEAD — each commit enumerated
-  # on its own (rev-list; ids never mixed with names), merges diffed against EACH parent
-  # (diff-tree -m), deletions too, renames as delete+add — PLUS the net <base>→HEAD diff,
-  # PLUS the staged delta. All NUL-delimited raw records (pre/post blob ids for the
-  # content-conditional names), replace refs ignored (GL_CG). Any failure fails closed.
-  "${GL_CG[@]}" rev-list "$base..HEAD" > "$tmpd/commits" 2>/dev/null || _gl_commit_refuse "could not enumerate the task's commits (fail closed)"
-  while IFS= read -r commit; do
-    case "$commit" in ''|*[!0-9a-f]*) _gl_commit_refuse "unexpected rev-list output (fail closed)" ;; esac
-    "${GL_CG[@]}" diff-tree -m -r --raw -z --no-abbrev --no-renames --no-commit-id --no-ext-diff --no-textconv --ignore-submodules=all --diff-filter=ACDMRT "$commit" > "$tmpd/c" 2>/dev/null \
-      || _gl_commit_refuse "could not enumerate commit $commit (fail closed)"
-    _gl_scan_raw "$commit" "$tmpd/c"
-  done < "$tmpd/commits"
-  "${GL_CG[@]}" diff --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=all --diff-filter=ACDMRT "$base" HEAD > "$tmpd/net" 2>/dev/null \
-    || _gl_commit_refuse "could not enumerate the net <base>→HEAD diff (fail closed)"
-  _gl_scan_raw net "$tmpd/net"
+  # every commit in <base>..HEAD and the net diff (shared with `scan`), then the staged delta. Any failure fails closed.
+  _gl_scan_history "$base" "$head" "$tmpd" || _gl_commit_refuse "$GL_SCAN_WHY"
   if ! "${GL_CG[@]}" add -A >/dev/null 2>&1 \
      || ! "${GL_CG[@]}" diff --cached --raw -z --no-abbrev --no-renames --no-ext-diff --no-textconv --ignore-submodules=all --diff-filter=ACDMRT > "$tmpd/staged" 2>/dev/null \
      || ! "${GL_CG[@]}" diff --cached --name-only -z --no-renames --no-ext-diff --no-textconv --ignore-submodules=all --diff-filter=AMT > "$tmpd/am" 2>/dev/null; then
@@ -3856,10 +3922,11 @@ case "${1:-}" in
   summary) shift; cmd_summary "$@" ;;
   adjudicate) shift; cmd_adjudicate "$@" ;;
   commit) shift; cmd_commit "$@" ;;
+  scan) shift; cmd_scan "$@" ;;
   worktree) shift; cmd_worktree "$@" ;;
   _probe-lane) shift; cmd_probe_lane "$@" ;;
   _snapshot) shift; cmd_snapshot "$@" ;;
   _codex-auth-writeback) shift; cmd_codex_auth_writeback "$@" ;;
   -h|--help|help) _gl_help; exit 0 ;;
-  *) _gl_usage_err "expected a subcommand: probe | run | summary | adjudicate | commit | worktree add|rm" ;;
+  *) _gl_usage_err "expected a subcommand: probe | run | summary | adjudicate | commit | scan | worktree add|rm" ;;
 esac

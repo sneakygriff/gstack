@@ -78,7 +78,8 @@ missing instructions mean BLOCKED. Other references load at their named stage.
    full/targeted checks, meter, both seats, Docker/mutation triggers, bounded fixes and
    immutable review endpoints. Freeze further unit writes while review is active.
 5. **Checkpoint and repeat.** {{SECTION:release}}
-   Run the existing skip-listed `/ship` only after the required gate. Merge/deploy
+   Run the existing skip-listed `/ship` only after the required gate. Workflow stops at
+   `READY_TO_PUBLISH`; you publish its packet when authorized. Merge/deploy
    authority remains the approved policy. Re-read the plan for the next unit; do not
    admit work across an unresolved release boundary. Stop only at the existing completion
    criteria and report incomplete or waived evidence explicitly.

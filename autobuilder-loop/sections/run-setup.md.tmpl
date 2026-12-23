@@ -148,11 +148,13 @@ preamble's 5+ rule. Record the answers in the audit trail and `state.json`.
 6. **Cooling Codex lane on an ORDINARY gate** — wait for the reset (recommended) / close the gate
    `DEGRADED` and ship it with this answer as the accepted record (`acceptDegraded`). Critical gates
    always wait.
+7. **Publishing** — after a gate that allows shipping, YOU push each ship-unit's branch and open or update its PR (step f,
+   *Publish the packet*): yes for this run / ask per unit. Skip the question when the user's request already says so.
 
 **Unattended mode.** When no operator message has arrived for **45 minutes** (default) and a
 decision point is reached, take the recommended option, log `auto-decided (unattended): <question>`
 in the audit trail, and continue with the next independent unit. **One-way doors are queued, never
-auto-decided:** merge without CI, force push, any production touch, scope additions, user-visible
+auto-decided:** a push or PR not covered by item 7, merge without CI, force push, any production touch, scope additions, user-visible
 copy. Keep working on anything that does not depend on them; collect every question raised while
 unattended into ONE packet the operator answers in one sitting.
 <!-- PRESERVED:round1-4:END -->

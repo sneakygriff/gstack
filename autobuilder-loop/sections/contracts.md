@@ -44,10 +44,11 @@ You have no Write/Edit/Glob/Grep because you are physically not the worker. So:
   envelope. Reviewer output is never "parsed" by Haiku: `gstack-lane adjudicate` decides a
   seat; interpreting finding text is synthesis-tier work. Declared deterministic helper calls run directly on command-capable hosts; Workflow keeps thin relays where no command bridge exists.
 - **Top-level `Bash` is limited to: `~/.claude/skills/gstack/bin/gstack-lane` (`probe` / `run`
-  / `summary` / `adjudicate` / `commit` / `worktree` — the external-lane launcher; the forum recipes
+  / `summary` / `adjudicate` / `commit` / `scan` / `worktree` — the external-lane launcher; the forum recipes
   are built on it and only its one-line outputs enter your context, never a transcript),
   `gstack-autobuilder-ops` (`state` / `meter` / `queue` / `exploration` only), `gstack-review-log` / telemetry, step 0's run-workspace setup and preflight, `state.json` writes,
-  copying the unit script to the session scratchpad, a policy-approved merge (step 0, policy 1), and SHIP_METER measurement through `gstack-autobuilder-ops meter`.** Every source inspection, build, and file mutation happens inside a
+  copying the unit script to the session scratchpad, the publish procedure of step f (its named commands on one packet: head and file-name checks,
+  the PR body file, one push, the forge API / `gh pr` calls, `gstack-ci-state`), a policy-approved merge (step 0, policy 1), and SHIP_METER measurement through `gstack-autobuilder-ops meter`.** Every source inspection, build, and file mutation happens inside a
   subagent, a unit workflow, an external lane, or the declared deterministic executor. The executor may perform only its contracted checks, worktree/integration operations and bookkeeping; it cannot invent edits or resolve conflicts. You do not `cat`, `grep`, content-level `git diff`,
   or edit files from the main session.
 - **Subagents return a COMPACT ENVELOPE, never raw output.** Requirements go OUT as an
@@ -263,7 +264,8 @@ Review adjudication, worktree/commit operations and all gate decisions retain th
   (only `codex_reviews` off is durable). A failed call is `quota|throttle|auth|timeout|error` first —
   switch model or auto-resume at reset; a limit is never "not clean after N rounds".
 - **/ship is a skip-listed dispatch** (skip list by heading text) on a `CLEAN` or accepted-`DEGRADED`
-  gate; every ship/PATCH check fails closed; prose is never `[P1]`; you merge only under merge-on-green.
+  gate; every ship/PATCH check fails closed; the unit script stops at `READY_TO_PUBLISH` and YOU publish the packet
+  (step f), only with authority to push and never forced; prose is never `[P1]`; you merge only under merge-on-green.
 - **Docker-verify before done.** App reachable (2xx/3xx) on its port, zero console/network
   errors, every acceptance path PASS, tests+build green on fresh evidence. `NO_SERVER` = fail;
   4xx/5xx = fail. No Docker setup → AskUserQuestion (fix / waive / stop), never a silent skip.

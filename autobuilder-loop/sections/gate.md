@@ -7,7 +7,7 @@ labels docs-only. **First, commit the milestone's work** through the helper's se
 `gstack-lane commit --cwd "<milestone worktree>" --base <milestone base sha> -m "wip(<m>): <summary>"`;
 a refusal (`secret_path=` / `filter_path=`) makes the milestone `BLOCKED` with those paths (never
 `git add -A && git commit` around it). Every commit the script or a lane
-makes goes through `gstack-lane commit`, or the head gets this same guard scan before any push — no
+makes goes through `gstack-lane commit`, or the head gets this same guard scan (`gstack-lane scan`, read-only) before any push — no
 raw `git commit` path reaches a push. Members diff the frozen `BASE_SHA...REVIEWED_SHA` range, which
 sees ONLY committed state; the Worktree preflight is what makes stage-everything safe here.
 

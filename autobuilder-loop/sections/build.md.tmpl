@@ -25,7 +25,7 @@ any lane was absent/cooling in the last roster, run `gstack-lane probe --run-dir
 - **PATCH** — a fix to the OPEN PR that `prs[<unit>]` of `state.json` (else `state.final.json`)
   recorded (any other PR is refused): CI failure, review comment, post-gate P2 follow-up, CHANGELOG
   correction. Owner-routed fix (Haiku max for T0/T1) → targeted tests → scoped delta review by one
-  Claude seat (Fable or Opus 5.6) → push to the SAME PR branch → CI wait. No refresh, no new gate round, no /ship rerun, no version bump, no new PR. Prose-only deltas (`.md`,
+  Claude seat (Fable or Opus 5.6) → `READY_TO_PUBLISH`; you push it to the SAME PR branch and wait for CI (step f, *Publish the packet*). No refresh, no new gate round, no /ship rerun, no version bump, no new PR. Prose-only deltas (`.md`,
   `.txt`, `.rst` — `.mdx` is code) skip the delta review and get the Haiku fact-check. Fixes go in as
   `extraFixes [{owner, item, checks, tier?, impl?, model?}]`: an owner that is a task of `waves` routes
   by its tier row; any other owner needs `tier`, else PATCH stops. Every check fails closed (step f).

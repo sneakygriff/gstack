@@ -214,7 +214,8 @@ Read sections in full when directed; do not work from memory.
 5. **Checkpoint and repeat.** > **STOP.** Before checkpointing, merging, repeating or declaring the whole plan complete, Read `sections/release.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > Missing or unreadable section: BLOCKED. Never infer gate instructions from memory.
-   Run the existing skip-listed `/ship` only after the required gate. Merge/deploy
+   Run the existing skip-listed `/ship` only after the required gate. Workflow stops at
+   `READY_TO_PUBLISH`; you publish its packet when authorized. Merge/deploy
    authority remains the approved policy. Re-read the plan for the next unit; do not
    admit work across an unresolved release boundary. Stop only at the existing completion
    criteria and report incomplete or waived evidence explicitly.

@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# gstack-ci-state — the CI state of ONE pull request at ONE exact head. Read-only: it never re-runs a check, edits a PR,
+# merges or pushes. For hosts without their own PR tool; prefer the project's or the app's own reader when there is one.
+#
+#   gstack-ci-state --pr <n> --repo <host/owner/repo> --head <40-hex sha> [--wait <s>] [--appear <s>] [--poll <s>]
+#
+#     --wait <s>    keep reading until the checks finish, for at most <s> seconds (default 0: one read)
+#     --appear <s>  with --wait: how long an empty check list may stay empty (default 1200)
+#     --poll <s>    seconds between reads (default 30)
+#
+# Prints exactly one line and never a check name, a log, a URL or tool stderr:
+#   CI status=<READY|PENDING|BLOCKED> head=<sha|none|invalid> reason=<code> pass=<n> fail=<n> pending=<n> superseded=<n>
+# reason: ci:pass ci:pending ci:fail ci:none ci:timeout head_moved not_mergeable api_error:<code>
+# Exit: 0 only for READY · 1 BLOCKED · 2 usage · 3 PENDING (one read, checks still running).
+#
+# What counts:
+#   - Only an explicit success, skipped or neutral row passes. No rows at all is ci:none, never a pass: whether a
+#     repository simply has no CI is for the caller to establish.
+#   - A CANCELLED row is superseded, and left out, only when a NEWER RUN of the same workflow and check name exists for
+#     this head: both rows name their workflow and check, both carry an Actions run id, the other id is higher, and
+#     neither the job ids nor the start times say the opposite. A lone CANCELLED, the newest one, one from another app,
+#     or one whose order cannot be read is a failure. Two same-named jobs of ONE run never supersede each other.
+#   - With --wait, a finished result must read the same twice, so checks that register late are not missed.
+set -u
+unset GIT_DIR GIT_WORK_TREE
+usage() { echo "usage: gstack-ci-state --pr <n> --repo <host/owner/repo> --head <40-hex sha> [--wait <s>] [--appear <s>] [--poll <s>]${1:+ ($1)}" >&2; exit 2; }
+N=; X=; H=; TOTAL=0; APPEAR=1200; P=30
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --pr|--repo|--head|--wait|--appear|--poll) [ "$#" -ge 2 ] || usage "$1 needs a value" ;;
+    -h|--help) sed -n '2,/^set -u/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+    *) usage "unknown argument" ;;
+  esac
+  case "$1" in --pr) N="$2" ;; --repo) X="$2" ;; --head) H="$2" ;; --wait) TOTAL="$2" ;; --appear) APPEAR="$2" ;; --poll) P="$2" ;; esac
+  shift 2
+done
+[[ "$N" =~ ^[1-9][0-9]{0,8}$ ]] || usage "--pr must be a positive number"
+[[ "$X" =~ ^[A-Za-z0-9][A-Za-z0-9.-]*/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage "--repo must be host/owner/repo"
+[[ "$H" =~ ^[0-9a-f]{40}$ ]] || usage "--head must be a full commit sha"
+for v in "$TOTAL" "$APPEAR" "$P"; do [[ "$v" =~ ^(0|[1-9][0-9]{0,5})$ ]] || usage "times are whole seconds"; done
+[ "$P" -ge 1 ] || usage "--poll must be at least 1"
+
+E=$(mktemp "${TMPDIR:-/tmp}/gstack-ci.XXXXXX") || { echo "CI status=BLOCKED head=none reason=api_error:tmp pass=0 fail=0 pending=0 superseded=0"; exit 1; }
+F="$E.out"; G=5; TP=
+# Each gh call runs under a deadline with TERM -> G s -> KILL, in its own process group (timeout, gtimeout or a perl
+# watchdog), so a stalled or TERM-resistant call cannot outlive it. A TERM / INT / HUP to this script is passed on to
+# the running call the same way. Only groups started here are ever signalled.
+sweep() { kill -KILL -- "-$1" 2>/dev/null; }
+stop() { [ -n "$TP" ] && { kill -TERM "$TP" 2>/dev/null; wait "$TP" 2>/dev/null; sweep "$TP"; }; rm -f "$E" "$F"; }
+trap 'rm -f "$E" "$F"' EXIT
+trap 'stop; exit 1' HUP INT TERM
+ecode() { if grep -q 'HTTP 404' "$1"; then echo http_404; elif grep -q 'HTTP 401' "$1"; then echo http_401; elif grep -q 'HTTP 403' "$1"; then echo http_403
+  elif grep -q -E 'HTTP 5[0-9][0-9]' "$1"; then echo http_5xx; elif grep -q -i -E 'could not resolve|connection|timeout|dial tcp|no such host|network' "$1"; then echo network
+  elif grep -q -i -E 'authenticat|gh auth login|permission denied' "$1"; then echo auth; else echo other; fi; }
+# runs in a background subshell and EXECs the helper, so TP is the helper itself (never a wrapper shell)
+tmo() { local t="$1"; shift
+  if command -v timeout >/dev/null 2>&1; then exec timeout -k "$G" "$t" "$@"; elif command -v gtimeout >/dev/null 2>&1; then exec gtimeout -k "$G" "$t" "$@"
+  else exec perl -MPOSIX=:sys_wait_h -e '($t, $g) = splice(@ARGV, 0, 2); defined($p = fork) or exit 125; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
+    $k = sub { $SIG{$_} = "IGNORE" for qw(ALRM TERM HUP INT); kill "TERM", -$p; for (1 .. 10 * $g) { last if waitpid($p, WNOHANG) > 0; select(undef, undef, undef, 0.1) } kill "KILL", -$p; waitpid($p, 0); exit 124 };
+    $SIG{$_} = $k for qw(ALRM TERM HUP INT); alarm $t; waitpid($p, 0); $s = $?; alarm 0; kill "KILL", -$p; exit(($s & 127) ? 128 + ($s & 127) : $s >> 8)' "$t" "$G" "$@"; fi; }
+# shellcheck disable=SC2016  # a jq program
+Q='
+def txt: if type == "string" then . else "" end;
+def ids: (.detailsUrl | txt | [match("/actions/runs/([0-9]+)/job/([0-9]+)").captures[].string | tonumber]) as $m
+  | {run: ($m[0] // null), job: ($m[1] // null), at: (.startedAt | txt | if test("^2[0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$") then . else null end)};
+def key: [(.workflowName | txt), (.name | txt)];
+def cancelled: .__typename == "CheckRun" and .status == "COMPLETED" and .conclusion == "CANCELLED";
+def newer($a; $b): $a.run != null and $b.run != null and $a.run > $b.run and $a.job > $b.job
+  and ($a.at == null or $b.at == null or $a.at >= $b.at);
+(.statusCheckRollup | if type == "array" then . else error("no rollup") end) as $rows
+| ($rows | map(. as $r | select(($r | cancelled) and (($r | key) | all(. != "")) and any($rows[]; .__typename == "CheckRun" and key == ($r | key) and newer(ids; ($r | ids)))))) as $old
+| ($rows - $old | map(
+    if .__typename == "CheckRun" then (if .status != "COMPLETED" then "PENDING" else (.conclusion // "NONE") end) else (.state // "NONE") end
+    | if . == "SUCCESS" or . == "SKIPPED" or . == "NEUTRAL" then "pass"
+      elif . == "PENDING" or . == "EXPECTED" then "pending" else "fail" end)) as $s
+| [.headRefOid, .mergeable, .mergeStateStatus] + [("pass", "fail", "pending") as $w | $s | map(select(. == $w)) | length] + [$rows | length - ($s | length)]
+| map(tostring) | @tsv'
+START=$(date +%s); PREV=
+out() { echo "CI status=$1 head=$2 reason=$3 pass=${4:-0} fail=${5:-0} pending=${6:-0} superseded=${7:-0}"; case "$1" in READY) exit 0 ;; PENDING) exit 3 ;; *) exit 1 ;; esac; }
+while :; do
+  EL=$(( $(date +%s) - START )); LEFT=$(( TOTAL - EL ))
+  if [ "$TOTAL" = 0 ]; then LEFT=60; elif [ "$LEFT" -le 0 ]; then out BLOCKED none ci:timeout; fi
+  # in the background + wait, so a signal to this script runs stop() at once (bash defers traps behind a foreground child)
+  tmo "$LEFT" env -u GH_REPO -u GH_HOST gh pr view "$N" --repo "$X" --json headRefOid,mergeable,mergeStateStatus,statusCheckRollup --jq "$Q" > "$F" 2>"$E" & TP=$!
+  { wait "$TP"; } 2>/dev/null; rc=$?; sweep "$TP"; TP=; O=$(cat "$F" 2>/dev/null)
+  case "$rc" in 124|137|142) out BLOCKED none ci:timeout ;; esac
+  [ "$rc" = 0 ] || out BLOCKED none "api_error:$(ecode "$E")"
+  IFS=$'\t' read -r HD MG MS NP NF NQ NS <<< "$O"
+  [[ "$HD" =~ ^[0-9a-f]{40}$ ]] || out BLOCKED invalid head_moved
+  for v in "$NP" "$NF" "$NQ" "$NS"; do [[ "$v" =~ ^[0-9]{1,4}$ ]] || out BLOCKED "$HD" api_error:parse; done
+  [ "$HD" = "$H" ] || out BLOCKED "$HD" head_moved "$NP" "$NF" "$NQ" "$NS"
+  [ "$NF" = 0 ] || out BLOCKED "$HD" ci:fail "$NP" "$NF" "$NQ" "$NS"
+  if [ "$NQ" = 0 ] && [ "$NP" != 0 ]; then
+    if [ "$TOTAL" = 0 ] || [ "$PREV" = "$O" ]; then
+      [ "$MG" = MERGEABLE ] && { [ "$MS" = CLEAN ] || [ "$MS" = HAS_HOOKS ]; } && out READY "$HD" ci:pass "$NP" 0 0 "$NS"
+      out BLOCKED "$HD" not_mergeable "$NP" 0 0 "$NS"
+    fi
+  elif [ "$NQ" = 0 ]; then
+    { [ "$TOTAL" = 0 ] || [ "$EL" -ge "$APPEAR" ]; } && out BLOCKED "$HD" ci:none 0 0 0 "$NS"
+  elif [ "$TOTAL" = 0 ]; then out PENDING "$HD" ci:pending "$NP" 0 "$NQ" "$NS"; fi
+  PREV="$O"
+  EL=$(( $(date +%s) - START )); [ "$EL" -ge "$TOTAL" ] && out BLOCKED "$HD" ci:timeout "$NP" "$NF" "$NQ" "$NS"
+  W=$P; [ $(( TOTAL - EL )) -lt "$W" ] && W=$(( TOTAL - EL )); sleep "$W" & TP=$!; wait "$TP" 2>/dev/null; TP=
+done

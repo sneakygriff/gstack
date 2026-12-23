@@ -1,6 +1,6 @@
 export const meta = {
   name: 'autobuilder-unit',
-  description: 'gstack /autobuilder-loop v1.8 reference ship-unit pipeline: refresh briefs, build waves, integrate + SHIP_METER (prod/test), two-seat gate (Seat C Fable high || Seat X Codex Astra high) with path-scoped Docker and mutation, owner-routed fixes, /ship with skip list, CHANGELOG fact-check before CI, CI wait, READY. Never merges.',
+  description: 'gstack /autobuilder-loop v1.8 reference ship-unit pipeline: refresh briefs, build waves, integrate + SHIP_METER (prod/test), two-seat gate (Seat C Fable high || Seat X Codex Astra high) with path-scoped Docker and mutation, owner-routed fixes, /ship prepare with skip list, CHANGELOG fact-check, PR text, read-only secret scan, READY_TO_PUBLISH packet. Never pushes, opens a PR or merges.',
   whenToUse: 'Once per ship-unit of an /autobuilder-loop run (flow FULL or LITE), or once per fix to an open, unmerged PR of the run (flow PATCH).',
   phases: [
     { title: 'Refresh', detail: 'brief refresh vs base; named checks + mutation targets per task' },
@@ -8,7 +8,7 @@ export const meta = {
     { title: 'Integrate', detail: 'unit verification, SHIP_METER prod/test split, LITE size check' },
     { title: 'Gate', detail: 'Seat C (Fable high) || Seat X (Codex Astra high) || Docker-if-triggered; mutation after; consolidate with the rulings register' },
     { title: 'Fix', detail: 'owner-routed; P2 fix-now -> scoped delta review; P1 -> re-run only failed/invalidated members' },
-    { title: 'Ship', detail: 'ledger + hardening rows, /ship with skip list, CHANGELOG fact-check before CI, CI wait, READY (never merges)' },
+    { title: 'Ship', detail: 'ledger + hardening rows, /ship prepare with skip list, CHANGELOG fact-check, PR text, guard scan, READY_TO_PUBLISH (never pushes or merges)' },
   ],
 }
 
@@ -18,10 +18,12 @@ export const meta = {
 //
 // PURPOSE
 //   Runs ONE ship-unit of an /autobuilder-loop run end to end as a Workflow-tool script:
-//   Refresh -> Build (waves) -> Integrate + SHIP_METER -> Gate -> Fix -> Ship -> READY (flows FULL/LITE),
-//   or, for a fix to an OPEN PR of the run, PATCH: Fix -> targeted tests -> delta review -> push to the
-//   same PR branch -> CI wait -> READY. It NEVER merges a PR: merges, decisions, the audit trail, flow
-//   sizing and the hardening batch stay with the orchestrator (see the skill's "## The loop").
+//   Refresh -> Build (waves) -> Integrate + SHIP_METER -> Gate -> Fix -> Ship -> READY_TO_PUBLISH (FULL/LITE),
+//   or, for a fix to an OPEN PR of the run, PATCH: Fix -> targeted tests -> delta review -> READY_TO_PUBLISH.
+//   It ends with everything committed, reviewed and scanned, and a `publish` packet. It NEVER pushes, opens or
+//   edits a PR, waits for CI, or merges: the orchestrator session publishes the packet with plain commands
+//   (sections/release.md, "Publish the packet"), and merges, decisions, the audit trail, flow sizing and the
+//   hardening batch are its work too (see the skill's "## The loop").
 //   Generalized from a production run's unit pipeline; every project-specific value comes from args.
 //
 // HOW TO LAUNCH
@@ -33,8 +35,9 @@ export const meta = {
 //      but cannot know its own run id). To resume after a limit stop or a script edit:
 //      Workflow({ scriptPath, args: <same args>, resumeFromRunId: <runId> }) -- prompts are byte-stable
 //      when an optional arg is absent, so the unchanged prefix replays from cache.
-//   4. Read the returned object: status READY | STOPPED | BLOCKED, `stopped` (the reason), `decision`
-//      (what the operator must decide), failure_class / wait_until for limit stops, rounds, incidents.
+//   4. Read the returned object: status READY_TO_PUBLISH | STOPPED | BLOCKED, `stopped` (the reason), `decision`
+//      (what the operator must decide), failure_class / wait_until for limit stops, rounds, incidents. Only
+//      READY_TO_PUBLISH carries `publish`. It says the head is fit to publish, never that it was published.
 //
 // ARGS (* = required)
 //   runDir*            $RUN_DIR (state.json, gates/<unit>/rulings.json, attempts/, wt/, ledger, hardening.json)
@@ -80,7 +83,6 @@ export const meta = {
 //   shipOpenP1         operator decision text: ship although the final gate kept P1s
 //   shipOpenP1Markers  [string] shortcut comments to add (comment-only commit) when shipOpenP1
 //   shipExtra          extra text for the /ship dispatch
-//   shipAttempt        ship attempt counter (busts the PR-lookup cache on a re-ship)
 //   gateAttempt        gate attempt counter, folded ONLY into the Seat X dispatch when set (absent = byte-stable prompts).
 //                      The orchestrator passes gateAttempt: <n> (incremented) when it resumes with resumeFromRunId after
 //                      a Seat X quota wait: otherwise the resume replays the cached ABSENT and Astra is never re-attempted.
@@ -105,9 +107,9 @@ export const meta = {
 //   gate always waits. A per-model L3 cooldown (which would allow Sol on Astra quota) is a gstack-lane follow-up.
 // SAFETY: no per-task review pass (ruling R2: the two gate seats review the whole unit diff, so the opposite-vendor
 //   seat IS each T1+ task's other-vendor assessment). Every commit goes through `gstack-lane commit` or is covered,
-//   before any push, by the same guard scan (ruling R9). INVALID is sticky within a gate: only a PRESENT result for that
+//   before any packet, by the same guard scan (ruling R9; gstack-lane scan, read-only). INVALID is sticky within a gate: only a PRESENT result for that
 //   seat clears it, and it is re-run at the same SHA before any fix, cap or DEGRADED path (R3). Ship and PATCH fail closed: a missing/incomplete review,
-//   delta review, fact-check, inventory, state write or push blocks publication (ruling R4).
+//   delta review, fact-check, inventory, PR body, guard scan or state write means no packet (ruling R4).
 // REPO PATHS: every path an agent reports is validated (PATH_OK; [ ] ( ) and spaces allowed). LIMIT: a NON-ASCII file
 //   name BLOCKs the unit (invalid_path:<field> (...; <path:ID>: non_ascii; ...)); rename the file
 //   to ASCII. Credential-shaped names are sensitive and are shown only as <path:ID>.
@@ -342,7 +344,7 @@ const SEATC_SKIP = 'SKIP in both skills: Preamble, AskUserQuestion format, telem
 // adversarial step and any outside voice are skipped, and "Bind the reviews" is REPLACED by saving the reviewed-tree
 // snapshot (gstack-wtree) that "Verification Gate" stage 2 compares against. Full heading text, verbatim from the
 // generated ship/SKILL.md (resolver headings included).
-const SHIP_SKIP = 'SKIP LIST (this unit\'s gate already reviewed this head; valid inside autobuilder runs only), sections of ship/SKILL.md and its sections/*.md named by heading text: skip "Pre-Landing Review" and everything through "Fix-First and persistence" ("Review Army — Specialist Dispatch", "Collect and merge findings", "Red Team dispatch (conditional)", "Exploratory QA (before Fix-First)", "Cross-review finding dedup"), "Address Greptile review comments (if PR exists)", "Adversarial review (always-on)", "Outside Voices — Advisory Panel (recommendation only; the user decides)" and any other outside-voice or Codex step. REPLACE "Bind the reviews" with saving the reviewed-tree snapshot: right after "Merge the base branch (BEFORE tests)" and before "Version bump (auto-decide)", run ~/.claude/skills/gstack/bin/gstack-wtree, keep its output as the reviewed tree and report it as reviewed_tree (the unit script binds it to the merged gated tree and compares it with the tree it pushes, standing in for "Verification Gate" stage 2, so do not run that section here).'
+const SHIP_SKIP = 'SKIP LIST (this unit\'s gate already reviewed this head; valid inside autobuilder runs only), sections of ship/SKILL.md and its sections/*.md named by heading text: skip "Pre-Landing Review" and everything through "Fix-First and persistence" ("Review Army — Specialist Dispatch", "Collect and merge findings", "Red Team dispatch (conditional)", "Exploratory QA (before Fix-First)", "Cross-review finding dedup"), "Address Greptile review comments (if PR exists)", "Adversarial review (always-on)", "Outside Voices — Advisory Panel (recommendation only; the user decides)" and any other outside-voice or Codex step. REPLACE "Bind the reviews" with saving the reviewed-tree snapshot: right after "Merge the base branch (BEFORE tests)" and before "Version bump (auto-decide)", run ~/.claude/skills/gstack/bin/gstack-wtree, keep its output as the reviewed tree and report it as reviewed_tree (the unit script binds it to the merged gated tree and compares it with the tree it publishes, standing in for "Verification Gate" stage 2, so do not run that section here).'
 // Bounded background polling for a gstack-lane helper launch (ruling R4: a hard deadline even when no status file appears)
 const POLL = (cmd, out, budget) => `Launch it in the background and record its PID: ( nohup ${cmd} >/dev/null 2>&1 & echo $! > "$ADIR/pid" ); then echo $(( $(date +%s) + ${budget} )) > "$ADIR/deadline". Poll in separate Bash calls, each under 10 minutes: for i in $(seq 1 18); do kill -0 "$(cat "$ADIR/pid")" 2>/dev/null || break; [ "$(date +%s)" -ge "$(cat "$ADIR/deadline")" ] && break; sleep 30; done — repeat until the helper process is gone or the deadline has passed; never end your turn while it runs and never start a second run. Deadline passed with the helper still running: kill "$(cat "$ADIR/pid")" and treat it as class timeout. Helper gone (or killed) and "${out}.status.json" missing: the helper never ran or died early (denied, missing, bad arguments) — class error, no evidence; stop waiting at once.`
 // Seat C on L2: mechanical decode + adjudication of the helper's JSON transport (the review TEXT, never the JSON wrapper).
@@ -424,7 +426,6 @@ const FIX_ITEM = { type: 'object', properties: { owner: { type: 'string', enum: 
 const DEFER_ITEM = { type: 'object', properties: { finding: STR, files: STRS, owner: STR, target: STR, cost_if_wrong: STR }, required: ['finding'] }
 // retro-2026-10-19 item 9: CONS carries members_present and the CLEAN|DEGRADED|FAIL|BLOCKED verdict enum
 const CONS = { type: 'object', properties: { verdict: { type: 'string', enum: ['CLEAN', 'DEGRADED', 'FAIL', 'BLOCKED'] }, members_present: { type: 'object', properties: { seat_c: STR, seat_x: STR, docker: STR, mutation: STR }, required: ['seat_c', 'seat_x'] }, p1: STRS, fixes: { type: 'array', items: FIX_ITEM }, deferred_p2: { type: 'array', items: DEFER_ITEM }, invalidates: { type: 'array', items: { type: 'string', enum: ['seat_c', 'seat_x', 'docker', 'mutation'] } }, member_downgrades: { type: 'array', items: { type: 'object', properties: { member: { type: 'string', enum: ['docker', 'mutation'] }, reason: STR }, required: ['member', 'reason'] } }, new_p1: { type: 'boolean' }, re_raises: { type: 'number' }, rulings_written: { type: 'number' }, members: STR }, required: ['verdict', 'members_present', 'p1', 'fixes', 'deferred_p2', 'members'] }
-const PR = { type: 'object', properties: { pr: { type: 'number' }, head: STR, title: STR }, required: ['pr', 'head', 'title'] }
 const DC = { type: 'object', properties: { verdict: { type: 'string', enum: ['CLEAN', 'FAIL'] }, p1: STRS, doc_fixes: STRS, members: STR, checks: CHECKS }, required: ['verdict', 'p1', 'doc_fixes', 'members'] }
 const DR = { type: 'object', properties: { verdict: { type: 'string', enum: ['PASS', 'FAIL'] }, reviewed_sha: STR, p1: STRS, p2: STRS, fixes: { type: 'array', items: FIX_ITEM }, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' } }, required: ['name', 'killed'] } }, notes: STR }, required: ['verdict', 'p1'] }
 const REFRESH = { type: 'object', properties: { status: { type: 'string', enum: ['READY', 'BLOCKED'] }, disjoint: { type: 'boolean' }, baseline: { type: 'string', enum: ['GREEN', 'RED', 'UNKNOWN'] }, edits: STRS, open_issues: STRS, tasks: { type: 'array', items: { type: 'object', properties: { id: STR, named_checks: NAMED_SCOPED, mutation_targets: STRS }, required: ['id', 'named_checks'] } } }, required: ['status', 'tasks'] }
@@ -433,8 +434,8 @@ const MERGE = { type: 'object', properties: { status: { type: 'string', enum: ['
 const GS = { type: 'object', properties: { guard_exit: { type: 'number' }, guard_lines: STRS, reviewed_sha: STR, files_since_base: STRS, files_since_prev: STRS, rulings: { type: 'number' } }, required: ['guard_exit', 'guard_lines', 'reviewed_sha', 'files_since_base', 'files_since_prev'] }
 const FILES = { type: 'object', properties: { head: STR, files: STRS, snap_tree: STR }, required: ['head', 'files'] }
 const METERS = { type: 'object', properties: { prod_loc: { type: 'number' }, test_loc: { type: 'number' }, line: STR }, required: ['prod_loc', 'test_loc'] }
-const GUARD = { type: 'object', properties: { exit_code: { type: 'number' }, lines: STRS, head: STR, files_since: STRS, tree_delta: STRS }, required: ['exit_code', 'lines', 'head', 'files_since'] }
-const PUB = { type: 'object', properties: { status: { type: 'string', enum: ['PUBLISHED', 'BLOCKED'] }, pr_number: { type: 'number' }, head: STR, notes: STR }, required: ['status', 'head'] }
+const GUARD = { type: 'object', properties: { exit_code: { type: 'number' }, lines: STRS, head: STR, files_since: STRS, tree_delta: STRS, reviewed_tree: STR, body_blob: STR }, required: ['exit_code', 'lines', 'head', 'files_since', 'reviewed_tree', 'body_blob'] }
+const BODY = { type: 'object', properties: { status: { type: 'string', enum: ['WRITTEN', 'BLOCKED'] }, title: STR, notes: STR }, required: ['status', 'title'] }
 const SHIPPREP = { type: 'object', properties: { status: { type: 'string', enum: ['COMMITTED', 'BLOCKED'] }, head: STR, version: STR, reviewed_tree: STR, code_changed: { type: 'boolean' }, merge_conflict: { type: 'boolean' }, changed_files: STRS, decisions_auto_taken: STRS, failure_class: STR, notes: STR }, required: ['status'] }
 
 // ---------- run state ---------------------------------------------------------------------------------
@@ -525,7 +526,7 @@ const scrubText = x => SECRET_RES.reduce((t, [re, to]) => t.replace(re, to), Str
 // no '@', so no URL / credential form can pass); the same text under any other key (notes, stopped, decision) is still
 // scrubbed. A real branch like fix/sk-... must reach state.json prs[<unit>] and the result exactly (PATCH ownership).
 // Intake (ask) never exempts anything.
-const ID_KEYS = new Set(['unit', 'repo', 'arg', 'slug', 'host', 'owner', 'head_repo', 'branch', 'head_ref', 'recorded_branch', 'head', 'pushed_head', 'gated_head', 'local_head', 'remote_head', 'verified_sha', 'sha', 'pr', 'recorded_pr'])
+const ID_KEYS = new Set(['unit', 'repo', 'arg', 'slug', 'host', 'owner', 'head_repo', 'branch', 'head_ref', 'recorded_branch', 'head', 'base', 'reviewed_tree', 'patch_from', 'pr_body_blob', 'gated_head', 'remote_head', 'sha', 'pr', 'recorded_pr'])
 const ID_VAL_RE = /^[A-Za-z0-9._\/-]{1,255}$/
 const ID_MAP_KEYS = new Set(['prs']) // objects keyed by a unit directory (safe(UNIT): [A-Za-z0-9._-]{1,60})
 const ID_MAPKEY_RE = /^[A-Za-z0-9._-]{1,60}$/
@@ -547,10 +548,10 @@ function scrubDeep(x, seen = new WeakSet(), ids = false, key = '') {
 const scrubOut = x => scrubDeep(x, new WeakSet(), true)
 // every agent result is scrubbed on intake, so no relayed tool text (stderr, CI logs, notes) can flow into a later
 // prompt, a state.json write, a log line or the result; and every log line is scrubbed too. EXCEPTION: the strict-line
-// steps (identity, push, API, PR, PATCH setup, CI) are NOT transformed on intake: their lines are parsed against exact
+// steps (identity, PATCH setup) are NOT transformed on intake: their lines are parsed against exact
 // allowlists, only the validated fields are kept (never the raw line), and identity values must reach the comparisons
 // unchanged (a scrubber must never turn a real branch like fix/sk-... into something else).
-const strictSchema = s => s === IDL || s === LINE || s === PUSHR
+const strictSchema = s => s === IDL || s === LINE
 // Repo-path lists (security review r20): the fields below carry repository paths that drive decisions (the sensitive-
 // path classifier, the delta-review scope, the tree-delta / late-change checks). They are NEVER scrubbed on intake (a
 // scrubber would rewrite config/sk-<...>.ts or a user:pass@host-shaped path before the classifier sees it); like strict-
@@ -694,7 +695,7 @@ async function finish(res0) {
   // only the validated identity fields are exempt (by field: scrubOut)
   const out = scrubOut(Object.assign({ unit: UNIT, flow_requested: FLOW_REQ, flow, gate_class: GATE_CLASS, round, rounds, flow_upgrades: flowUpgrades, incidents }, res0))
   if (!out.status) out.status = out.stopped ? (/^BLOCKED/.test(out.stopped) ? 'BLOCKED' : 'STOPPED') : 'DONE'
-  const ph = out.status === 'READY' ? 'READY' : (out.stopped ? `${out.status}: ${out.stopped}` : out.status)
+  const ph = out.status === 'READY_TO_PUBLISH' ? 'READY_TO_PUBLISH' : (out.stopped ? `${out.status}: ${out.stopped}` : out.status)
   if (!(await writeState(ph, out.decision ? [out.decision] : []))) out.state_write_failed = true
   if (stateWriteFailures) out.state_write_failures = stateWriteFailures
   out.measurement = measurementSnapshot()
@@ -1123,10 +1124,10 @@ async function deltaChecked(tag, fromSha, toSha, mutants, findings, why, scope) 
 
 // retro-2026-10-19 item 8: CHANGELOG fact-check by Haiku max (v1.8 D-C), escalation Sonnet; before CI.
 // Callers require verdict CLEAN (ruling R4). A non-amend fold commits through gstack-lane's guard (ruling R9);
-// an amend is covered by the pre-push guard scan.
+// an amend is covered by the guard scan that follows it.
 async function factCheck(tag, fromSha, amend) {
   const fold = amend
-    ? `fold the corrections into the not-yet-pushed ship commit: git -C ${LANE} --literal-pathspecs commit --amend --no-edit --only -- '<doc path>' ... (each path single-quoted; literal pathspecs, so a [name] is never a glob)`
+    ? `fold the corrections into the unpublished ship commit: git -C ${LANE} --literal-pathspecs commit --amend --no-edit --only -- '<doc path>' ... (each path single-quoted; literal pathspecs, so a [name] is never a glob)`
     : `commit them via ${GL} commit --cwd ${LANE} --base ${fromSha} -m "docs: make the ${UNIT} notes exact" (message ending with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal = verdict FAIL)`
   const p = `CHANGELOG / docs fact-check for ${UNIT} (one pass, claim by claim). In ${LANE} (branch ${BR}) at HEAD: read the CHANGELOG entry and every docs/README line changed in ${fromSha}..HEAD, plus any docs line this unit made stale; check each claim against the code at HEAD (cite file:line). VERSION, the package version and the CHANGELOG heading agree. Correct every INACCURATE claim in place (prose only; never touch code), then ${fold}. Prose is never [P1]: p1 stays empty. checks[] = one {name: "claim <n>", command: "<file:line you checked>", exit_code: 0 accurate as written, 1 corrected}. Return the envelope (verdict CLEAN once every claim is accurate or corrected, FAIL only if you could not finish; doc_fixes = the corrections applied; members "factcheck").`
   const c = await callChain(`${tag} fact-check`, ['haiku', 'sonnet'], p, { label: `${tag} CHANGELOG fact-check`, phase: curPhase, effort: 'max', schema: DC })
@@ -1138,8 +1139,7 @@ async function factCheck(tag, fromSha, amend) {
   return c
 }
 
-// CI is bound to the EXACT pushed SHA (ruling R4): READY only for runs on that head with the PR head unchanged.
-// ---------- repository identity, push, and API verification (ship + PATCH) -------------------------------
+// ---------- repository identity (ship + PATCH) ----------------------------------------------------------
 // The identity comes from the lane's OWN git remotes and is validated IN-SHELL (ID_SH): the remote URLs are read into
 // shell variables / a private temp file (removed on EXIT, HUP, INT, TERM) and NEVER printed, so no agent ever sees a raw
 // URL or its userinfo; the block prints only "ID <role> ok <host>/<owner>/<repo> scheme= user= port=" or
@@ -1211,63 +1211,20 @@ if git -C "$L" remote get-url --push --all origin > "$T/push" 2>/dev/null; then
   echo "PUSH_N $n"
 else echo "ID push1 fail scheme=none host_ok=0 reason=git_error"; echo "PUSH_N 0"; fi
 rm -rf "$T"`.split('@{').join('${')
-// THREAT MODEL of the push (orchestrator ruling, round 13): same-user tampering with git config or the environment
-// (remote.origin.pushurl, url.*.insteadOf, credential helpers, GIT_* / ssh variables) is OUT of scope: a same-user
-// process can already read everything the push would send, and isolating git from its own user is unwinnable. So the
-// push is a plain `git push origin <sha>:refs/heads/<branch>` from the lane (PUSH_SH), preceded by the fail-fast,
-// URL-blind identity check of the push URLs, and its OUTCOME is verified through an independent channel: the forge
-// API (API_SH: GHX api --hostname <host> repos/<owner>/<repo>/git/ref/heads/<branch>) must report the pushed SHA
-// for the validated repository, and the PR identity check (gh pr view --repo) must agree, before any READY. Never
-// verified over git / ssh (a redirect could fool both). Residual: a redirected push could deliver the branch content to
-// another repository, which grants nothing a same-user process cannot already read; it can never produce a false READY.
-const API_SH = String.raw`# Forge API check of the pushed branch, URL-blind: stderr is captured privately (it can carry URLs) and only an
-# allowlisted reason code is printed. Inputs (env, read as "$VAR"): H (host), OW (owner), RP (repo), B (branch).
-# Prints only "API exit=<n> ref=<ok|mismatch|none> sha=<40-hex|none> reason=<ok|api_error:<code>|mismatch_ref|mismatch_url|empty|parse>".
-set -u
-E=$(mktemp "@{TMPDIR:-/tmp}/abu-api.XXXXXX") || { echo "API exit=9 ref=none sha=none reason=api_error:tmp"; exit 0; }
-trap 'rm -f "$E"' EXIT
-trap 'rm -f "$E"; exit 1' HUP INT TERM
-O=$(env -u GH_REPO -u GH_HOST gh api --hostname "$H" "repos/$OW/$RP/git/ref/heads/$B" --jq '[.ref, .object.type, .object.sha, .url] | @tsv' 2>"$E"); rc=$?
-if [ "$rc" != 0 ]; then
-  if grep -q 'HTTP 404' "$E"; then c=http_404; elif grep -q 'HTTP 401' "$E"; then c=http_401; elif grep -q 'HTTP 403' "$E"; then c=http_403
-  elif grep -q -E 'HTTP 5[0-9][0-9]' "$E"; then c=http_5xx; elif grep -q -i -E 'could not resolve|connection|timeout|dial tcp|no such host|network' "$E"; then c=network
-  elif grep -q -i -E 'authenticat|gh auth login' "$E"; then c=auth; else c=other; fi
-  echo "API exit=$rc ref=none sha=none reason=api_error:$c"; exit 0
-fi
-[ -n "$O" ] || { echo "API exit=0 ref=none sha=none reason=empty"; exit 0; }
-IFS=$'\t' read -r REF TYP SHA URL <<< "$O"
-case "$SHA" in *[!0-9a-f]*|'') echo "API exit=0 ref=none sha=none reason=parse"; exit 0 ;; esac
-[ "@{#SHA}" = 40 ] || { echo "API exit=0 ref=none sha=none reason=parse"; exit 0; }
-[ "$REF" = "refs/heads/$B" ] && [ "$TYP" = commit ] || { echo "API exit=0 ref=mismatch sha=$SHA reason=mismatch_ref"; exit 0; }
-# the branch suffix EXACTLY (git refs are case-sensitive); host / owner / repo case-insensitively (as GitHub treats them)
-SUF="/git/refs/heads/$B"
-case "$URL" in *"$SUF") PRE="@{URL%"$SUF"}" ;; *) echo "API exit=0 ref=mismatch sha=$SHA reason=mismatch_url"; exit 0 ;; esac
-if [ "$(printf '%s' "$H" | tr 'A-Z' 'a-z')" = github.com ]; then W="https://api.github.com/repos/$OW/$RP"; else W="https://$H/api/v3/repos/$OW/$RP"; fi
-[ "$(printf '%s' "$PRE" | tr 'A-Z' 'a-z')" = "$(printf '%s' "$W" | tr 'A-Z' 'a-z')" ] || { echo "API exit=0 ref=mismatch sha=$SHA reason=mismatch_url"; exit 0; }
-echo "API exit=0 ref=ok sha=$SHA reason=ok"`.split('@{').join('${')
-// The remaining network calls of the ship / PATCH paths run as URL-blind blocks too: private stderr, allowlisted codes.
-const PRV_SH = String.raw`# PR identity, URL-blind: gh stderr is captured privately and only an allowlisted code is printed; every field is
-# validated against its allowlist and printed verbatim, or rejected (never rewritten). Inputs (env, read as "$VAR"):
-# N (PR number), X (host/owner/repo). Prints only "PR exit=0 number=<n> state=<S> cross=<true|false>
-# head_repo=<owner/repo> head_ref=<branch> head=<sha>" or "PR exit=<n> reason=<api_error:<code>|invalid_field:<name>>".
-set -u
-E=$(mktemp "@{TMPDIR:-/tmp}/abu-pr.XXXXXX") || { echo "PR exit=9 reason=api_error:tmp"; exit 0; }
-trap 'rm -f "$E"' EXIT
-trap 'rm -f "$E"; exit 1' HUP INT TERM
-# shared: classify a private stderr file into an allowlisted code (never printed raw)
-ecode() { if grep -q 'HTTP 404' "$1"; then echo http_404; elif grep -q 'HTTP 401' "$1"; then echo http_401; elif grep -q 'HTTP 403' "$1"; then echo http_403
-  elif grep -q -E 'HTTP 5[0-9][0-9]' "$1"; then echo http_5xx; elif grep -q -i -E 'could not resolve|connection|timeout|dial tcp|no such host|network' "$1"; then echo network
-  elif grep -q -i -E 'authenticat|gh auth login|permission denied' "$1"; then echo auth; else echo other; fi; }
-PFX="PR exit=0"
-# an identity field is compared EXACTLY downstream: it is never rewritten; a value outside its allowlist is rejected
-chk() { if [ -z "$2" ] || ! [[ "$2" =~ $3 ]]; then echo "$PFX reason=invalid_field:$1"; exit 0; fi; }
-S='[.number, .state, .isCrossRepository, (.headRepositoryOwner.login + "/" + .headRepository.name), .headRefName, .headRefOid] | map(tostring) | @tsv'
-O=$(env -u GH_REPO -u GH_HOST gh pr view "$N" --repo "$X" --json number,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid --jq "$S" 2>"$E"); rc=$?
-[ "$rc" = 0 ] || { echo "PR exit=$rc reason=api_error:$(ecode "$E")"; exit 0; }
-IFS=$'\t' read -r PN PS PC PH PR PO <<< "$O"
-chk number "$PN" '^[0-9]{1,9}$'; chk state "$PS" '^[A-Z_]{1,20}$'; chk cross "$PC" '^(true|false)$'
-chk head_repo "$PH" '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; chk head_ref "$PR" '^[A-Za-z0-9._/-]{1,255}$'; chk head "$PO" '^[0-9a-f]{40}$'
-echo "PR exit=0 number=$PN state=$PS cross=$PC head_repo=$PH head_ref=$PR head=$PO"`.split('@{').join('${')
+// THREAT MODEL of publication (orchestrator ruling, round 13; publication itself moved to the orchestrator session):
+// same-user tampering with git config or the environment (remote.origin.pushurl, url.*.insteadOf, credential helpers,
+// GIT_* / ssh variables) is OUT of scope: a same-user process can already read everything a push would send, and
+// isolating git from its own user is unwinnable. This script does not publish at all. A workflow agent sees only script
+// text, which cannot show that anybody asked for a push, so it is right to refuse one; the session that holds the user's
+// request can judge it, and there every command is visible to the user and to the repository's hooks.
+// Guaranteed HERE: the lane's fetch and push URLs name the run's one repository (URL-blind, checked before /ship prepare
+// and again right before the packet), the packet head was scanned in full by a guard that cannot write, and nothing
+// unreviewed came after the reviewed head.
+// Guaranteed by "Publish the packet" (sections/release.md): a plain, never forced push of exactly the packet's SHA; its
+// OUTCOME verified through an independent channel, the forge API for the validated repository and exact branch, never
+// over git / ssh (a redirect could fool both); the PR identity (open, same repository, branch, head) and CI for that
+// head before READY. Residual: a redirected push could deliver the branch content to another repository, which grants
+// nothing a same-user process cannot already read; it can never produce a false READY.
 const PSETUP_SH = String.raw`# PATCH setup, URL-blind: every network command (gh, git fetch) has its stderr captured privately; only allowlisted
 # codes are printed. Inputs (env, read as "$VAR"): RUN, K (unit key), N (PR number), X (host/owner/repo), L (lane),
 # B (branch). Prints only "SETUP <key>=<value> ..." (recorded_pr recorded_branch state cross head_repo head_ref head
@@ -1299,66 +1256,6 @@ git -C "$L" fetch --quiet origin "$B" >/dev/null 2>"$E" || { echo "$P head=none 
 git -C "$L" merge --quiet --ff-only "origin/$B" >/dev/null 2>&1 || { echo "$P head=none remote_head=none reason=not_ff"; exit 0; }
 H=$(git -C "$L" rev-parse HEAD 2>/dev/null); RH=$(git -C "$L" rev-parse "origin/$B" 2>/dev/null)
 echo "$P head=@{H:-none} remote_head=@{RH:-none} reason=ok"`.split('@{').join('${')
-const CI_SH = String.raw`# CI wait for exactly one head, URL-blind and bounded. NO free text is relayed: no check names, no logs; only
-# allowlisted codes and integer counts. gh stderr is captured privately; every gh call runs under the REMAINING
-# deadline with kill escalation: TERM at the deadline, KILL G seconds later, to the call's whole process group
-# (timeout -k / gtimeout -k, else a perl watchdog doing the same), so a stalled or TERM-resistant call cannot outlive
-# TOTAL + G. A TERM to this watcher (the outer cleanup) is forwarded to the running call the same way before exit.
-# Inputs (env, read as "$VAR"):
-# N (PR number), X (host/owner/repo), H (expected head), APPEAR (s), TOTAL (s), POLL (s, default 30). Prints only
-# "CI status=<READY|BLOCKED> head=<sha|none|invalid> reason=<code> pass=<n> fail=<n> pending=<n>" with code one of
-# ci:pass ci:none ci:fail ci:pending ci:timeout head_moved not_mergeable api_error:<code>.
-set -u
-E=$(mktemp "@{TMPDIR:-/tmp}/abu-ci.XXXXXX") || { echo "CI status=BLOCKED head=none reason=api_error:tmp pass=0 fail=0 pending=0"; exit 0; }
-F="$E.out"; G=5; TP=
-# the running call (TP) is stopped with the same TERM -> G -> KILL escalation (both helpers do it on TERM), then reaped;
-# sweep() then KILLs what is left of a timeout/gtimeout call's own process group (pgid == TP): a TERM-ignoring
-# grandchild of a gh that did exit. The group id stays reserved while any member lives, so it names only that group.
-sweep() { kill -KILL -- "-$1" 2>/dev/null; }
-stop() { [ -n "$TP" ] && { kill -TERM "$TP" 2>/dev/null; wait "$TP" 2>/dev/null; sweep "$TP"; }; rm -f "$E" "$F"; }
-trap 'rm -f "$E" "$F"' EXIT
-trap 'stop; exit 1' HUP INT TERM
-# shared: classify a private stderr file into an allowlisted code (never printed raw)
-ecode() { if grep -q 'HTTP 404' "$1"; then echo http_404; elif grep -q 'HTTP 401' "$1"; then echo http_401; elif grep -q 'HTTP 403' "$1"; then echo http_403
-  elif grep -q -E 'HTTP 5[0-9][0-9]' "$1"; then echo http_5xx; elif grep -q -i -E 'could not resolve|connection|timeout|dial tcp|no such host|network' "$1"; then echo network
-  elif grep -q -i -E 'authenticat|gh auth login|permission denied' "$1"; then echo auth; else echo other; fi; }
-# tmo runs in a background subshell and EXECs the helper, so TP is the helper itself (never a wrapper shell)
-tmo() { local t="$1"; shift
-  if command -v timeout >/dev/null 2>&1; then exec timeout -k "$G" "$t" "$@"; elif command -v gtimeout >/dev/null 2>&1; then exec gtimeout -k "$G" "$t" "$@"
-  else exec perl -MPOSIX=:sys_wait_h -e '($t, $g) = splice(@ARGV, 0, 2); defined($p = fork) or exit 125; if (!$p) { setpgrp(0, 0); exec @ARGV or exit 127 }
-    $k = sub { $SIG{$_} = "IGNORE" for qw(ALRM TERM HUP INT); kill "TERM", -$p; for (1 .. 10 * $g) { last if waitpid($p, WNOHANG) > 0; select(undef, undef, undef, 0.1) } kill "KILL", -$p; waitpid($p, 0); exit 124 };
-    $SIG{$_} = $k for qw(ALRM TERM HUP INT); alarm $t; waitpid($p, 0); $s = $?; alarm 0; kill "KILL", -$p; exit(($s & 127) ? 128 + ($s & 127) : $s >> 8)' "$t" "$G" "$@"; fi; }
-START=$(date +%s); P=@{POLL:-30}
-S='[.headRefOid, .mergeable, .mergeStateStatus, ([.statusCheckRollup[]? | if .__typename == "CheckRun" then (if .status != "COMPLETED" then "PENDING" else (.conclusion // "PENDING") end) else (.state // "PENDING") end | if . == "SUCCESS" or . == "SKIPPED" or . == "NEUTRAL" then "pass" elif . == "PENDING" or . == "EXPECTED" or . == "QUEUED" or . == "IN_PROGRESS" or . == "WAITING" or . == "REQUESTED" then "pending" else "fail" end] | ((map(select(. == "pass")) | length), (map(select(. == "fail")) | length), (map(select(. == "pending")) | length)))] | map(tostring) | @tsv'
-out() { echo "CI status=$1 head=$2 reason=$3 pass=@{4:-0} fail=@{5:-0} pending=@{6:-0}"; exit 0; }
-while :; do
-  EL=$(( $(date +%s) - START )); LEFT=$(( TOTAL - EL ))
-  [ "$LEFT" -gt 0 ] || out BLOCKED none ci:timeout
-  # in the background + wait, so a TERM to this watcher runs stop() at once (bash defers traps behind a foreground child)
-  tmo "$LEFT" env -u GH_REPO -u GH_HOST gh pr view "$N" --repo "$X" --json headRefOid,mergeable,mergeStateStatus,statusCheckRollup --jq "$S" > "$F" 2>"$E" & TP=$!
-  { wait "$TP"; } 2>/dev/null; rc=$?; sweep "$TP"; TP=; O=$(cat "$F" 2>/dev/null)
-  case "$rc" in 124|137|142) out BLOCKED none ci:timeout ;; esac
-  [ "$rc" = 0 ] || out BLOCKED none "api_error:$(ecode "$E")"
-  IFS=$'\t' read -r HD MG MS NP NF NQ <<< "$O"
-  [[ "$HD" =~ ^[0-9a-f]{40}$ ]] || out BLOCKED invalid head_moved
-  [[ "$NP$NF$NQ" =~ ^[0-9]+$ ]] || out BLOCKED "$HD" api_error:parse
-  [ "$HD" = "$H" ] || out BLOCKED "$HD" head_moved "$NP" "$NF" "$NQ"
-  [ "$NF" = 0 ] || out BLOCKED "$HD" ci:fail "$NP" "$NF" "$NQ"
-  MOK=0; [ "$MG" = MERGEABLE ] && { [ "$MS" = CLEAN ] || [ "$MS" = HAS_HOOKS ]; } && MOK=1
-  if [ "$NQ" = 0 ] && [ "$NP" != 0 ]; then [ "$MOK" = 1 ] && out READY "$HD" ci:pass "$NP" 0 0; out BLOCKED "$HD" not_mergeable "$NP" 0 0; fi
-  if [ "$NP$NQ" = 00 ] && [ "$EL" -ge "$APPEAR" ]; then [ "$MOK" = 1 ] && out READY "$HD" ci:none 0 0 0; out BLOCKED "$HD" not_mergeable 0 0 0; fi
-  EL=$(( $(date +%s) - START )); [ "$EL" -ge "$TOTAL" ] && out BLOCKED "$HD" ci:timeout "$NP" "$NF" "$NQ"
-  W=$P; [ $(( TOTAL - EL )) -lt "$W" ] && W=$(( TOTAL - EL )); sleep "$W"
-done`.split('@{').join('${')
-const PUSH_SH = String.raw`# Plain push of exactly the validated SHA from the lane to its origin (the fail-fast identity check ran first; the
-# outcome is then verified through the forge API). Inputs (env, always read as "$VAR"): L (lane), S (full SHA),
-# B (branch). Prints only "PUSH exit=<n> local=<sha|none> reason=<code>"; git output is discarded (it can echo a URL).
-set -u
-unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
-git check-ref-format --branch "$B" >/dev/null 2>&1 || { echo "PUSH exit=6 local=none reason=bad_branch"; exit 0; }
-[ "$(git -C "$L" rev-parse HEAD 2>/dev/null)" = "$S" ] || { echo "PUSH exit=3 local=none reason=head_moved"; exit 0; }
-git -C "$L" push --quiet origin "$S:refs/heads/$B" >/dev/null 2>&1; rc=$?
-echo "PUSH exit=$rc local=$S reason=$([ $rc = 0 ] && echo ok || echo push_failed)"`.split('@{').join('${')
 const IDL = { type: 'object', properties: { lines: STRS }, required: ['lines'] }
 const ID_OK = /^ID (\S+) ok ([A-Za-z0-9.-]+)\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+) scheme=(https|http|git|ssh|scp) user=((?:[A-Za-z0-9_][A-Za-z0-9_.-]*)?) port=([0-9]{0,5})$/
 const ID_FAIL = /^ID (\S+) fail scheme=([a-z0-9+.-]+) host_ok=([01]) reason=([a-z_]+)$/
@@ -1401,33 +1298,7 @@ ${ID_SH}`, { label: `repo identity (${tag})`, phase: ph, model: 'haiku', effort:
   // lowercase forms only: they feed the comparisons and the --repo / --hostname / repos/<owner>/<repo> arguments
   return { arg: b.arg, slug: `${b.lcOwner}/${b.lcRepo}`, host: b.lcHost, owner: b.lcOwner, repo: b.lcRepo }
 }
-// push (PUSH_SH) + outcome verification over the forge API (see THREAT MODEL above). Success only when the push
-// exited 0 for exactly `sha` AND the API reports the validated repository's branch head == sha.
-const PUSHR = { type: 'object', properties: { line: STR }, required: ['line'] }
-async function pushAndVerify(tag, ph, rid, sha) {
-  // fail fast: the push URLs are re-read (URL-blind) right before the push and must still name the validated repository
-  const again = await repoIdentity(`${tag} pre-push`, ph)
-  if (again.why) return { ok: false, why: `pre-push identity check: ${again.why}` }
-  if (again.arg !== rid.arg) return { ok: false, why: `pre-push identity check: the lane now pushes to ${again.arg}, not ${rid.arg}` }
-  const r = await ask(`Rote push for ${UNIT} (${tag}). Write the block below verbatim to a temp file with a quoted heredoc and run it with: L=${shq(LANE)} S=${sha} B=${shq(BR)} bash <file> (then delete the file). Never run git push yourself, never force, never open a PR, never bump a version. line = its one PUSH line, verbatim.
-${PUSH_SH}`, { label: `${tag} push`, phase: ph, model: 'haiku', effort: 'low', schema: PUSHR })
-  const m = r && String(r.line || '').match(/^PUSH exit=(\d+) local=([0-9a-f]{40}|none) reason=([a-z_]+)$/)
-  if (!m) return { ok: false, why: 'the push step did not report a PUSH line' }
-  const res = { exit_code: Number(m[1]), local_head: m[2], reason: m[3] }
-  if (res.exit_code !== 0 || res.local_head !== sha) return { ok: false, why: `push failed (exit ${res.exit_code}, reason ${res.reason}, local ${res.local_head}, expected ${sha})`, res }
-  // API_SH: the API answer must be self-describing (ref == refs/heads/<branch>, object.type == commit, url == the API
-  // URL of the validated repository and branch); stderr stays private and only an allowlisted reason code comes back
-  const v = await ask(`Rote forge API check for ${UNIT} (${tag}). Write the block below verbatim to a temp file with a quoted heredoc and run it with: H=${shq(rid.host)} OW=${shq(rid.owner)} RP=${shq(rid.repo)} B=${shq(BR)} bash <file> (then delete the file). Run no other command. line = its one API line, verbatim.
-${API_SH}`, { label: `${tag} verify push`, phase: ph, model: 'haiku', effort: 'low', schema: PUSHR })
-  const am = v && String(v.line || '').match(/^API exit=(\d+) ref=(ok|mismatch|none) sha=([0-9a-f]{40}|none) reason=(ok|api_error:[a-z0-9_]+|mismatch_ref|mismatch_url|empty|parse)$/)
-  if (!am) return { ok: false, why: `push not verified: the ${rid.arg} API check did not report an API line`, res }
-  if (am[1] !== '0' || am[2] !== 'ok') return { ok: false, why: `push not verified: the ${rid.arg} API check failed (exit ${am[1]}, reason ${am[4]})`, res }
-  if (am[3] !== sha) return { ok: false, why: `push not verified: ${rid.arg} branch ${BR} is at ${am[3]}, not the pushed ${sha} (the push went elsewhere or was overwritten)`, res }
-  return { ok: true, res: Object.assign(res, { verified_sha: am[3] }) }
-}
-
 const LINE = { type: 'object', properties: { line: STR }, required: ['line'] }
-// "PR exit=0 number= state= cross= head_repo= head_ref= head=" | "PR exit=<n> reason=api_error:<code>" -> object or null
 // "SETUP recorded_pr= recorded_branch= state= cross= head_repo= head_ref= head= remote_head= reason=" -> object or null
 function setupLine(r) {
   const l = String((r && r.line) || '')
@@ -1436,78 +1307,71 @@ function setupLine(r) {
   if (!kv.reason) return null
   return { recorded_pr: Number(kv.recorded_pr || 0), recorded_branch: kv.recorded_branch === 'none' ? '' : kv.recorded_branch || '', state: kv.state || '', cross_repo: kv.cross === 'false' ? false : kv.cross === 'true' ? true : null, head_repo: kv.head_repo || '', head_ref: kv.head_ref || '', head: kv.head || '', remote_head: kv.remote_head || '', reason: kv.reason }
 }
-function prLine(r) {
-  const l = String((r && r.line) || '')
-  const ok = l.match(/^PR exit=0 number=(\d+) state=([A-Z_]+) cross=(true|false) head_repo=([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+) head_ref=([A-Za-z0-9._\/-]+) head=([A-Za-z0-9._\/-]*)$/)
-  if (ok) return { pr: Number(ok[1]), state: ok[2], cross_repo: ok[3] === 'true', head_repo: ok[4], head_ref: ok[5], head: ok[6] }
-  const f = l.match(/^PR exit=(\d+) reason=(api_error:[a-z0-9_]+|invalid_field:[a-z_]+)$/)
-  return f ? { pr: 0, notes: f[2] } : null
-}
-
-// Bounded: runs for the SHA must appear within CI_APPEAR_MIN and finish within CI_TOTAL_MIN, else BLOCKED with the
-// missing / pending checks named (a path-filtered workflow never leaves the unit waiting forever). `repo`
-// (host/owner/repo) scopes every gh call.
-const CI_APPEAR_MIN = 20, CI_TOTAL_MIN = 120
-// ciWait launch / cleanup (run by the agent's own shell, bash or zsh; every path is absolute and derived from RUN and the
-// PR number, so each Bash call re-states it). The launcher makes the watcher a process-group leader and writes ITS pid
-// (== its pgid) to "$O.pid" itself, then execs bash on the block file "$BF". CI_STOP kills only after proving the pid
-// file names that watcher: a positive integer > 1, not the caller's own pgid, still a group leader, and its command line
-// EXACTLY "bash $BF" (the launch argv, never a substring match); otherwise it prints a skip reason and kills nothing (an
-// empty value must never become `kill -- -0`, which is the caller's own group). It signals the watcher's group (always
-// seeded first: "ok" is printed only when that TERM was delivered) AND every process group of the watcher's
-// descendants (a timeout/gtimeout call sits in its own group), collected once BEFORE the leader's TERM: TERM,
-// 8 s (> the in-block grace G=5), KILL.
-const CI_RUN = String.raw`nohup perl -e '$f = shift; setpgrp(0, 0); open(my $h, ">", $f) or exit 126; print $h "$$\n"; close $h; exec @ARGV or exit 127' "$O.pid" bash "$BF" > "$O" 2>/dev/null &`.split('@{').join('${')
-const CI_STOP = String.raw`P=$(cat "$O.pid" 2>/dev/null); ME=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
-case "$P" in
-  ''|0*|*[!0-9]*) echo "CI_STOP skip=no_pid" ;;
-  *) if [ "$P" -le 1 ] || [ -z "$ME" ] || [ "$P" = "$ME" ]; then echo "CI_STOP skip=own_group"
-     elif [ "$(ps -o pgid= -p "$P" 2>/dev/null | tr -d ' ')" != "$P" ] || [ "$(ps -ww -o command= -p "$P" 2>/dev/null)" != "bash $BF" ]; then echo "CI_STOP skip=not_watcher"
-     else GS=$(printf '%s\n' "$P"; ps -A -o pid= -o ppid= -o pgid= 2>/dev/null | awk -v r="$P" -v me="$ME" '{ pp[$1] = $2; pg[$1] = $3 } END { for (i in pp) { j = i; n = 0; while (j != r && (j in pp) && n++ < 64) j = pp[j]; if (j == r && pg[i] > 1 && pg[i] != me) s[pg[i]] = 1 } for (x in s) print x }')
-       if ! kill -TERM -- "-$P" 2>/dev/null; then echo "CI_STOP skip=gone"
-       else printf '%s\n' "$GS" | while read -r g; do [ -n "$g" ] && [ "$g" != "$P" ] && kill -TERM -- "-$g" 2>/dev/null; done; sleep 8
-         printf '%s\n' "$GS" | while read -r g; do [ -n "$g" ] && kill -KILL -- "-$g" 2>/dev/null; done; echo "CI_STOP ok"; fi; fi ;;
-esac`.split('@{').join('${')
-async function ciWait(prNumber, head, repo) {
-  const total = CI_TOTAL_MIN * 60
-  const bf = `${RUN}/ci-${prNumber}.sh`, vars = `O=${shq(`${RUN}/ci-${prNumber}.out`)}; BF=${shq(bf)}`
-  const p = `Rote CI wait for PR #${prNumber} of ${UNIT} (branch ${BR}). Do NOT merge. Write the block below verbatim, with a quoted heredoc, to ${shq(bf)}. It runs up to ${CI_TOTAL_MIN} minutes, so launch it in the background, exactly: ${vars}; rm -f "$O" "$O.pid"; N=${prNumber} X=${shq(repo)} H=${head} APPEAR=${CI_APPEAR_MIN * 60} TOTAL=${total} ${CI_RUN}
-Then poll in separate Bash calls (shell variables do not survive between calls: every call starts with ${vars}), each under 10 minutes (for i in $(seq 1 18); do grep -q '^CI ' "$O" && break; sleep 30; done), until "$O" holds its CI line or ${CI_TOTAL_MIN + 5} minutes have passed (then the line is "CI status=BLOCKED head=none reason=ci:timeout pass=0 fail=0 pending=0"). In EVERY case finish with exactly this (it kills nothing unless "$O.pid" names the watcher):
-${vars}; ${CI_STOP}
-then delete "$BF", "$O" and "$O.pid". Never end your turn while it runs. Run no other command. line = its one CI line, verbatim.
-${CI_SH}`
-  const c = await callChain(`PR #${prNumber} CI wait`, ['haiku', 'sonnet'], p, { label: `wait CI #${prNumber}`, phase: 'Ship', effort: 'low', schema: LINE })
-  if (!c.r) return { status: 'BLOCKED', notes: `CI watcher failed (${c.class})`, failure_class: c.class }
-  // only codes and integer counts are accepted: no check names, no logs, no free text
-  const m = String(c.r.line || '').match(/^CI status=(READY|BLOCKED) head=([0-9a-f]{40}|none|invalid) reason=(ci:(?:pass|fail|pending|timeout|none)|head_moved|not_mergeable|api_error:[a-z0-9_]+) pass=(\d{1,4}) fail=(\d{1,4}) pending=(\d{1,4})$/)
-  if (!m) return { status: 'BLOCKED', notes: 'the CI watcher did not report a CI line' }
-  const r = { status: m[1], head: m[2], notes: m[3], checks: { pass: Number(m[4]), fail: Number(m[5]), pending: Number(m[6]) } }
-  if (VERDICT_JEV) r.parser = await shadowVerdict('ci-status', /^api_error:/.test(m[3]) ? 'api_error' : m[3].replace(/^ci:/, ''), { line: m[0], source: `${UNIT}-ci-${prNumber}` }, `verdict shadow CI #${prNumber}`, 'Ship')
-  if (r.status === 'READY' && (r.head !== head || !['ci:pass', 'ci:none'].includes(r.notes))) return Object.assign(r, { status: 'BLOCKED', notes: `CI READY reported for head ${r.head} (${r.notes}), not a pass on the pushed ${head}` })
-  if (/^api_error:/.test(r.notes)) r.failure_class = r.notes.slice(10)
-  return r
-}
 
 // v1.8 decision D-E: late gate-born follow-ups (ship-delta / PATCH-delta P2s) append to hardening.json. false = not written.
 async function appendHardening(tag, prefix, items) {
   if (!items.length) return true
-  const p = `Append ${UNIT} ${tag} follow-ups (rote: write exactly the content given; edit ONLY these two files). 1) ${RUN}/hardening.json: a JSON array (create [] if missing; write a temp file and mv it over; keep every existing entry); append one object per item {id, source_unit: ${J(UNIT)}, finding, severity, files, owner_tier} with ids ${prefix}1, ${prefix}2, ... in the order given. 2) ${RUN}/deferred-ledger.md: append a "### ${UNIT} ${tag}" subsection with one row per item, same ids. Items: ${J(items)}. Return the ids you wrote, one per line.`
+  const want = items.map((_, i) => `${prefix}${i + 1}`)
+  const p = `Append ${UNIT} ${tag} follow-ups (rote: write exactly the content given; edit ONLY these two files). 1) ${RUN}/hardening.json: a JSON array (create [] if missing; write a temp file and mv it over; keep every existing entry); append one object per item {id, source_unit: ${J(UNIT)}, finding, severity, files, owner_tier} with exactly these ids in the order given: ${J(want)}. 2) ${RUN}/deferred-ledger.md: append a "### ${UNIT} ${tag}" subsection with one row per item, same ids. Items: ${J(items)}. Return the ids you wrote, one per line.`
   const c = await callChain(`${UNIT} ${tag} hardening rows`, ['haiku', 'sonnet'], p, { label: `${UNIT} ${tag} hardening rows`, phase: curPhase, effort: 'low' })
-  return !!c.r
+  return !!c.r && keepIds(c.r, want)
+}
+// The ledger ids this unit wrote (they go into the publish packet). true only when the writer named every id it owed.
+const ledgerIds = []
+function keepIds(text, want) {
+  const got = String(text || '').split(/[\s,;|`"'()[\]]+/)
+  if (want.some(id => !got.includes(id))) return false
+  got.filter(id => id.startsWith(`${LID}-`) && /^[A-Za-z0-9-]{1,80}$/.test(id) && !ledgerIds.includes(id)).forEach(id => ledgerIds.push(id))
+  return true
 }
 const p2Items = (r, owner) => arr(r && r.p2).map(f => ({ finding: String(f), files: [], severity: 'P2', owner_tier: (byId[owner] && tierOf(byId[owner])) || 'T1' }))
 
-// ruling R9: the guard scan before ANY push. gstack-lane commit --cwd scans every commit in base..HEAD (merges against
-// each parent, amends included) for credential-shaped / filtered paths; on a clean tree it commits nothing.
-async function prePushGuard(tag, base, cmpSha, reviewedTree) {
-  const p = `Pre-push secret guard for ${UNIT} (${tag}; rote: run the commands and copy their output). 1) git -C ${LANE} status --porcelain must be empty; if not, skip step 2 and return exit_code 2 with lines = ["dirty: " + the first 5 paths]. 2) Run ${GL} commit --cwd ${LANE} --base ${base} -m "chore(${UNIT}): pre-push guard scan" and capture its stdout and exit status: exit_code = that status; lines = every stdout line that starts with secret_path=, filter_path=, control_changed= or no_changes=. 3) head = git -C ${LANE} rev-parse HEAD (full SHA). 4) files_since = git -C ${LANE} diff --name-only ${cmpSha}..HEAD.${reviewedTree ? ` 5) tree_delta = git -C ${LANE} diff --name-only ${reviewedTree} HEAD (the saved reviewed tree vs the head to push; [] when equal).` : ''} Return the envelope.`
-  const g = await ask(p, { label: `${tag} pre-push guard`, phase: curPhase, model: 'haiku', effort: 'low', schema: GUARD })
-  if (g && Number(g.exit_code) !== 0) return { ok: false, why: `guard refused (exit ${g.exit_code}): ${arr(g.lines).join(' | ') || 'no detail'}`, g }
-  if (!g || !SHA_RE.test(String(g.head || '')) || !Array.isArray(g.files_since) || (reviewedTree && !Array.isArray(g.tree_delta))) return { ok: false, why: 'guard scan did not report (no evidence)' }
+// ruling R9: the guard scan before ANY packet. gstack-lane scan reads every commit in base..HEAD (merges against each
+// parent, amends included) for credential-shaped paths; it cannot stage, commit or reset. `cmpSha` = the reviewed head.
+// Only its complete clean answer FOR THIS HEAD AND BASE counts: a missing or different line is a failed scan.
+async function prePushGuard(tag, base, cmpSha, reviewedTree, bodyFile) {
+  const p = `Secret guard for ${UNIT} (${tag}; read-only and rote: run the commands, copy their output, change nothing). 1) Run ${GL} scan --cwd ${LANE} --base ${base} and capture its stdout and exit status: exit_code = that status; lines = every stdout line, verbatim. 2) head = git -C ${LANE} rev-parse HEAD (full SHA). 3) files_since = git -C ${LANE} diff --name-only ${cmpSha}..HEAD. 4) reviewed_tree = git -C ${LANE} rev-parse '${cmpSha}^{tree}'. 5) body_blob = git hash-object --no-filters ${shq(bodyFile)} ("" when it fails).${reviewedTree ? ` 6) tree_delta = git -C ${LANE} diff --name-only ${reviewedTree} HEAD (the saved reviewed tree vs the head to publish; [] when equal).` : ''} Return the envelope.`
+  const g = await ask(p, { label: `${tag} guard scan`, phase: curPhase, model: 'haiku', effort: 'low', schema: GUARD })
+  if (g && Number.isInteger(g.exit_code) && g.exit_code !== 0) return { ok: false, why: `guard refused (exit ${g.exit_code}): ${arr(g.lines).join(' | ') || 'no detail'}`, g }
+  if (!g || g.exit_code !== 0 || !SHA_RE.test(String(g.head || '')) || !Array.isArray(g.files_since) || (reviewedTree && !Array.isArray(g.tree_delta))) return { ok: false, why: 'guard scan did not report (no evidence)' }
   const gb = badPaths(g, ['files_since', 'tree_delta'], `${tag} guard scan`)
   if (gb) return { ok: false, why: gb }
-  if (!arr(g.lines).some(l => /^no_changes=true/.test(String(l)))) return { ok: false, why: 'guard scan did not confirm no_changes=true (an unscanned commit or a dirty tree)', g }
+  const lines = arr(g.lines).map(l => String(l).trim())
+  const lacks = ['scan=clean', `scanned_head=${g.head}`, `base_sha=${base}`].filter(l => !lines.includes(l))
+  if (lacks.length || !lines.some(l => /^commits=[1-9]\d*$/.test(l))) return { ok: false, why: `guard scan is not a clean scan of this head and base (missing: ${lacks.concat(lines.some(l => /^commits=[1-9]\d*$/.test(l)) ? [] : ['commits=<n>']).join(', ')})`, g }
+  if (!TREE_RE.test(String(g.reviewed_tree || ''))) return { ok: false, why: 'the reviewed tree could not be read', g }
+  if (!TREE_RE.test(String(g.body_blob || ''))) return { ok: false, why: `the PR body file ${bodyFile} is missing or unreadable`, g }
   return { ok: true, g }
+}
+
+// ---------- publish packet (READY_TO_PUBLISH) -----------------------------------------------------------
+const TREE_RE = /^[0-9a-f]{40}([0-9a-f]{24})?$/
+// The PR text goes to a file in the run directory, named after the reviewed head so that a file left by an earlier
+// attempt never stands in for this one (the guard step then reads its blob id itself).
+const bodyPath = sha => `${RUN}/publish/${UNIT_DIR}-${sha.slice(0, 12)}-pr-body.md`
+async function prBody(tag, file, chain, effort, what) {
+  const c = await callChain(`${UNIT} ${tag} PR body`, chain, `Write the PR text for ship-unit ${UNIT} (${tag}) to the file ${file} (mkdir -p its directory; replace the file if it exists). Create or change no other file, make no commit, and contact no remote: the orchestrator session publishes later. Read the change first (git -C ${LANE} log and diff of ${BASE}..HEAD, the CHANGELOG entry, the briefs) and state only what the code does. ${what} Return the envelope: status WRITTEN only when the file is complete, else BLOCKED with notes; title = one plain-text line of at most 120 characters in the repository's own PR title style.`, { label: `${UNIT} ${tag} PR body`, phase: 'Ship', effort, schema: BODY })
+  if (!c.r) return { why: `PR body not written (${c.class})`, class: c.class }
+  if (c.r.status !== 'WRITTEN') return { why: `PR body not written: ${c.r.notes || 'no reason given'}`.slice(0, 300), class: 'error' }
+  const title = String(c.r.title || '').trim()
+  if (!title || title.length > 200 || /[\x00-\x1f\x7f]/.test(title)) return { why: 'the PR title is missing, too long or not one line', class: 'error' }
+  return { title }
+}
+// Everything the orchestrator session needs to publish, from validated values only. record_pr is the complete
+// gstack-autobuilder-ops state request; the session fills in the PR number (0 = not published, which PATCH refuses).
+function packetOf(rid, head, body, file, blob, o) {
+  const pk = Object.assign({ repo: rid.arg, lane: LANE, branch: BR, head, base: BASE }, o, { ledger_ids: ledgerIds.slice(), pr_title: body.title, pr_body_file: file, pr_body_blob: blob })
+  const ok = SHA_RE.test(head) && SHA_RE.test(pk.base) && TREE_RE.test(String(pk.reviewed_tree)) && has(pk.verdict) && has(pk.members) && Array.isArray(pk.rounds) && Array.isArray(pk.known_issues)
+  if (!ok) return null
+  pk.record_pr = { runDir: RUN, lane: LANE, unit: UNIT, flow, phase: `Ship: PR #${pk.pr || '<n>'}`, round, base: BASE, decisions: [], extra: { prs: { [UNIT_DIR]: { pr: pk.pr || 0, branch: BR, head, repo: rid.arg } } } }
+  return pk
+}
+// The push URLs are read again (URL-blind) as the last step: a redirect set up since the first check must not reach the
+// session that pushes.
+async function sameRepo(tag, rid) {
+  const again = await repoIdentity(`${tag} pre-publish`, 'Ship')
+  if (again.why) return `pre-publish identity check: ${again.why}`
+  return again.arg === rid.arg ? '' : `pre-publish identity check: the lane now pushes to ${again.arg}, not ${rid.arg}`
 }
 
 // ---------- gate loop (retro items 1, 2, 3, 4, 5, 9; v1.8 D-B, D-E) -----------------------------------
@@ -1576,7 +1440,7 @@ async function gateLoop() {
     await writeState(`Gate r${round}`)
     const gsLabel = `r${round} gate start`, prevAtStart = prev
     // ruling R9 / the skill's step c: commit through the helper's secret guard first (a no-op on a clean tree); it also
-    // scans every commit in BASE..HEAD (raw merges and amends included) before anything is reviewed or pushed.
+    // scans every commit in BASE..HEAD (raw merges and amends included) before anything is reviewed or published.
     const gs = await ask(`Gate start for ${UNIT}, round ${round} (rote: run the commands, report their output). 0) ${frozenSha ? `This round re-runs an INVALID seat at the frozen SHA ${frozenSha}: do NOT commit anything. If git -C ${LANE} status --porcelain is not empty, guard_exit = 2 and guard_lines = ["dirty: " + the first 5 paths], stop here and return the envelope with reviewed_sha "" and empty lists; else guard_exit = 0 and guard_lines = [].` : `Run ${GL} commit --cwd ${LANE} --base ${BASE} -m "wip(${UNIT}): gate round ${round}" and capture its stdout and exit status: guard_exit = that status; guard_lines = every stdout line starting with secret_path=, filter_path=, control_changed=, no_changes= or result_sha=. On a non-zero guard_exit stop here and return the envelope with reviewed_sha "" and empty lists.`} 1) mkdir -p ${GATES}; if ${RULINGS} does not exist, write [] to it (never overwrite an existing register). 2) reviewed_sha = git -C ${LANE} rev-parse HEAD (full SHA). 3) files_since_base = git -C ${LANE} diff --name-only ${BASE}...<reviewed_sha>. 4) files_since_prev = ${prev ? `git -C ${LANE} diff --name-only ${prev}..<reviewed_sha>` : 'the same list as files_since_base'}. 5) rulings = the number of entries in ${RULINGS}. Return the envelope.`, { label: gsLabel, phase: 'Gate', model: 'haiku', effort: 'low', schema: GS })
     if (gs && frozenSha && Number(gs.guard_exit) !== 0) return { stop: { stopped: `BLOCKED: the INVALID re-run of round ${round} found a dirty lane (${arr(gs.guard_lines).join(' | ')}); it must review the frozen SHA ${frozenSha} unchanged`, failure_class: 'error' } }
     if (gs && Number(gs.guard_exit) !== 0) return { stop: { stopped: `BLOCKED: secret guard refused the unit's commits at gate round ${round} (exit ${gs.guard_exit}): ${arr(gs.guard_lines).join(' | ') || 'no detail'}`, failure_class: 'guard', decision: `${UNIT}: credential-shaped or filtered path(s) in the unit's commits; remove them from history before the gate` } }
@@ -1792,13 +1656,16 @@ async function shipPhase(g, integ) {
   const addItem = (d, sev) => { const k = String(d.finding || ''); if (!k || seen.has(k)) return; seen.add(k); const t = byId[d.owner]; items.push({ finding: k, files: arr(d.files), severity: sev, owner_tier: t ? tierOf(t) : 'T1', ruling: d.ruling || 'deferred by the gate consolidator', target: d.target || '', cost_if_wrong: d.cost_if_wrong || '' }) }
   arr(g.deferred).forEach(d => addItem(d, 'P2'))
   if (shippedOpen) arr(cons.fixes).forEach(f => addItem({ finding: f.item, files: f.files, owner: f.owner, ruling: 'unapplied at the round cap' }, f.severity))
+  // every row has an id fixed here: the deferred items first, then the P1s the operator ships open
+  const ledgerWant = items.concat(shippedOpen ? arr(cons.p1) : []).map((_, i) => `${LID}-F${i + 1}`)
   const ledgerP = `Append the ${UNIT} gate follow-ups (rote: write exactly the content given; edit ONLY these two files).
-1) ${RUN}/deferred-ledger.md: append a "### ${UNIT} ship" subsection (create the file with a "# Deferred ledger" heading if missing); one table row per item with ids ${LID}-F1, ${LID}-F2, ... in the order given: | id | finding | files | severity | ruling | target | cost if wrong |.
+1) ${RUN}/deferred-ledger.md: append a "### ${UNIT} ship" subsection (create the file with a "# Deferred ledger" heading if missing); one table row per item with exactly these ids in the order given: ${J(ledgerWant)}: | id | finding | files | severity | ruling | target | cost if wrong |.
 2) ${RUN}/hardening.json: a JSON array (create [] if missing; write a temp file and mv it over; keep every existing entry); append one object per item {id, source_unit: ${J(UNIT)}, finding, severity, files, owner_tier} with the same ids.
-Items: ${J(items)}${shippedOpen ? `\nThe operator ships with the final gate NOT clean: ${A.shipOpenP1} Also add one row and one hardening entry (severity "P1", ruling "shipped open by that operator decision", target: its upgrade trigger) per kept P1: ${J(arr(cons.p1))}` : ''}
+Items: ${J(items)}${shippedOpen ? `\nThe operator ships with the final gate NOT clean: ${A.shipOpenP1} Also add one row and one hardening entry (severity "P1", ruling "shipped open by that operator decision", target: its upgrade trigger) per kept P1, with the ids that remain in the list: ${J(arr(cons.p1))}` : ''}
 Return the ids you wrote, one per line (or "none").`
   const ledger = await callChain(`${UNIT} ledger rows`, ['haiku', 'sonnet'], ledgerP, { label: `${UNIT} ledger + hardening rows`, phase: 'Ship', effort: 'low' })
   if (!ledger.r) return finish({ stopped: `BLOCKED: ledger rows not written (${ledger.class})`, final: cons, failure_class: ledger.class })
+  if (!keepIds(ledger.r, ledgerWant)) return finish({ stopped: `BLOCKED: ledger rows not confirmed (expected ids ${ledgerWant.join(', ')})`, final: cons, failure_class: 'error' })
   const gatedHead = lastSha(await ask(`Return only the output of: git -C ${LANE} rev-parse HEAD`, { label: 'gated head', phase: 'Ship', model: 'haiku', effort: 'low' }))
   if (!gatedHead) return finish({ stopped: 'BLOCKED: gated head unreadable', final: cons })
   if (g.gatedSha && gatedHead !== g.gatedSha) return finish({ stopped: `BLOCKED: lane HEAD ${gatedHead} is not the gated head ${g.gatedSha} (ungated commits)`, final: cons })
@@ -1806,17 +1673,17 @@ Return the ids you wrote, one per line (or "none").`
     await ask(`Comment-only commit in ${LANE} (branch ${BR}), operator decision: ${A.shipOpenP1} Add exactly these shortcut comments, each directly above the code it names, with NO behaviour change and NO user-facing string: ${J(A.shipOpenP1Markers)}. If an accuracy test quotes a shifted line, re-point it by content (never weaken it). Run typecheck, lint and the touched files' tests. ${EDIT_NOTE} Commit via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; report a refusal verbatim). Return: head, files, tests.`, { label: `${UNIT} shortcut markers`, phase: 'Ship', model: 'claude-opus-5-6', effort: 'high' })
   }
 
-  // /ship as a subagent reading ship/SKILL.md from disk; prepare (no push) -> fact-check -> publish (retro item 8)
+  // /ship as a subagent reading ship/SKILL.md from disk; prepare (no push) -> fact-check (retro item 8) -> PR text -> guard scan -> packet
   const shipModel = A.shipModel || (skip ? 'haiku' : 'claude-opus-5-6')
   const shipEffort = /haiku/.test(shipModel) ? 'max' : 'high'
   const gateLine = shippedOpen
     ? `Gate NOT clean (latest ${R}/gate-${U}-r*-consolidated.md); the operator ships anyway: ${A.shipOpenP1}`
     : `Gate ${g.verdict} (latest ${R}/gate-${U}-r*-consolidated.md)${g.verdict === 'DEGRADED' ? `; DEGRADED accepted by the operator: ${A.acceptDegraded}` : ''}.`
-  // the repository is resolved BEFORE /ship prepare (lane origin remote), so prepare's base-branch lookups, the push, the
-  // PR and every gh call target it (ghRule: no bare gh anywhere in the ship flow)
+  // the repository is resolved BEFORE /ship prepare (lane origin remote), so prepare's base-branch lookups and every
+  // gh call target it, and the packet names it (ghRule: no bare gh anywhere in the ship flow)
   const rid = await repoIdentity('ship', 'Ship')
   if (rid.why) return finish({ stopped: `BLOCKED: ${rid.why}`, final: cons, failure_class: 'error' })
-  const prepPrompt = conflictRule => `Ship ship-unit ${UNIT} from ${LANE}, branch ${BR}, part 1 of 2 (prepare). ${gateLine} Read ${SK}/ship/SKILL.md from disk and execute its flow against the repository's default branch (the branch ${BASE} came from), taking the recommended option wherever it would ask and listing those choices. Repository: ${rid.arg}. ${ghRule(rid)}${skip ? ` ${SHIP_SKIP} Do ONLY: merge the base branch, save the reviewed-tree snapshot, version bump, CHANGELOG entry, commit.` : ''} STOP before any push: do not push, do not create the PR (part 2 does that after the CHANGELOG fact-check). ${conflictRule} Commit trailers "${TRAILER}". CHANGELOG prose states only what the code does. code_changed = true only when, because of a conflict resolution or an edit YOU made, a path's content now differs from the gated head ${gatedHead} (VERSION, CHANGELOG and .md/.txt/.rst prose excepted; any package.json change, a version bump included, counts); code that arrived cleanly from the base branch does not count.${opt(A.shipExtra, x => ' ' + x)} Do not merge. Return the envelope (status COMMITTED or BLOCKED; head; version; code_changed; changed_files; decisions_auto_taken;${skip ? ' reviewed_tree = the gstack-wtree output you saved;' : ''} failure_class when BLOCKED).`
+  const prepPrompt = conflictRule => `Ship ship-unit ${UNIT} from ${LANE}, branch ${BR}, prepare only. ${gateLine} Read ${SK}/ship/SKILL.md from disk and execute its flow against the repository's default branch (the branch ${BASE} came from), taking the recommended option wherever it would ask and listing those choices. Repository: ${rid.arg}. ${ghRule(rid)}${skip ? ` ${SHIP_SKIP} Do ONLY: merge the base branch, save the reviewed-tree snapshot, version bump, CHANGELOG entry, commit.` : ''} STOP before any push: do not push and do not create the PR (the orchestrator session publishes, after the CHANGELOG fact-check). Leave out ship's documentation audit (Step 14.5) and everything after its commits: the orchestrator session runs that audit before it publishes. ${conflictRule} Commit trailers "${TRAILER}". CHANGELOG prose states only what the code does. code_changed = true only when, because of a conflict resolution or an edit YOU made, a path's content now differs from the gated head ${gatedHead} (VERSION, CHANGELOG and .md/.txt/.rst prose excepted; any package.json change, a version bump included, counts); code that arrived cleanly from the base branch does not count.${opt(A.shipExtra, x => ' ' + x)} Do not merge. Return the envelope (status COMMITTED or BLOCKED; head; version; code_changed; changed_files; decisions_auto_taken;${skip ? ' reviewed_tree = the gstack-wtree output you saved;' : ''} failure_class when BLOCKED).`
   const abortRule = `If merging the base branch conflicts beyond VERSION / CHANGELOG ordering, run git -C ${LANE} merge --abort and return status BLOCKED with merge_conflict true (an Opus 5.6 dispatch resolves it).`
   const resolveRule = `The base merge conflicted on the previous attempt, which aborted it: merge the base branch again and resolve every conflict preserving both sides' intent (do not abort for a conflict), re-run typecheck and the affected tests, and set code_changed true.`
   let prep = await callChain(`${UNIT} /ship prepare`, uniq([shipModel, skip ? 'sonnet' : 'claude-opus-4-8']), prepPrompt(abortRule), { label: `${UNIT} /ship prepare`, phase: 'Ship', effort: shipEffort, schema: SHIPPREP })
@@ -1834,7 +1701,7 @@ Return the ids you wrote, one per line (or "none").`
 ${INV_SH}`
   const flr = await ask(flP, { label: 'ship delta files', phase: 'Ship', model: 'haiku', effort: 'low', schema: FILES })
   const fl = flr && SHA_RE.test(String(flr.head || '')) && Array.isArray(flr.files) && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(flr.snap_tree || '')) ? flr : null
-  if (!fl) return finish({ stopped: 'BLOCKED: /ship delta file inventory unreadable; publication needs positive evidence of what /ship changed', final: cons, failure_class: 'error' })
+  if (!fl) return finish({ stopped: 'BLOCKED: /ship delta file inventory unreadable; a packet needs positive evidence of what /ship changed', final: cons, failure_class: 'error' })
   const flb = badPaths(fl, ['files'], '/ship delta inventory')
   if (flb) return finish({ stopped: `BLOCKED: ${flb}`, final: cons, failure_class: 'error' })
   // the reviewed-tree snapshot is BOUND to the gated tree: it must equal the tree of /ship's base-merge commit (or of the
@@ -1856,45 +1723,26 @@ ${INV_SH}`
   }
   const fc = await factCheck('ship', gatedHead, true)
   if (!fc.r || fc.r.verdict !== 'CLEAN') return finish({ stopped: `BLOCKED: CHANGELOG fact-check not CLEAN (${fc.r ? fc.r.verdict : fc.class})`, final: cons, factcheck: fc.r, failure_class: fc.r ? 'error' : fc.class })
-  // ruling R9: the guard scan over every commit of the unit (incl. /ship's commits and the fact-check amend) before the push;
+  const file = bodyPath(fl.head)
+  const known = shippedOpen ? arr(cons.p1).map(String) : []
+  if (shippedOpen && !known.length) return finish({ stopped: 'BLOCKED: shipping open, but the final gate lists no kept P1 to declare as a known issue', final: cons, failure_class: 'error' })
+  const body = await prBody('ship', file, uniq([shipModel, 'sonnet']), shipEffort, `Follow the PR body shape of ${SK}/ship/SKILL.md and its sections. The text names: ship-unit ${UNIT}, tasks ${IDS.join(', ') || '(prebuilt)'},${opt(A.shipNotes, x => ' ' + x)} the gate verdict ${g.verdict} with members_present ${J(cons.members_present)}, the full gate rounds ${J(rounds.filter(x => x.round).map(x => `r${x.round}:${x.verdict} ${x.members}`))} (delta reviews are not rounds; note every substitution and ABSENT member), and the deferred ledger ids: ${ledgerIds.join(', ') || 'none'}.${known.length ? ` It MUST carry a "Known issues (shipped open)" section naming each kept P1 with its ledger id and upgrade trigger: ${J(known)}.` : ''} It ends with "${PR_FOOTER}".${opt(A.shipExtra, x => ' ' + x)}`)
+  if (body.why) return finish({ stopped: `BLOCKED: ${body.why}`, final: cons, failure_class: body.class })
+  // ruling R9: the guard scan over every commit of the unit (incl. /ship's commits and the fact-check amend) before the packet;
   // after the reviewed head only prose / release bookkeeping may have changed.
-  const gd = await prePushGuard('ship', BASE, fl.head, skip ? prep.r.reviewed_tree : '')
-  if (!gd.ok) return finish({ stopped: `BLOCKED: pre-push guard: ${gd.why}`, final: cons, failure_class: 'guard' })
-  // the pushed tree vs the saved reviewed tree (stands in for "Verification Gate" stage 2): only the release bookkeeping
+  const gd = await prePushGuard('ship', BASE, fl.head, skip ? prep.r.reviewed_tree : '', file)
+  if (!gd.ok) return finish({ stopped: `BLOCKED: pre-publish guard: ${gd.why}`, final: cons, failure_class: 'guard' })
+  // the tree to publish vs the saved reviewed tree (stands in for "Verification Gate" stage 2): only the release bookkeeping
   // the fact-check covered (VERSION, prose) or a path the ship-delta review PASSED (e.g. the package.json version bump) may differ
   const treeLate = skip ? gd.g.tree_delta.filter(f => notBookkeeping(f) && !(shipDelta && scope.includes(f))) : []
-  if (treeLate.length) return finish({ stopped: `BLOCKED: the head to push differs from the reviewed tree ${prep.r.reviewed_tree} beyond release bookkeeping: ${showPaths(treeLate)}`, final: cons })
+  if (treeLate.length) return finish({ stopped: `BLOCKED: the head to publish differs from the reviewed tree ${prep.r.reviewed_tree} beyond release bookkeeping: ${showPaths(treeLate)}`, final: cons })
   const lateCode = gd.g.files_since.filter(f => !BOOKKEEP_RE.test(f))
   if (lateCode.length) return finish({ stopped: `BLOCKED: unreviewed change after the reviewed head ${fl.head}: ${showPaths(lateCode)}`, final: cons })
-  const pushHead = gd.g.head
-  // the unit script pushes and verifies the push over the forge API; /ship publish only creates the PR and binds CI
-  const ip = await pushAndVerify('ship', 'Ship', rid, pushHead)
-  if (!ip.ok) return finish({ stopped: `BLOCKED: ${ip.why}`, final: cons, push: ip.res, failure_class: 'error' })
-  const pubP = `Ship ship-unit ${UNIT} from ${LANE}, branch ${BR}, part 2 of 2 (publish). Continue the /ship flow of ${SK}/ship/SKILL.md after its push and do nothing else: the unit script has ALREADY pushed exactly ${pushHead} to ${BR} of ${rid.arg} (skip "Push"; never run git push yourself); create the PR against the default branch of ${rid.arg}, bind CI. ${ghRule(rid)} Make no new commit.${skip ? ' ' + SHIP_SKIP : ''} PR body ends with "${PR_FOOTER}" and names: ship-unit ${UNIT}, tasks ${IDS.join(', ') || '(prebuilt)'},${opt(A.shipNotes, x => ' ' + x)} the gate verdict ${g.verdict} with members_present ${J(cons.members_present)}, the full gate rounds ${J(rounds.filter(x => x.round).map(x => `r${x.round}:${x.verdict} ${x.members}`))} (delta reviews are not rounds; note every substitution and ABSENT member), and the deferred ledger ids: ${String(ledger.r).trim()}.${shippedOpen ? ' The PR body MUST carry a "Known issues (shipped open)" section naming each kept P1, its ledger id and its upgrade trigger.' : ''}${opt(A.shipExtra, x => ' ' + x)} Do NOT merge. Return the envelope: status PUBLISHED only when the PR exists for ${BR} at head ${pushHead}; otherwise status BLOCKED with notes = the failing command's name and one error code (http_404, http_401, http_403, network, auth or other; never raw error text, which can carry URLs); pr_number; head = git -C ${LANE} rev-parse HEAD.`
-  const pub = await callChain(`${UNIT} /ship publish`, uniq([shipModel, skip ? 'sonnet' : 'claude-opus-4-8']), pubP, { label: `${UNIT} /ship publish`, phase: 'Ship', effort: shipEffort, schema: PUB })
-  if (!pub.r) return finish({ stopped: `BLOCKED: /ship publish failed (${pub.class})`, failure_class: pub.class, final: cons })
-  // ruling R4: publication needs an explicit success token; a BLOCKED / failed push never counts, even if a PR exists
-  if (pub.r.status !== 'PUBLISHED' || pub.r.head !== pushHead) return finish({ stopped: `BLOCKED: /ship publish not confirmed (status ${pub.r.status}, head ${pub.r.head || '?'}, expected ${pushHead}): ${pub.r.notes || ''}`.slice(0, 400), ship: pub.r, final: cons, failure_class: 'error' })
-  // PR identity (parity with PATCH): the PR number the publish step returned, verified in the run's repository by
-  // GHX pr view --repo <slug> (slug from the lane's origin remote via repoIdentity, exactly as patchFlow): OPEN, same-repo head, head branch == BR, head SHA == pushed
-  // head. Any mismatch or gh failure -> BLOCKED before the PR is recorded or its CI is awaited.
-  const prn = Number(pub.r.pr_number)
-  if (!(prn > 0)) return finish({ stopped: 'BLOCKED: /ship publish returned no PR number', ship: pub.r, final: cons, failure_class: 'error' })
-  const prl = await ask(`Rote PR identity check for ${UNIT}. Write the block below verbatim to a temp file with a quoted heredoc and run it with: N=${prn} X=${shq(rid.arg)} bash <file> (then delete the file). Run no other command. line = its one PR line, verbatim.${opt(A.shipAttempt, a => ` (ship attempt ${a})`)}
-${PRV_SH}`, { label: 'find PR', phase: 'Ship', model: 'haiku', effort: 'low', schema: LINE })
-  const pr = prLine(prl)
-  if (!pr) return finish({ stopped: `BLOCKED: PR #${prn} identity check did not report a PR line`, ship: pub.r, final: cons, failure_class: 'error' })
-  const slug = rid.slug
-  const prWhy = Number(pr.pr) !== prn ? `gh pr view returned #${pr.pr || 0}, not the published #${prn}${pr.notes ? ' (' + pr.notes + ')' : ''}`
-    : up1(pr.state) !== 'OPEN' ? `PR #${prn} is ${pr.state || 'unknown'}, not OPEN`
-    : pr.cross_repo !== false || String(pr.head_repo || '').toLowerCase() !== slug ? `PR #${prn} head lives in ${pr.head_repo || 'unknown'} (cross_repo ${pr.cross_repo}), not ${slug}`
-    : pr.head_ref !== BR ? `PR #${prn} head branch is ${pr.head_ref || 'unknown'}, not ${BR}`
-    : pr.head !== pushHead ? `PR #${prn} head ${pr.head || 'unknown'} is not the guarded head ${pushHead}` : ''
-  if (prWhy) return finish({ stopped: `BLOCKED: ${prWhy}`, ship: pub.r, final: cons, pr, failure_class: 'error' })
-  // run ownership: record this unit's PR in state.json; a later PATCH proves the PR belongs to this run against it
-  if (!(await writeState(`Ship: PR #${pr.pr}`, [], { prs: { [UNIT_DIR]: { pr: pr.pr, branch: BR, head: pushHead, repo: rid.arg } } }))) return finish({ stopped: `BLOCKED: PR #${pr.pr} published but not recorded in state.json prs (a later PATCH could not prove ownership); record it, then resume`, ship: pub.r, final: cons, pr, failure_class: 'error' })
-  const ready = await ciWait(pr.pr, pushHead, rid.arg)
-  return finish({ status: ready.status, stopped: ready.status === 'READY' ? undefined : `CI: ${ready.notes}${ready.checks ? ` (pass ${ready.checks.pass}, fail ${ready.checks.fail}, pending ${ready.checks.pending})` : ''}`, failure_class: ready.failure_class, integ, final: cons, ship: prep.r, ship_delta: shipDelta, factcheck: fc.r, pr, ready, gated_head: gatedHead, pushed_head: pushHead })
+  const moved = await sameRepo('ship', rid)
+  if (moved) return finish({ stopped: `BLOCKED: ${moved}`, final: cons, failure_class: 'error' })
+  const publish = packetOf(rid, gd.g.head, body, file, gd.g.body_blob, { reviewed_tree: skip ? prep.r.reviewed_tree : gd.g.reviewed_tree, gated_head: gatedHead, verdict: g.verdict, shipped_open: shippedOpen, members: cons.members_present, rounds: rounds.filter(x => x.round).map(x => `r${x.round}:${x.verdict} ${x.members}`), known_issues: known })
+  if (!publish) return finish({ stopped: 'BLOCKED: the publish packet is incomplete', final: cons, failure_class: 'error' })
+  return finish({ status: 'READY_TO_PUBLISH', publish, integ, final: cons, ship: prep.r, ship_delta: shipDelta, factcheck: fc.r, gated_head: gatedHead })
 }
 
 // A unit that became FULL after a LITE Integrate has no full-suite run yet: run it now, once, as a pure check of `want`
@@ -2024,7 +1872,7 @@ async function unitFlow() {
 
 // ---------- PATCH flow (v1.8 decision D-E) -----------------------------------------------------------
 // Fails closed (ruling R4): the PR must be OPEN on this branch; the delta review / fact-check must PASS / be CLEAN;
-// the guard scan and the push must succeed; CI is bound to the exact pushed SHA.
+// the guard scan must be clean and the packet complete. The PR itself is not touched: the orchestrator session pushes.
 async function patchFlow() {
   enter('Fix')
   await writeState('PATCH fix')
@@ -2087,16 +1935,19 @@ ${PSETUP_SH}`, { label: `PATCH #${N} setup`, phase: 'Fix', model: 'haiku', effor
     if (!(await appendHardening(`PATCH #${N} delta`, `${LID}-P${safe(N)}-`, p2Items(dc.r, fixes[0].owner)))) return finish({ stopped: 'BLOCKED: PATCH-delta P2 follow-ups not written to hardening.json', review })
   }
   enter('Ship')
-  if (!(await writeState('PATCH push'))) return finish({ stopped: 'BLOCKED: state.json write failed at the PATCH push boundary; nothing pushed', review, failure_class: 'error' })
-  const gd = await prePushGuard('PATCH', from, hf.head)
-  if (!gd.ok) return finish({ stopped: `BLOCKED: pre-push guard: ${gd.why}`, review, failure_class: 'guard' })
+  if (!(await writeState('PATCH ready'))) return finish({ stopped: 'BLOCKED: state.json write failed at the PATCH publish boundary; nothing published', review, failure_class: 'error' })
+  const file = bodyPath(hf.head)
+  const body = await prBody(`PATCH #${N}`, file, ['haiku', 'sonnet'], 'low', `This is a follow-up to the open PR #${N}: write only a short "Follow-up" section for its body, covering ${from}..HEAD (what was wrong, what changed, which checks ran); title = that change.`)
+  if (body.why) return finish({ stopped: `BLOCKED: ${body.why}`, review, failure_class: body.class })
+  const gd = await prePushGuard('PATCH', from, hf.head, '', file)
+  if (!gd.ok) return finish({ stopped: `BLOCKED: pre-publish guard: ${gd.why}`, review, failure_class: 'guard' })
   const late = gd.g.files_since.filter(f => !PROSE_RE.test(f))
   if (late.length) return finish({ stopped: `BLOCKED: unreviewed change after the reviewed head ${hf.head}: ${showPaths(late)}`, review })
-  const want = gd.g.head
-  const ip = await pushAndVerify(`PATCH #${N}`, 'Ship', rid, want)
-  if (!ip.ok) return finish({ stopped: `BLOCKED: PATCH ${ip.why}`, review, push: ip.res, failure_class: 'error' })
-  const ready = await ciWait(N, want, rid.arg)
-  return finish({ status: ready.status, stopped: ready.status === 'READY' ? undefined : `CI: ${ready.notes}${ready.checks ? ` (pass ${ready.checks.pass}, fail ${ready.checks.fail}, pending ${ready.checks.pending})` : ''}`, failure_class: ready.failure_class, pr: N, head: want, review, ready })
+  const moved = await sameRepo(`PATCH #${N}`, rid)
+  if (moved) return finish({ stopped: `BLOCKED: PATCH ${moved}`, review, failure_class: 'error' })
+  const publish = packetOf(rid, gd.g.head, body, file, gd.g.body_blob, { pr: Number(N), patch_from: from, reviewed_tree: gd.g.reviewed_tree, verdict: review.delta ? 'PATCH_DELTA_PASS' : 'PATCH_FACTCHECK_CLEAN', members: (review.delta || review.factcheck).members || (review.delta ? 'one Claude seat' : 'fact-check'), rounds: [], known_issues: [] })
+  if (!publish) return finish({ stopped: 'BLOCKED: the publish packet is incomplete', review, failure_class: 'error' })
+  return finish({ status: 'READY_TO_PUBLISH', publish, pr: Number(N), head: gd.g.head, review })
 }
 const up1 = x => String(x || '').toUpperCase()
 
@@ -2113,7 +1964,7 @@ function argProblem() {
   if (!SHA_RE.test(String(A.base))) return `base must be a full 40-hex commit SHA`
   if (!ID_TOKEN.test(String(A.unit))) return `unit must be a plain id (letters, digits, . _ -)`
   if (FLOW_REQ === 'PATCH' && !/^[1-9][0-9]{0,8}$/.test(String(A.prNumber))) return `prNumber must be a positive integer`
-  for (const k of ['gateAttempt', 'shipAttempt', 'maxRounds', 'extraFixRound', 'liteLocCap']) if (has(A[k]) && !/^[0-9]{1,6}$/.test(String(A[k]))) return `${k} must be a small non-negative integer`
+  for (const k of ['gateAttempt', 'maxRounds', 'extraFixRound', 'liteLocCap']) if (has(A[k]) && !/^[0-9]{1,6}$/.test(String(A[k]))) return `${k} must be a small non-negative integer`
   if (has(A.suiteShards) && !/^[1-6]$/.test(String(A.suiteShards))) return `suiteShards must be a whole number from 1 to 6`
   if (has(A.privtest) && !SAFE_PATH.test(String(A.privtest))) return `privtest must be an absolute command path`
   for (const k of ['synModel', 'deltaModel', 'shipModel', 'seatCModel', 'seatXModel']) if (has(A[k]) && !MODEL_TOKEN.test(String(A[k]))) return `${k} must be a plain model id`
@@ -2135,7 +1986,7 @@ async function runUnit() {
   if (missing.length) return { status: 'STOPPED', stopped: `missing required args: ${missing.join(', ')}` }
   if (!['FULL', 'LITE', 'PATCH'].includes(FLOW_REQ)) return { status: 'STOPPED', stopped: `flow must be FULL, LITE or PATCH` }
   // the branch name goes into shell commands and API paths: a plain name that ALSO passes git check-ref-format --branch
-  // (mirrored here so the unit stops before any work; PUSH_SH re-checks it with git itself before pushing)
+  // (mirrored here so the unit stops before any work)
   if (!branchOk(String(BR))) return { status: 'STOPPED', stopped: `branch must be a plain, valid git branch name (letters, digits, . _ / -; git check-ref-format --branch rules)` }
   // every path arg is interpolated into shell commands: absolute and free of whitespace, quotes and shell metacharacters
   const badPath = ['runDir', 'lane', 'repo', 'briefsDir', 'reportsDir'].find(k => !SAFE_PATH.test(String(A[k])))
