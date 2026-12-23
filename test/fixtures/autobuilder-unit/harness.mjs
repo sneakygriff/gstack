@@ -78,6 +78,8 @@ const receiptOf = (L, p, head, sc, extra = []) => {
   const r = { cwd: cwdOf(p), head_before: head, head_after: head, clean_before: true, clean_after: true, entries }
   return (sc.damage && sc.damage(L, r)) || r
 }
+// what the agent reads from the logs of the red files: one failing test each, unless sc.failures says otherwise
+const failuresOf = (L, p, sc) => (specOf(p) || []).filter(e => /^(alone|at base): /.test(e.id) && sc.exit && sc.exit(e.id, L)).map(e => ({ file: e.id.replace(/^(alone|at base): /, ''), failed: ['s > old'], complete: true, ...(sc.failures && sc.failures(e.id)) }))
 const promptOf = (c, re) => (c.find(x => re.test(x.label)) || { prompt: '' }).prompt
 const entryOf = (c, re, id) => (specOf(promptOf(c, re)) || []).find(e => (id instanceof RegExp ? id.test(e.id) : e.id === id)) || {}
 const on = (re, f) => (L, r) => { if (re.test(L)) f(r) } // damage only the receipts of these labels
@@ -90,6 +92,7 @@ const APART = [{ file: 'test/a.test.ts', covers_changed: false, evidence: 'impor
 // ... or fails alone too, and at the base it ends with these exit codes
 const OLDCODES = { 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': 1 }
 const OLD = (atBase, inBase, o = {}) => ({ suite: { suite_failing: REDFILE, suite_control: 'test/ok.test.ts' }, exit: codes({ 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': atBase, 'in base: test/a.test.ts': inBase }), ...o })
+const SAMEWAY = /not shown to fail in the same way there: test\/a\.test\.ts/
 const PASSES = o => ({ ...o, expect: r => r.status === 'READY_TO_PUBLISH' })
 const late = c => c.filter(x => /^full suite /.test(x.label))
 const LATE_GATE = o => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], ...o, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 } })
@@ -102,6 +105,7 @@ const DB_ARGS = { privtest: '/tools/privtest.sh' }
 // a check whose command cannot run in every checkout stops the unit at refresh, by name
 const NOPLACE = (command, why, args) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'STOPPED' && /T-A check "odd"/.test(r.stopped) && why.test(r.stopped) && !has(c, /^build|^wave/) })
 const NOFILE = test_file_command => ({ override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, test_file_command } } }, expect: r => r.status === 'STOPPED' && /test_file_command: it needs @FILE@ as a word of its own/.test(r.stopped) })
+const HIDES = /anything else can hide a failure/
 const PLACED = (command, args, want) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^integrate/, /T-A: odd$/).command === want })
 const FIXCMD = (command, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command }] }] }, ...o })
 const CONS_FIX = (...fixes) => ({ verdict: 'FAIL', members_present: {}, p1: ['x'], fixes, deferred_p2: [], members: 'x' })
@@ -139,8 +143,8 @@ function makeAgent(sc, calls, ctx) {
     if (L.startsWith('merge wave')) { const conflicts = sc.conflicts || [], rest = JSON.parse(prompt.match(/and of no other: (\[.*?\])\. An array/)[1]); return { status: 'GREEN', head: SHA('c'), conflicts, receipt: receiptOf(L, prompt, SHA('c'), sc, rest.filter(x => conflicts.includes(x.task)).flatMap(x => x.entries)) } }
     if (L.startsWith('integrate')) { st.headN = 2; return { status: 'GREEN', head: head(), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, head(), sc), suite_failing_complete: true, ...sc.suite } }
     if (/^full suite /.test(L)) return { files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, (prompt.match(/HEAD must be ([0-9a-f]{40})/) || [])[1], sc), suite_failing_complete: true, ...sc.late }
-    if (/^proof alone /.test(L)) return { receipt: receiptOf(L, prompt, st.gated && !st.fixed ? st.gated : head(), sc), evidence: sc.evidence }
-    if (/^proof base /.test(L)) return { receipt: receiptOf(L, prompt, SHA('0'), sc) }
+    if (/^proof alone /.test(L)) return { receipt: receiptOf(L, prompt, st.gated && !st.fixed ? st.gated : head(), sc), evidence: sc.evidence, failures: failuresOf(L, prompt, sc) }
+    if (/^proof base /.test(L)) return { receipt: receiptOf(L, prompt, SHA('0'), sc), failures: failuresOf(L, prompt, sc) }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
     if (/gate start/.test(L)) { st.fixed = false; st.gated = head(); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
     if (/seat C/.test(L)) return SEATC_OK
@@ -589,7 +593,7 @@ const scenarios = {
     expect: (r, c) => {
       const p = r.publish, body = c.find(x => x.label === 'U1 ship PR body')
       return r.status === 'READY_TO_PUBLISH' && neverPublishes(c)
-        && JSON.stringify({ ...p, record_pr: 0, rounds: 0, members: 0 }) === JSON.stringify({ repo: 'github.com/acme/app', lane: '/lane', branch: 'feat/u1', head: SHA('f'), base: SHA('0'), base_branch: 'trunk', reviewed_tree: SHA('e'), gated_head: r.gated_head, verdict: 'CLEAN', shipped_open: false, members: 0, rounds: 0, known_issues: [], ledger_ids: ['U1-F1'], pr_title: 'feat: unit one', pr_title_sh: "'feat: unit one'", pr_body_file: `/run/publish/U1-${SHA('f').slice(0, 12)}-pr-body.md`, pr_body_blob: SHA('6'), record_pr: 0 })
+        && JSON.stringify({ ...p, record_pr: 0, rounds: 0, members: 0 }) === JSON.stringify({ repo: 'github.com/acme/app', host: 'github.com', slug: 'acme/app', lane: '/lane', branch: 'feat/u1', head: SHA('f'), base: SHA('0'), base_branch: 'trunk', reviewed_tree: SHA('e'), gated_head: r.gated_head, verdict: 'CLEAN', shipped_open: false, members: 0, rounds: 0, known_issues: [], ledger_ids: ['U1-F1'], pr_title: 'feat: unit one', pr_title_sh: "'feat: unit one'", pr_body_file: `/run/publish/U1-${SHA('f').slice(0, 12)}-pr-body.md`, pr_body_blob: SHA('6'), record_pr: 0 })
         && p.members.seat_c === 'PRESENT' && p.rounds.length === 1 && /^r1:CLEAN /.test(p.rounds[0])
         && JSON.stringify(p.record_pr) === JSON.stringify({ runDir: '/run', lane: '/lane', unit: 'U1', flow: 'FULL', phase: 'Ship: PR #<n>', round: 1, base: SHA('0'), decisions: [], extra: { prs: { U1: { pr: 0, branch: 'feat/u1', head: SHA('f'), repo: 'github.com/acme/app' } } } })
         && body.prompt.includes(p.pr_body_file) && /contact no remote/.test(body.prompt) && /U1-F1/.test(body.prompt) && !/Known issues/.test(body.prompt)
@@ -1023,7 +1027,7 @@ const scenarios = {
   },
   checksIntegrateSpec: { expect: (r, c) => { const p = intPrompt(c), s = specOf(p); return s.map(e => e.command).join() === 'bun run typecheck,bun run lint,bun test a,bun run test' && new Set(s.map(e => e.id)).size === s.length && /gstack-check-run --spec "\$D\/spec\.json" --cwd \/lane --out "\$D\/run"/.test(p) } },
   checksIntegrateOrder: { expect: (r, c) => { const p = intPrompt(c), at = t => p.indexOf(t); return at('codegen step') > 0 && at('codegen step') < at('commit seam fixes via') && at('commit seam fixes via') < at('Size meter') && at('Size meter') < at('PROOF RUN: the last thing') && /Any edit or commit afterwards makes the receipt worthless/.test(p) } },
-  checksIntegrateNoChecks: { args: { ...LITE1, prebuilt: 'yes', waves: [] }, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (/^project checks/.test(L)) return { ...PROJECT, checks: [] } }, expect: r => r.status === 'STOPPED' && /there is no check to prove it/.test(r.stopped) },
+  checksIntegrateNoChecks: { args: { ...LITE1, prebuilt: 'yes', waves: [] }, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (/^project checks/.test(L)) return { ...PROJECT, checks: [] } }, expect: (r, c) => r.status === 'STOPPED' && /^nothing can prove this unit: .*typecheck or lint.*flow FULL/.test(r.stopped) && !has(c, /^integrate/) },
   checksPrebuiltProject: { args: { prebuilt: 'yes', waves: [] }, wt: [], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && count(c, /^project checks/) === 1 && specOf(intPrompt(c)).map(e => e.command).join() === 'bun run typecheck,bun run lint,bun run test' },
   checksProjectDead: { args: { prebuilt: 'yes', waves: [] }, wt: [], override(L) { if (/^project checks/.test(L)) return null }, expect: r => r.status === 'BLOCKED' && /commands could not be read/.test(r.stopped) },
   // ---- the receipt is compared by plain equality; each difference alone is no proof ----
@@ -1064,12 +1068,16 @@ const scenarios = {
   placeNoFileToken: { override(L) { if (L.startsWith('refresh')) return { ...T_A(), project: { ...PROJECT, test_file_command: 'bun test' } } }, expect: r => r.status === 'STOPPED' && /test_file_command: it needs @FILE@ as a word of its own/.test(r.stopped) },
   placeFileQuoted: NOFILE("bash -c 'bun test @FILE@ --bail'"),
   placeFileInWord: NOFILE('bun test --file=@FILE@'),
-  placeHiddenOr: NOPLACE('false || true', /it can hide a failure/),
-  placeHiddenBackground: NOPLACE('false & wait', /it can hide a failure/),
-  placeHiddenAndList: NOPLACE('false && true; true', /it can hide a failure/),
-  placeHiddenAndLines: NOPLACE('false && true\ntrue', /it can hide a failure/),
+  placeHiddenOr: NOPLACE('false || true', HIDES),
+  placeHiddenBackground: NOPLACE('false & wait', HIDES),
+  placeHiddenAndList: NOPLACE('false && true; true', HIDES),
+  placeHiddenAndLines: NOPLACE('false && true\ntrue', HIDES),
   placeAndAllowed: PLACED('bun run gen && bun test a 2>&1 | cat', undefined, 'bun run gen && bun test a 2>&1 | cat'),
-  placeTwoLinesAllowed: PLACED('bun run gen; bun test a', undefined, 'bun run gen; bun test a'), // bash -e stops at the first
+  placeSemicolon: NOPLACE('bun run gen; bun test a', HIDES),
+  placeTwoLines: NOPLACE('bun run gen\nbun test a', HIDES),
+  placeSetPlusE: NOPLACE('set +e; bun test a; true', HIDES),
+  placeInnerNot: NOPLACE('bun run gen && ! grep -r todo src', HIDES),
+  placeLeadingNot: PLACED('! grep -r todo src', undefined, '! grep -r todo src'),
   placeBuildFilled: { args: DB_ARGS, override: REFRESHED({ name: 'db', command: '/tools/privtest.sh @DB@ @WT@ run a' }), expect: (r, c) => /\/tools\/privtest\.sh ab_u1_ta \/lane run a/.test(promptOf(c, /^build T-A/)) && !/Named checks: [^\n]*@DB@/.test(promptOf(c, /^build T-A/)) },
   placeRuleTold: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => [/^refresh/, /^r1 consolidate/].every(re => /runs from the root of any checkout: no cd/.test(promptOf(c, re))) },
   // ---- fixes: one spec per owner that also holds what earlier owners fixed ----
@@ -1126,9 +1134,24 @@ const scenarios = {
   // two files that fail under the private runner on every unit: excused, with one control per receipt and one base worktree
   suitePreexistingEveryUnit: {
     args: DB_ARGS, suite: { suite_failing: ['test/seed.db.test.ts', 'test/band.db.test.ts'], suite_control: 'test/ok.db.test.ts' }, exit: id => (/^full suite|^alone|^at base/.test(id) ? 1 : 0),
+    failures: id => (/seed/.test(id) ? { failed: ['seed defang — create-only NOOP proof suite'], setup_error: 'PrismaClientKnownRequestError:' } : { failed: [0, 1, 2, 3, 4, 5].map(n => `Product.id band > (${n}) case`) }),
     expect: (r, c) => r.status === 'READY_TO_PUBLISH' && [/^proof alone/, /^proof base/].every(l => c.filter(x => l.test(x.label)).length === 1 && specOf(promptOf(c, l)).filter(e => /^control:/.test(e.id)).length === 1)
       && entryOf(c, /^proof base/, /^control:/).command === "/tools/privtest.sh ab_u1_base /run/wt/u1-suite-base run 'test/ok.db.test.ts'" && specOf(promptOf(c, /^proof base/)).length === 7,
   },
+  // same file, but not the same failure
+  suiteOtherTestFails: RED({ ...OLD(1, 0), failures: id => ({ failed: /^alone/.test(id) ? ['s > old', 's > new'] : ['s > old'] }), why: SAMEWAY }),
+  suiteFewerFailHere: PASSES({ ...OLD(1, 0), failures: id => ({ failed: /^alone/.test(id) ? ['s > old'] : ['s > old', 's > fixed'] }) }),
+  suiteListOpenHere: RED({ ...OLD(1, 0), failures: id => ({ complete: !/^alone/.test(id) }), why: SAMEWAY }),
+  suiteListOpenAtBase: RED({ ...OLD(1, 0), failures: id => ({ complete: !/^at base/.test(id) }), why: SAMEWAY }),
+  suiteNoNames: RED({ ...OLD(1, 0), failures: () => ({ failed: [] }), why: SAMEWAY }),
+  suiteNamesOfOtherFile: RED({ ...OLD(1, 0), failures: id => (/^at base/.test(id) ? { file: 'test/b.test.ts' } : {}), why: SAMEWAY }),
+  suiteSetupSame: PASSES({ ...OLD(1, 0), failures: () => ({ failed: ['s'], setup_error: 'PrismaClientKnownRequestError:' }) }),
+  suiteSetupCollection: PASSES({ ...OLD(1, 0), failures: () => ({ failed: [], setup_error: "Error: Cannot find module 'x'" }) }),
+  suiteSetupOtherError: RED({ ...OLD(1, 0), failures: id => ({ failed: ['s'], setup_error: /^alone/.test(id) ? 'TypeError: x is not a function' : 'PrismaClientKnownRequestError:' }), why: SAMEWAY }),
+  suiteSetupOnlyHere: RED({ ...OLD(1, 0), failures: id => ({ failed: ['s'], ...(/^alone/.test(id) ? { setup_error: 'TypeError: x' } : {}) }), why: SAMEWAY }),
+  suiteFailuresAsked: { ...OLD(1, 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && [[/^proof alone/, 'alone'], [/^proof base/, 'at base']].every(([l, id]) => promptOf(c, l).includes(`For each "${id}:" file of the SPEC that failed return one entry in failures`)) },
+  suiteControlBadPath: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE, suite_control: '../x.test.ts' } }), why: /no usable control/ }),
+  suiteControlTokenPath: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE, suite_control: TOK_PATH } }), secrets: [TOK], why: /no usable control/ }),
   suiteControlMissing: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE } }), why: /no usable control/ }),
   suiteControlIsRed: RED({ ...OLD(1, 0, { suite: { suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_control: 'test/b.test.ts' } }), evidence: [{ file: 'test/b.test.ts', covers_changed: false, evidence: 'imports nothing' }], why: /no usable control/ }),
   suiteControlFailsHere: RED({ ...OLD(1, 0), exit: codes({ ...OLDCODES, 'control: test/ok.test.ts': 1 }), why: /no usable control/ }),

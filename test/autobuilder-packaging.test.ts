@@ -81,18 +81,22 @@ test('READY_TO_PUBLISH: every consumer hands the packet to the session, and the 
  const all=['SKILL.md','sections/build.md','sections/contracts.md','sections/release.md','sections/workflow-reference.md'].map(read).join('\n');
  expect(all).not.toMatch(/shipAttempt|script returns READY \(|returns `PUBLISHED/);
  const release=read('sections/release.md');const steps=release.split('**Publish the packet')[1].split('**After publication')[0];
- const order=['**Authority.**','`pr_body_blob`','Step 14.5','**plain prose only**','gstack-lane commit --cwd','--name-status <packet head> HEAD','gstack-lane scan --cwd','gh pr list --repo','"Known issues (shipped open)"','--from-file <pr_body_file>','<pr_title_sh> | ~/','git hash-object --no-filters <pr_body_file>`. Directly before','gh pr edit <n>','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','gh pr create --repo','headRefName,headRefOid','record_pr','gstack-ci-state --pr'];
+ const order=['**Authority.**','`pr_body_blob`','Step 14.5','**plain prose only**','gstack-lane commit --cwd','--name-status <packet head> HEAD','gstack-lane scan --cwd','gh pr list --repo','"Known issues (shipped open)"','--from-file <publish_file>','<pr_title_sh> | ~/','git hash-object --no-filters <publish_file>`. Directly before','gh pr edit <n>','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','Look before you create, on every run','Only an empty list','gh pr create --repo','`<head>` into the packet\'s `record_pr`','gstack-ci-state --pr'];
  const flat=steps.replace(/\s+/g,' ');const at=order.map(x=>flat.indexOf(x));expect(at).not.toContain(-1);expect([...at].sort((a,b)=>a-b)).toEqual(at);
  const audit=steps.split('**Documentation audit')[1].split('4. **PR text.**')[0].replace(/\s+/g,' ');
- expect(audit).toContain('ends in `.md`, `.txt`, `.rst` or `.adoc` and is not generated output');expect(audit).toMatch(/Any other edit — a `\.tmpl` or `\.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing/);
+ expect(audit).toContain('ends in `.md`, `.txt` or `.rst` and is not generated output');expect(audit).toMatch(/Any other edit — a `\.tmpl` or `\.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing/);
  expect(audit).toContain('each `M` or `A`');expect(audit).not.toContain('permitted doc paths');
  expect(steps.replace(/\s+/g,' ')).toContain('a stacked unit carries over every entry of its "Known issues (shipped open)" section that the new text lacks');
  expect(steps).not.toMatch(/push (?:-f\b|--force)|--no-verify/);expect(steps).toMatch(/never reword,\s+wrap or reroute/);
  // the session edits one file and compares names; the content diff and the doc edits are the audit subagent's
  expect(audit).toContain("Reading the content diff and every doc edit are that subagent's work");
- expect(read('sections/contracts.md').replace(/\s+/g,' ')).toContain("During publish you may edit one file, the packet's PR body file, and run only the file-name checks step f names; the content diff and every documentation edit belong to the audit subagent.");
+ expect(read('sections/contracts.md').replace(/\s+/g,' ')).toContain("During publish you may edit one file, the publish file beside the packet's PR body file, and run only the file-name checks step f names; the content diff and every documentation edit belong to the audit subagent.");
  expect(flat).toContain("Run nothing else from ship's Step 19");expect(steps).not.toContain('<default branch>');
  const resume=release.split('**On a resume**')[1].split('**After publication')[0].replace(/\s+/g,' ');
- for(const rule of ['The ref is `head`: pushed, go on at step 7','absent, or an ancestor of `head`','not pushed yet','Anything else is `BLOCKED`'])expect(resume).toContain(rule);
+ for(const rule of ['Run steps 1 and 2 (they settle `<head>`), then read the remote ref','- step 3: the ref is absent or an ancestor of `<head>`','go on at step 4. - step 4:','then step 5. - step 5: the ref is `<head>` = pushed. Step 4 without its edit, no second push, then step 7','- step 7: the same ref; step 7 finds the PR and creates nothing','- step 8: the same; step 8 writes the same record again','Any other ref is `BLOCKED`'])expect(resume).toContain(rule);
+ // nothing the session can only judge from content: the audit classifies every page it touched
+ expect(audit).toContain('decisions holds one line per path of files_updated, `hand-written: PATH` or `generated: PATH`');expect(audit).toContain('the audit says `hand-written`; a path it does not classify counts as generated');expect(audit).not.toContain('no generated-file header');
+ // two files: the packet's text is never edited, the published body is rebuilt from it every time
+ expect(flat).toContain("the packet's own body file stays as written");expect(flat).toContain('or the current body alone when it already holds that section');expect(flat).toContain('and never after it — editing a PR after a push');
  for(const bin of ['gstack-lane','gstack-ci-state','gstack-autobuilder-ops','gstack-redact','gstack-check-run','gstack-suite-shards'])expect(fs.existsSync(path.join(import.meta.dir,'..','bin',bin))).toBe(true);
 });

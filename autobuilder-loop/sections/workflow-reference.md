@@ -58,13 +58,14 @@ Workflow:
          shipModel, deltaModel, extraFixes ([{owner, item, checks (location-free commands), tier?, impl?, model?}]),
          extraFixRound, mergeNotes, shipOpenP1, shipOpenP1Markers, shipExtra,
          gateAttempt (gate cache-buster, +1 per resume after a quota wait), deltaKnown, privtest,
-         suiteShards (1-6, default 4: parallel shards of the one full-suite run at Integrate; needs privtest),
+         suiteShards (1-6, default 4: parallel shards of the one full-suite run at Integrate; needs privtest.
+           A project with fewer test files than shards must set it to 1: an empty shard counts as a failed run),
          liteLocCap (400), sensitiveGlobs (replaces the S1 classifier + structural globs), acceptDegraded (the operator's record)}
   resumeFromRunId: <state.json workflow_run_id>   # resume only; every other arg byte-identical except gateAttempt
 ```
 Omit an optional arg rather than passing an empty value — prompts stay byte-stable so a resume replays
 from cache. Record the returned run id in `state.json`. The script returns READY_TO_PUBLISH with a `publish` packet
-(repo, branch, exact head, base, base_branch = the default branch, reviewed tree, verdict, members, rounds, ledger ids, known issues, PR title and body
+(repo with its parts host and slug, branch, exact head, base, base_branch = the default branch, reviewed tree, verdict, members, rounds, ledger ids, known issues, PR title and body
 file, `record_pr`), STOPPED with a classified cause, or BLOCKED; no packet means nothing may be published. It never
 pushes, opens a PR, waits for CI or merges: publish the packet yourself (release, *Publish the packet*). `READY` — PR
 open, CI green for that head — is your verdict after that.

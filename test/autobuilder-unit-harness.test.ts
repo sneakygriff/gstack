@@ -452,6 +452,7 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
   const steps = fs.readFileSync(path.join(ROOT, 'autobuilder-loop', 'sections', 'release.md'), 'utf8').split('**Publish the packet')[1].split('**After publication')[0]
   const spans = [...steps.matchAll(/`([^`]+)`/g)].map(m => m[1].replace(/\s+/g, ' '))
   const span = (re: RegExp) => { const hit = [...new Set(spans.filter(s => re.test(s)))]; expect([String(re), hit.length]).toEqual([String(re), 1]); return hit[0] }
+  const pub = (p: any) => span(/^<pr_body_file>\.publish$/).replace('<pr_body_file>', () => p.pr_body_file)
   const TITLES = ['fix: `touch PWNED` in the parser', 'fix: $(touch PWNED) and $HOME', 'feat: say "hi" "$(touch PWNED)"', "fix: don't; touch PWNED; '", "'\\''", 'back\\slash \\` !! * ~ {a,b}', '--fill']
   const packetFor = async (title: string) => {
     scenarios.titleProbe = { override: (L: string) => (/ PR body$/.test(L) ? { status: 'WRITTEN', title } : undefined), expect: () => true }
@@ -471,11 +472,11 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
     for (const title of TITLES) {
       const p = await packetFor(title)
       expect(p.pr_title).toBe(title)
-      const line = tpl.replace('<repo>', () => p.repo).replace('<base_branch>', () => p.base_branch).replace('<branch>', () => p.branch).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
+      const line = tpl.replace('<repo>', () => p.repo).replace('<base_branch>', () => p.base_branch).replace('<branch>', () => p.branch).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<publish_file>', () => pub(p))
       expect(line).not.toMatch(/<[a-z_ ]+>/)
-      for (const sh of shells) expect(argv(line, sh)).toEqual(['gh', 'pr', 'create', '--repo', p.repo, '--base', 'trunk', '--head', p.branch, '--title', title, '--body-file', p.pr_body_file])
-      const upd = edit.replace('<n>', '12').replace('<repo>', () => p.repo).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
-      for (const sh of shells) expect(argv(upd, sh)).toEqual(['gh', 'pr', 'edit', '12', '--repo', p.repo, '--title', title, '--body-file', p.pr_body_file])
+      for (const sh of shells) expect(argv(line, sh)).toEqual(['gh', 'pr', 'create', '--repo', p.repo, '--base', 'trunk', '--head', p.branch, '--title', title, '--body-file', pub(p)])
+      const upd = edit.replace('<n>', '12').replace('<repo>', () => p.repo).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<publish_file>', () => pub(p))
+      for (const sh of shells) expect(argv(upd, sh)).toEqual(['gh', 'pr', 'edit', '12', '--repo', p.repo, '--title', title, '--body-file', pub(p)])
       const piped = span(/^printf '%s' <pr_title_sh> \| /).split(' | ')[0].replace('<pr_title_sh>', () => p.pr_title_sh)
       for (const sh of shells) expect(argv(`gh "$(${piped})"`, sh)).toEqual(['gh', title]) // what the scanner reads is the title
       const docs = span(/^gstack-lane commit /).replace('<lane>', () => p.lane).replace('<base>', () => p.base).replace("'<docs message>'", () => p.pr_title_sh)
@@ -486,7 +487,7 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
     const file = span(/gstack-redact --from-file /), title = span(/^printf '%s' <pr_title_sh> \| /)
     const run = (cmd: string, body: string | null, t = "'a title'") => withTmp((dir: string) => {
       const f = path.join(dir, 'body.md'); if (body !== null) fs.writeFileSync(f, body)
-      const line = cmd.replace('~/.claude/skills/gstack/bin/', `${ROOT}/bin/`).replace('<pr_body_file>', f).replace('<pr_title_sh>', () => t)
+      const line = cmd.replace('~/.claude/skills/gstack/bin/', `${ROOT}/bin/`).replace('<publish_file>', f).replace('<pr_title_sh>', () => t)
       return spawnSync('bash', ['-c', line], { cwd: dir, encoding: 'utf8', timeout: SUB_TIMEOUT_MS }).status
     })
     const token = fake.ghp('A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8')
@@ -496,27 +497,148 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
   test('every other pasted value is a plain word, and the commands around it keep their argv', async () => {
     const p = await packetFor('t')
     for (const v of [p.repo, p.branch, p.base_branch, p.head, p.base, p.lane, p.pr_body_file]) expect(v).toMatch(/^[A-Za-z0-9\/._][A-Za-z0-9_.\/+@%,=-]*$/)
-    const [host, owner, repo] = p.repo.split('/'), json = JSON.stringify(p.record_pr)
+    const json = JSON.stringify(p.record_pr)
     expect(json).not.toContain("'")
-    const fill = (s: string) => s.replace(/<(lane|head|branch|host|owner|base|pr_body_file|n|record_pr)>/g, (_, k) => (({ host, owner, n: '12', record_pr: json }) as Record<string, string>)[k] ?? p[k])
-    const cases: [RegExp, string[], string][] = [
-      [/^git -C <lane> push /, ['git', '-C', p.lane, 'push', 'origin', `${p.head}:refs/heads/${p.branch}`], ''],
-      [/^env .*gh pr list /, ['gh', 'pr', 'list', '--repo', p.repo, '--head', p.branch, '--state', 'open', '--json', 'number,isCrossRepository,headRefOid'], p.repo],
-      [/^git hash-object --no-filters <pr_body_file>$/, ['git', 'hash-object', '--no-filters', p.pr_body_file], ''],
-      [/^gstack-lane scan /, ['gstack-lane', 'scan', '--cwd', p.lane, '--base', p.base], ''],
-      [/^env .*gh api /, ['gh', 'api', '--hostname', host, `repos/${owner}/${repo}/git/ref/heads/${p.branch}`], repo],
-      [/^gstack-ci-state /, ['gstack-ci-state', '--pr', '12', '--repo', p.repo, '--head', p.head, '--wait', '7200'], p.repo],
-      [/^gstack-autobuilder-ops state /, ['gstack-autobuilder-ops', 'state', json], ''],
+    const fill = (s: string) => s.replace(/<(repo|lane|head|branch|host|slug|base|pr_body_file|n|record_pr)>/g, (_, k) => (({ n: '12', record_pr: json }) as Record<string, string>)[k] ?? p[k])
+    const cases: [RegExp, string[]][] = [
+      [/^git -C <lane> push /, ['git', '-C', p.lane, 'push', 'origin', `${p.head}:refs/heads/${p.branch}`]],
+      [/^env .*gh pr list /, ['gh', 'pr', 'list', '--repo', p.repo, '--head', p.branch, '--state', 'open', '--json', 'number,isCrossRepository,headRefOid']],
+      [/^git hash-object --no-filters <pr_body_file>$/, ['git', 'hash-object', '--no-filters', p.pr_body_file]],
+      [/^gstack-lane scan /, ['gstack-lane', 'scan', '--cwd', p.lane, '--base', p.base]],
+      [/^env .*gh api /, ['gh', 'api', '--hostname', 'github.com', 'repos/acme/app/git/ref/heads/feat/u1']],
+      [/^gstack-ci-state /, ['gstack-ci-state', '--pr', '12', '--repo', p.repo, '--head', p.head, '--wait', '7200']],
+      [/^gstack-autobuilder-ops state /, ['gstack-autobuilder-ops', 'state', json]],
     ]
-    for (const [re, want, r] of cases) for (const sh of shells) expect(argv(fill(span(re)).replace('<repo>', () => r), sh)).toEqual(want)
+    for (const [re, want] of cases) for (const sh of shells) expect(argv(fill(span(re)), sh)).toEqual(want)
   })
   test('the packet check refuses any value that is not a plain word', () => {
     const src = loadScript(SCRIPT).src
     const line = (re: RegExp) => src.match(re)![0]
     const plainWords = new Function([/^const SHA_RE = .*$/m, /^const HOST_RE = .*$/m, /^const branchOk = .*$/m, /^const SAFE_PATH = .*$/m, /^const plainWords = .*$/m].map(line).join('\n') + '\nreturn plainWords')()
-    const good = { repo: 'github.com/acme/app', branch: 'feat/u1', base_branch: 'main', base: '0'.repeat(40), head: 'f'.repeat(40), lane: '/lane', pr_body_file: '/run/publish/b.md' }
+    const good = { repo: 'github.com/acme/app', host: 'github.com', slug: 'acme/app', branch: 'feat/u1', base_branch: 'main', base: '0'.repeat(40), head: 'f'.repeat(40), lane: '/lane', pr_body_file: '/run/publish/b.md' }
     expect(plainWords(good)).toBe(true)
     for (const k of Object.keys(good) as (keyof typeof good)[]) for (const bad of ['`id`', '$(id)', `${good[k]}$(id)`, `${good[k]}'`, `${good[k]} x`, `${good[k]}"`, `${good[k]};id`, '-x', '', undefined]) expect([k, bad, plainWords({ ...good, [k]: bad })]).toEqual([k, bad, false])
     for (const repo of ['github.com/acme', 'github.com/acme/app/x', 'github.com/-x/app']) expect(plainWords({ ...good, repo })).toBe(false)
+    for (const o of [{ slug: 'github.com/acme' }, { slug: 'acme/other' }, { host: 'example.com' }]) expect(plainWords({ ...good, ...o })).toBe(false)
+  })
+
+  // Steps 2-8 played by a session that takes every command from the text: real git with a bare remote, and a gh that
+  // behaves like the forge (404 for any other API path, "already exists" for a second PR).
+  const GH = `#!/usr/bin/env node
+const fs = require('fs'), { spawnSync } = require('child_process'), a = process.argv.slice(2), F = process.env.FORGE
+const st = JSON.parse(fs.readFileSync(F + '/state.json', 'utf8')), opt = k => a[a.indexOf(k) + 1]
+const ref = () => spawnSync('git', ['-C', F + '/remote.git', 'rev-parse', '-q', '--verify', 'refs/heads/feat/u1'], { encoding: 'utf8' }).stdout.trim()
+const die = m => { process.stderr.write(m); process.exit(1) }
+const save = () => fs.writeFileSync(F + '/state.json', JSON.stringify(st))
+if (a[0] === 'api') {
+  if (opt('--hostname') !== 'github.com' || a[3] !== 'repos/acme/app/git/ref/heads/feat/u1' || !ref()) die('gh: Not Found (HTTP 404)')
+  console.log(JSON.stringify({ ref: 'refs/heads/feat/u1', object: { sha: ref() } })); process.exit(0)
+}
+if (opt('--repo') !== 'github.com/acme/app') die('wrong repo')
+if (a[1] === 'list') console.log(JSON.stringify(st.prs.map(p => ({ number: p.number, isCrossRepository: false, headRefOid: ref() }))))
+else if (a[1] === 'view') console.log(JSON.stringify({ body: st.prs.find(p => p.number === Number(a[2])).body }))
+else if (a[1] === 'edit') { const p = st.prs.find(p => p.number === Number(a[2])); p.body = fs.readFileSync(opt('--body-file'), 'utf8'); if (a.includes('--title')) p.title = opt('--title'); if (ref() === process.env.LOCAL_HEAD) st.late++; save() }
+else if (a[1] === 'create') { if (st.prs.length) die('a pull request for branch "feat/u1" already exists'); st.prs.push({ number: 31, body: fs.readFileSync(opt('--body-file'), 'utf8') }); st.creates++; save() }
+else die('unexpected gh call')
+`
+  const LANE_BIN = `#!/bin/bash
+if [ "$1" = commit ]; then git -C "$3" add -A && git -C "$3" -c user.name=t -c user.email=t@example.com commit -qm "$7"; else echo scan=clean; echo "scanned_head=$(git -C "$3" rev-parse HEAD)"; fi
+`
+  type Kind = 'new' | 'stacked' | 'patch'
+  const world = (dir: string, packet: any, kind: Kind) => {
+    const bin = path.join(dir, 'bin'), lane = path.join(dir, 'lane'); fs.mkdirSync(bin); fs.mkdirSync(lane)
+    fs.writeFileSync(path.join(bin, 'gh'), GH, { mode: 0o755 }); fs.writeFileSync(path.join(bin, 'gstack-lane'), LANE_BIN, { mode: 0o755 })
+    fs.writeFileSync(path.join(bin, 'gstack-autobuilder-ops'), `#!/bin/bash\nprintf '%s\\n' "$2" >> '${dir}/records'\n`, { mode: 0o755 })
+    const env = gitEnv(dir, { PATH: `${bin}${path.delimiter}${process.env.PATH}`, FORGE: dir })
+    const sh = (line: string, e = {}) => { const r = spawnSync('bash', ['-c', line], { cwd: dir, encoding: 'utf8', timeout: SUB_TIMEOUT_MS, env: { ...env, ...e } }); return { code: r.status, out: r.stdout.trim(), err: r.stderr } }
+    const git = (args: string) => { const r = sh(`git -C ${lane} -c user.name=t -c user.email=t@example.com ${args}`); expect([args, r.code]).toEqual([args, 0]); return r.out }
+    sh(`git init -q --bare ${dir}/remote.git`); git('init -q'); git(`remote add origin ${dir}/remote.git`)
+    git('commit -q --allow-empty -m base'); const base = git('rev-parse HEAD')
+    if (kind !== 'new') git('push -q origin HEAD:refs/heads/feat/u1')
+    fs.writeFileSync(path.join(lane, 'guide.md'), 'old\n'); git('add -A'); git('commit -qm unit')
+    const file = path.join(dir, 'body.md'); fs.writeFileSync(file, kind === 'patch' ? '## Follow-up\nfixed it\n' : 'unit text\n')
+    const prs = kind === 'new' ? [] : [{ number: 12, body: kind === 'patch' ? 'first text\n' : 'old text\n## Known issues (shipped open)\n- one\n' }]
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ prs, creates: 0, late: 0 }))
+    const p = { ...packet, lane, base, head: git('rev-parse HEAD'), pr_body_file: file, pr_body_blob: sh(`git hash-object --no-filters ${file}`).out, ...(kind === 'patch' ? { pr: 12 } : {}) }
+    return { dir, p, kind, sh, git, pushes: 0, forge: () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')) }
+  }
+  // one session: from the top, following the resume rules; `stop` ends it after that step, `docs` = the audit edits a page
+  const session = (w: ReturnType<typeof world>, docs: boolean, stop = 0): string => {
+    const p = w.p, ship = w.kind !== 'patch', file = pub(p); let head = '', n = '', remote = ''
+    const cmd = (re: RegExp, drop = '') => w.sh(span(re).replace(drop, '').replace(/<(packet head|remote sha|[a-z_]+)>/g, (_, k) => String(({ head, n, 'packet head': p.head, 'remote sha': remote, publish_file: file, record_pr: JSON.stringify(p.record_pr).replaceAll('<n>', n) } as Record<string, string>)[k] ?? p[k])).replace("'<docs message>'", "'docs: guide'"), { LOCAL_HEAD: head })
+    const ok = (re: RegExp, drop = '') => { const r = cmd(re, drop); expect([String(re), r.code, r.err]).toEqual([String(re), 0, r.err]); return r.out }
+    const names = () => expect(ok(/^git -C <lane> diff /)).toBe('M\tguide.md')
+    const list = () => JSON.parse(ok(/^env .*gh pr list /)) as { number: number; isCrossRepository: boolean; headRefOid: string }[]
+    const text = () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '')
+    const section = () => (text().match(/## Documentation\n.*\n/) || [''])[0]
+    // 2 and, for a resume, the remote ref
+    expect(ok(/^git -C <lane> status /)).toBe(''); expect(ok(/^git hash-object --no-filters <pr_body_file>$/)).toBe(p.pr_body_blob)
+    const ids = ok(/^git -C <lane> rev-list /).split(' ')
+    if (ids[0] !== p.head) { if (!ship || ids.length !== 2 || ids[1] !== p.head) return 'BLOCKED'; names(); expect(ok(/^gstack-lane scan /)).toContain('scan=clean') }
+    head = ids[0]
+    const ref = cmd(/^env .*gh api /)
+    if (ref.code === 0) remote = JSON.parse(ref.out).object.sha; else expect(ref.err).toContain('HTTP 404')
+    const pushed = remote === head
+    if (!pushed && remote && cmd(/^git -C <lane> merge-base /).code !== 0) return 'BLOCKED'
+    // 3
+    if (ship && head === p.head && !section()) {
+      fs.writeFileSync(file, fs.readFileSync(p.pr_body_file, 'utf8') + '## Documentation\naudited\n')
+      if (docs) { fs.writeFileSync(path.join(p.lane, 'guide.md'), 'new\n'); ok(/^gstack-lane commit /); names(); head = ok(/^gstack-lane scan /).match(/scanned_head=(\S+)/)![1] }
+    }
+    if (stop === 3) return 'stopped'
+    // 4
+    let prs = list(); if (prs.length) n = String(prs[0].number)
+    const live = n ? (JSON.parse(ok(/^env .*gh pr view /)).body as string) : '', own = fs.readFileSync(p.pr_body_file, 'utf8')
+    fs.writeFileSync(file, ship ? own + section() + (live.match(/## Known issues[^]*/) || [''])[0] : live.includes(own) ? live : live + own)
+    const blob = ok(/^git hash-object --no-filters <publish_file>$/)
+    if (n && !pushed) ok(/^env .*gh pr edit /, ship ? '' : ' --title <pr_title_sh>')
+    if (stop === 4) return 'stopped'
+    // 5, 6
+    if (!pushed) { ok(/^git -C <lane> push /); w.pushes++ }
+    expect(JSON.parse(ok(/^env .*gh api /)).object.sha).toBe(head)
+    if (stop === 5) return 'stopped'
+    // 7
+    prs = list()
+    if (!prs.length) { expect(ship).toBe(true); expect(ok(/^git hash-object --no-filters <publish_file>$/)).toBe(blob); ok(/^env .*gh pr create /); prs = list() }
+    expect(prs.map(x => [x.isCrossRepository, x.headRefOid])).toEqual([[false, head]]); n = String(prs[0].number)
+    if (stop === 7) return 'stopped'
+    p.record_pr.extra.prs.U1.head = head; ok(/^gstack-autobuilder-ops state /)
+    return stop === 8 ? 'stopped' : 'done'
+  }
+  for (const kind of ['new', 'stacked', 'patch'] as Kind[]) for (const docs of kind === 'patch' ? [false] : [false, true]) for (const stop of [0, 3, 4, 5, 7, 8]) test(`publish ${kind}${docs ? ' with a docs commit' : ''}: ${stop ? `stopped after step ${stop}, then resumed` : 'in one go'}`, async () => {
+    const packet = await packetFor('feat: unit one')
+    withTmp((dir: string) => {
+      const w = world(dir, packet, kind)
+      if (stop) expect(session(w, docs, stop)).toBe('stopped')
+      expect(session(w, docs)).toBe('done')
+      const f = w.forge(), body = f.prs[0].body as string, count = (t: string) => body.split(t).length - 1
+      expect([f.prs.length, f.creates, f.late, w.pushes]).toEqual([1, kind === 'new' ? 1 : 0, 0, 1])
+      expect(f.prs[0].number).toBe(kind === 'new' ? 31 : 12)
+      expect(f.prs[0].title).toBe(kind === 'stacked' ? 'feat: unit one' : undefined) // a PATCH leaves the PR its title
+      if (kind === 'patch') expect(body).toBe('first text\n## Follow-up\nfixed it\n')
+      else expect([count('unit text'), count('## Documentation'), count('- one')]).toEqual([1, 1, kind === 'stacked' ? 1 : 0])
+      const rec = JSON.parse(fs.readFileSync(path.join(dir, 'records'), 'utf8').trim().split('\n').pop()!)
+      expect([rec.extra.prs.U1.head, rec.phase]).toEqual([w.git('rev-parse HEAD'), `Ship: PR #${kind === 'new' ? 31 : 12}`])
+      expect(w.git('rev-list --count HEAD')).toBe(docs ? '3' : '2')
+    })
+  }, 60_000)
+  test('a second commit on top, or a remote branch that went elsewhere, is BLOCKED', async () => {
+    const packet = await packetFor('t')
+    withTmp((dir: string) => {
+      const w = world(dir, packet, 'new'); w.git('commit -q --allow-empty -m one'); w.git('commit -q --allow-empty -m two')
+      expect(session(w, false)).toBe('BLOCKED')
+    })
+    withTmp((dir: string) => {
+      const w = world(dir, packet, 'new'), side = w.git(`commit-tree -p ${w.p.base} -m side ${w.git('rev-parse HEAD^{tree}')}`)
+      w.git(`push -q origin ${side}:refs/heads/feat/u1`)
+      expect(session(w, false)).toBe('BLOCKED'); expect(w.forge().creates).toBe(0)
+    })
+  }, 60_000)
+  test('the late documentation path takes exactly the file types the script calls prose', () => {
+    const exts = [...steps.match(/every edited file ends in ([^]*?) and is not generated/)![1].matchAll(/`\.([a-z]+)`/g)].map(m => m[1])
+    const src = loadScript(SCRIPT).src, re = (name: string) => new Function(`return ${src.match(new RegExp(`^const ${name} = (.*)$`, 'm'))![1]}`)() as RegExp
+    expect(exts.length).toBeGreaterThan(0)
+    for (const e of ['md', 'txt', 'rst', 'adoc', 'mdx', 'tmpl', 'ts', 'json']) expect([e, exts.includes(e)]).toEqual([e, re('PROSE_RE').test(`docs/x.${e}`)])
+    for (const e of exts) expect(re('BOOKKEEP_RE').test(`docs/x.${e}`)).toBe(true)
   })
 })

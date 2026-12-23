@@ -91,7 +91,8 @@ export const meta = {
 //   privtest           private test-DB helper command: "<privtest> <db> <worktree> reset|run <files>"
 //   suiteShards        whole number 1-6: parallel shards of the one full-suite run at Integrate (bin/gstack-suite-shards,
 //                      one private database per shard). Used only with privtest; without it the project's own full-suite
-//                      command runs once, unsharded                                default 4
+//                      command runs once, unsharded. A project with fewer test files than shards must set
+//                      1: an empty shard counts as a failed run                    default 4
 //   liteLocCap         LITE production-LOC cap                                     default 400
 //   acceptDegraded     operator record accepting a DEGRADED gate (needed before /ship on DEGRADED). It is also the
 //                      step-0 policy answer "ordinary gates may close DEGRADED on a cooling Codex lane": without it an
@@ -390,7 +391,7 @@ const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_m
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
 const SUITE_PROPS = { suite_failing: STRS, suite_failing_complete: { type: 'boolean' }, suite_control: STR }
 const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt', 'suite_failing_complete'] }
-const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, notes: STR }, required: ['receipt'] }
+const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, failures: { type: 'array', items: { type: 'object', properties: { file: STR, failed: STRS, complete: { type: 'boolean' }, setup_error: STR }, required: ['file', 'failed', 'complete'] } }, notes: STR }, required: ['receipt'] }
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['status', 'head', 'prod_loc', 'test_loc', 'linear', 'files', 'receipt'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 // scope: full_suite = the whole suite (absent = targeted); concurrency: a multi-connection / race suite, repeated 5x as proof
@@ -680,7 +681,7 @@ async function finish(res0) {
 // A check command never says where it runs. The two things that differ per place are tokens the script fills in, so the
 // command that must run is known here to the last character and a receipt is compared by plain equality.
 const DB_TOK = '@DB@', WT_TOK = '@WT@', FILE_TOK = '@FILE@', SUITE_ID = 'full suite'
-const CHECK_RULE = `A check command is one bare command that runs from the root of any checkout: no cd, no lane, run or task-worktree path, nothing that hides its exit status: no "||", no background "&", no "&&" together with ";" or a second line, not even inside quotes (split it into two checks, or name a script); it runs under bash -e -o pipefail${opt(A.privtest, p => `; a DB-backed test runs as ${p} ${DB_TOK} ${WT_TOK} run <files>, with ${DB_TOK} and ${WT_TOK} left exactly like that (the script fills in the database and the checkout)`)}. concurrency = true for a multi-connection / race suite (the script repeats it 5x).`
+const CHECK_RULE = `A check command is one bare command that runs from the root of any checkout: no cd, no lane, run or task-worktree path, one line, with only "&&" and "|" between commands: no ";", no "||", no background "&", not even inside quotes (split it into two checks, or name a script), and "!" only as its first word; it runs under bash -e -o pipefail${opt(A.privtest, p => `; a DB-backed test runs as ${p} ${DB_TOK} ${WT_TOK} run <files>, with ${DB_TOK} and ${WT_TOK} left exactly like that (the script fills in the database and the checkout)`)}. concurrency = true for a multi-connection / race suite (the script repeats it 5x).`
 const PROJECT_ASK = `checks = the project's own typecheck and lint commands (only those it has); full_suite_command = its default whole-suite command; test_file_command = the command that runs ONE test file, with ${FILE_TOK} as a word of its own where the file goes, and no quotes`
 const pathRe = p => new RegExp(`(?<![A-Za-z0-9_.@/-])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_.-])`, 'g')
 // -> { command } with the known checkouts replaced by the token, or { why } it could not run anywhere else
@@ -690,7 +691,7 @@ function placeFree(cmd) {
   const rest = has(A.privtest) ? c.split(A.privtest).join('') : c
   const why = !c ? 'it has no command'
     : /(^|[\s;&|(])cd\s/.test(c) ? 'it changes directory'
-    : c.includes('||') || c.replace(/&&|[<>]&|&>/g, '').includes('&') || (c.includes('&&') && /[;\n]/.test(c)) ? 'it can hide a failure ("||", a background "&", or "&&" together with ";" or a second line)'
+    : /[;\r\n]|\|\||\S\s+!\s/.test(c) || c.replace(/&&|[<>]&|&>/g, '').includes('&') ? 'only "&&" and "|" may stand between commands (no ";", line break, "||" or background "&"), and "!" only first: anything else can hide a failure'
       : [RUN, REPO].some(p => pathRe(p).test(rest)) ? 'it names a run or repository path'
         : rest !== c && !(c.includes(DB_TOK) && c.includes(WT_TOK)) ? `it calls the private runner without ${DB_TOK} and ${WT_TOK}` : ''
   return why ? { why } : { command: c }
@@ -767,6 +768,13 @@ const movedOn = head => (head === provenHead ? '' : `the lane is at ${head}, not
 // '' when the red files of the suite are explained, else why not. The script names the files, builds the runs that could
 // explain them and reads the receipts; an agent only judges what a flaky test covers.
 const MAX_RED = 20
+const FAILURES = id => `For each "${id}:" file of the SPEC that failed return one entry in failures, read from its log: {file, failed, complete, setup_error}. failed = the text after the file name in EVERY failure heading of that file, tests and suites alike, verbatim. setup_error = when anything failed outside a test (setup, beforeAll, collection, import): the ONE line directly below the first such heading, verbatim, even when it is only the name of an error class; never a later or more telling line; otherwise leave it out. complete = true only when the log shows every failure of the file and all of them are listed.`
+// The same failure as at the base: both lists complete, nothing fails here that does not fail there, same setup error.
+function sameFailure(f, here, there) {
+  const [x, y] = [here, there].map(p => { const e = arr(p.failures).filter(v => v && v.file === f); return e.length === 1 && e[0].complete === true ? e[0] : null })
+  if (!x || !y || !(arr(x.failed).length || has(x.setup_error))) return false
+  return arr(x.failed).every(n => arr(y.failed).includes(n)) && (!has(x.setup_error) || x.setup_error === y.setup_error)
+}
 async function suiteGap(r, changed, head, ph) {
   const code = exitOf(r.receipt, SUITE_ID), failing = uniq(arr(r.suite_failing))
   if (r.suite_failing_complete !== true) return 'the list of full-suite failures is not confirmed complete (suite_failing_complete)'
@@ -781,8 +789,8 @@ async function suiteGap(r, changed, head, ph) {
     return { p, why: p ? unbound(p.receipt, spec, cwd, at) : await classify('sonnet', label, ph) }
   }
   // the control: a test file that passes here and must pass at the base too, or a failure there proves nothing
-  const ctl = String(r.suite_control || ''), named = ctl !== '' && !failing.includes(ctl)
-  const a = await run('alone', failing.map(f => fileEntry('alone', f, `${DB}_rerun`, LANE)).concat(named ? fileEntry('control', ctl, `${DB}_rerun`, LANE) : []), LANE, head, '', `For each "alone:" file of the SPEC that passed return one entry in evidence: {file, covers_changed, evidence}. covers_changed = does that test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED.`)
+  const ctl = String(r.suite_control || ''), named = PATH_OK(ctl) && !failing.includes(ctl) // a credential-shaped name was scrubbed on intake: no valid path any more
+  const a = await run('alone', failing.map(f => fileEntry('alone', f, `${DB}_rerun`, LANE)).concat(named ? fileEntry('control', ctl, `${DB}_rerun`, LANE) : []), LANE, head, '', `For each "alone:" file of the SPEC that passed return one entry in evidence: {file, covers_changed, evidence}. covers_changed = does that test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED. ${FAILURES('alone')}`)
   if (a.why) return `the failed files could not be run alone: ${a.why}`
   const alone = f => exitOf(a.p.receipt, `alone: ${f}`) === 0
   const unrelated = f => { const ev = arr(a.p.evidence).filter(e => e && e.file === f); return ev.length > 0 && ev.every(e => e.covers_changed === false && String(e.evidence || '').trim() !== '') }
@@ -793,11 +801,13 @@ async function suiteGap(r, changed, head, ph) {
   if (exitOf(a.p.receipt, `control: ${ctl}`) !== 0) return `no usable control (suite_control: an unchanged test file that passes in the lane), so nothing can show these failures are older than this unit: ${showPaths(red)}`
   // still red alone: pre-existing only when the file exists at the base and fails there too, where the control passes
   const task = safe(`${U}-suite-base`), wt = `${RUN}/wt/${task}`
-  const b = await run('base', [{ id: `control in base: ${ctl}`, command: `git cat-file -e ${shq(`${BASE}:${ctl}`)}` }, { id: `control unchanged: ${ctl}`, command: `git --literal-pathspecs diff --quiet ${BASE} ${head} -- ${shq(ctl)}` }, fileEntry('control', ctl, `${DB}_base`, wt)].concat(red.flatMap(f => [{ id: `in base: ${f}`, command: `git cat-file -e ${shq(`${BASE}:${f}`)}` }, fileEntry('at base', f, `${DB}_base`, wt)])), wt, BASE, `First ${GL} worktree add --run-dir ${RUN} --task ${task} --base ${BASE} --detach --repo ${REPO}, and install the project's dependencies there (a test that cannot start proves nothing). `, `Afterwards ${GL} worktree rm --run-dir ${RUN} --task ${task} --force.`)
+  const b = await run('base', [{ id: `control in base: ${ctl}`, command: `git cat-file -e ${shq(`${BASE}:${ctl}`)}` }, { id: `control unchanged: ${ctl}`, command: `git --literal-pathspecs diff --quiet ${BASE} ${head} -- ${shq(ctl)}` }, fileEntry('control', ctl, `${DB}_base`, wt)].concat(red.flatMap(f => [{ id: `in base: ${f}`, command: `git cat-file -e ${shq(`${BASE}:${f}`)}` }, fileEntry('at base', f, `${DB}_base`, wt)])), wt, BASE, `First ${GL} worktree add --run-dir ${RUN} --task ${task} --base ${BASE} --detach --repo ${REPO}, and install the project's dependencies there (a test that cannot start proves nothing). `, `${FAILURES('at base')} Afterwards ${GL} worktree rm --run-dir ${RUN} --task ${task} --force.`)
   if (b.why) return `the failed files could not be run at the base: ${b.why}`
   if (['control in base', 'control unchanged', 'control'].some(k => exitOf(b.p.receipt, `${k}: ${ctl}`) !== 0)) return `the control ${showPaths([ctl])} is not an unchanged test file that passes at the base, so the failures there prove nothing: ${showPaths(red)}`
   const open = red.filter(f => { const c = exitOf(b.p.receipt, `at base: ${f}`); return exitOf(b.p.receipt, `in base: ${f}`) !== 0 || c === 0 || c > 125 }) // 126, 127 and signals = it never ran
-  return open.length ? `full-suite failure(s) of this unit: ${showPaths(open)}` : ''
+  if (open.length) return `full-suite failure(s) of this unit: ${showPaths(open)}`
+  const fresh = red.filter(f => !sameFailure(f, a.p, b.p))
+  return fresh.length ? `file(s) that fail at the base too, but not shown to fail in the same way there: ${showPaths(fresh)}` : ''
 }
 
 // ---------- build helpers -----------------------------------------------------------------------------
@@ -1442,14 +1452,14 @@ async function prBody(tag, file, chain, effort, what) {
   return { title }
 }
 // The values the session pastes into commands. All but the title are allowlisted plain words (no quote, space, $ or
-// backtick can occur): repo by HOST_RE / NAME_RE, branch and base_branch by branchOk, base and head by SHA_RE, lane and the body file by
+// backtick can occur): repo by HOST_RE / NAME_RE (host and slug are exactly its parts), branch and base_branch by branchOk, base and head by SHA_RE, lane and the body file by
 // SAFE_PATH. They were validated on intake; this is the last look at what really goes into the packet.
-const plainWords = pk => ['repo', 'branch', 'base', 'head', 'lane', 'pr_body_file'].every(k => typeof pk[k] === 'string') && pk.repo.split('/').length === 3 && pk.repo.split('/').every((x, i) => (i ? NAME_RE : HOST_RE).test(x) && !x.startsWith('-')) && branchOk(pk.branch) && branchOk(String(pk.base_branch || '')) && SHA_RE.test(pk.base) && SHA_RE.test(pk.head) && SAFE_PATH.test(pk.lane) && SAFE_PATH.test(pk.pr_body_file)
+const plainWords = pk => ['repo', 'branch', 'base', 'head', 'lane', 'pr_body_file'].every(k => typeof pk[k] === 'string') && pk.repo.split('/').length === 3 && pk.repo.split('/').every((x, i) => (i ? NAME_RE : HOST_RE).test(x) && !x.startsWith('-')) && pk.repo === `${pk.host}/${pk.slug}` && branchOk(pk.branch) && branchOk(String(pk.base_branch || '')) && SHA_RE.test(pk.base) && SHA_RE.test(pk.head) && SAFE_PATH.test(pk.lane) && SAFE_PATH.test(pk.pr_body_file)
 // Everything the orchestrator session needs to publish, from validated values only. The title is free text written by an
 // agent, so it also comes as pr_title_sh, one single-quoted shell word: pasted as is, nothing in it is evaluated. record_pr is the complete
 // gstack-autobuilder-ops state request; the session fills in the PR number (0 = not published, which PATCH refuses).
 function packetOf(rid, head, body, file, blob, o) {
-  const pk = Object.assign({ repo: rid.arg, lane: LANE, branch: BR, head, base: BASE }, o, { ledger_ids: ledgerIds.slice(), pr_title: body.title, pr_title_sh: shq(body.title), pr_body_file: file, pr_body_blob: blob })
+  const pk = Object.assign({ repo: rid.arg, host: rid.host, slug: rid.slug, lane: LANE, branch: BR, head, base: BASE }, o, { ledger_ids: ledgerIds.slice(), pr_title: body.title, pr_title_sh: shq(body.title), pr_body_file: file, pr_body_blob: blob })
   const ok = plainWords(pk) && scrubText(pk.pr_title_sh) === pk.pr_title_sh && TREE_RE.test(String(pk.reviewed_tree)) && has(pk.verdict) && has(pk.members) && Array.isArray(pk.rounds) && Array.isArray(pk.known_issues)
   if (!ok) return null
   pk.record_pr = { runDir: RUN, lane: LANE, unit: UNIT, flow, phase: `Ship: PR #${pk.pr || '<n>'}`, round, base: BASE, decisions: [], extra: { prs: { [UNIT_DIR]: { pr: pk.pr || 0, branch: BR, head, repo: rid.arg } } } }
@@ -1928,6 +1938,7 @@ async function unitFlow() {
   // Seams are fixed and committed first: the receipt is about the head that goes to the gate.
   const needsSuite = flow !== 'LITE' || suiteDemands().length > 0
   const spec = toSpec(project.checks.concat(IDS.flatMap(id => namedChecks(id).map(c => Object.assign({}, c, { name: `${id}: ${c.name}` })))), DB, LANE).concat(needsSuite ? suiteSpec() : [])
+  if (!spec.length) return finish({ stopped: 'nothing can prove this unit: the project names no typecheck or lint command and no brief names a check. Add such a script to the project, name a check in a brief of the unit, or launch it with flow FULL (the full suite is then the proof)', refresh, built, failure_class: 'error' })
   const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. In this order: 1) any codegen step the project needs; ${needsSuite ? 'migrations apply cleanly and idempotently on a fresh private database when the unit adds any' : 'the tests of touched modules that no brief names (no full suite); a failure = RED'}.${PRIV(DB, LANE)} 2) Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. The PROOF RUN is long: have typecheck and the tests near a seam green before it. ${EDIT_NOTE} 3) Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. 4) ${proofText(spec, LANE, 'integrate', `A failed entry that a seam caused: fix it, commit, then steps 3 and 4 again. Any other failure: return the receipt as it is; the script judges it, so it does not change status.${needsSuite ? ` ${SUITE_NOTE}` : ''}`)} Write ${R}/${U}-integration.md. Return the envelope (head = the commit the receipt is about).`
   const ic = await callChain(`integrate ${UNIT}`, ['claude-opus-5-6', 'claude-opus-4-8'], intP, { label: `integrate ${UNIT}`, phase: 'Integrate', effort: 'high', schema: INT })
   const integ = ic.r
