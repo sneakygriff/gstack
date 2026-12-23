@@ -23,7 +23,7 @@ const TOK_LONG_PATH = `config/secrets/${TOK_LONG}/settings.ts`
 // of the scenario may contain it (nor its token part). Shapes mirror the script's scrubber (token / userinfo forms).
 // (assembled from pieces like `fake`, so no source line holds a token-shaped literal for the pre-push scanner)
 const SECRET_PATH_RE = new RegExp('(?:^|[^A-Za-z0-9])((?:' + 's' + 'k-[A-Za-z0-9_-]{20,})|(?:' + 'g' + 'h[pousr]_[A-Za-z0-9]{30,})|(?:' + 'github' + '_pat_[A-Za-z0-9_]{30,})|(?:[^\\s:/@]+:[^\\s@/]*@[A-Za-z0-9.-]+))')
-const PATH_KEYS = ['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta']
+const PATH_KEYS = ['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta', 'suite_failing', 'suite_flaky', 'suite_preexisting']
 // The credential COMPONENTS of a secret-shaped path (round 23), each a leak marker: the full path, its scrubbed form
 // (config/<token>.ts still names the path's structure: the script must show <path:ID>), every token value, the userinfo
 // user and password, all verbatim; plus case-folded markers (the lowercased token core = 16 chars after its marker,
@@ -71,6 +71,10 @@ const SEATC_RAN = ran => L => (/seat C/.test(L) && !/shadow/.test(L) ? Object.as
 const L1_ONLY = ran => L => (/^build T-C \(l[23]/.test(L) ? { status: 'LANE_UNAVAILABLE', head: '', test_result: '', failure_class: 'quota' } : /^build T-C \(L1/.test(L) ? DONE_AS(ran) : undefined)
 const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1 not DONE: ${id}`).test(r.stopped) && r.incidents.some(i => i.class === 'model_below_tier') && !has(c, /^merge wave|^r1 /)
 
+// a full-suite failure the integrator reported while still claiming GREEN: the script, not the claim, decides
+const SUITE = suite => ({ suite: Object.assign({ suite_exit: 1 }, suite), expect: (r, c) => r.status === 'STOPPED' && /^integration RED: /.test(r.stopped) && !has(c, /^r1 /) })
+const SUITE_OK = suite => ({ suite: Object.assign({ suite_exit: 1 }, suite), expect: r => r.status === 'READY' })
+const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
 function makeAgent(sc, calls, ctx) {
   const st = { headN: 1, gated: '' }
   return async (prompt, opts = {}) => {
@@ -95,7 +99,7 @@ function makeAgent(sc, calls, ctx) {
     if (/^wave \d+ meter/.test(L)) return { prod_loc: sc.waveProd || 100, test_loc: 10 }
     if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] }
     if (L.startsWith('merge wave')) return { status: 'GREEN', head: SHA('c') }
-    if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'] }
+    if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], suite_exit: 0, checks: [] , ...sc.suite }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
     if (/gate start/.test(L)) { st.headN++; st.gated = SHA(String(st.headN % 10)); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
     if (/seat C/.test(L)) return SEATC_OK
@@ -945,6 +949,24 @@ const scenarios = {
     override(L) { if (/^wave 1 base/.test(L)) return { head: SHA('a'), worktrees: [{ task: 'u1-T-B', path: '/run/wt/u1-T-B', branch: 'b', base_sha: SHA('5') }] } },
     expect: (r, c) => r.status === 'BLOCKED' && /base mismatch/.test(r.stopped) && !has(c, /^build/),
   },
+  // ---- the one full-suite run (Integrate) ----
+  suiteSharded: {
+    args: { privtest: '/tools/privtest.sh' },
+    expect: (r, c) => r.status === 'READY' && /gstack-suite-shards run --runner \/tools\/privtest\.sh --db-prefix ab_u1_full --worktree \/lane --shards 4 --out "\$ODIR"/.test(intPrompt(c)) && c.filter(x => /gstack-suite-shards/.test(x.prompt)).length === 1,
+  },
+  suiteShardCount: { args: { privtest: '/tools/privtest.sh', suiteShards: 2 }, expect: (r, c) => r.status === 'READY' && / --shards 2 /.test(intPrompt(c)) },
+  suiteNoPrivtest: { args: { suiteShards: 3 }, expect: (r, c) => r.status === 'READY' && !c.some(x => /gstack-suite-shards/.test(x.prompt)) && /the FULL test suite exactly once, with the project's own full-suite command/.test(intPrompt(c)) },
+  suiteLiteTargeted: { args: LITE1, prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY' && !/FULL test suite/.test(intPrompt(c)) },
+  suiteRerunRule: { expect: (r, c) => ['re-run ONLY the failed files', 'never the whole suite', 'named FLAKY in notes', `run ONLY those files at ${SHA('0')}`].every(t => intPrompt(c).includes(t)) },
+  ...Object.fromEntries([0, 7, '2.5', 'four', -1].map(v => [`suiteShardsInvalid_${v}`, { args: { suiteShards: v }, expect: (r, c) => r.status === 'STOPPED' && /suiteShards must be a whole number from 1 to 6/.test(r.stopped) && c.length === 0 }])),
+  suiteNotRecorded: SUITE({ suite_exit: undefined }),
+  suiteUnexplained: SUITE({ suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_flaky: ['test/a.test.ts'] }),
+  suiteFailNoFile: SUITE({ suite_exit: 2 }),
+  suiteFailZeroExit: SUITE({ suite_exit: 0, suite_failing: ['test/a.test.ts'] }),
+  suiteFlakyOwnFile: Object.assign(SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'] }), { files: ['src/a.ts', 'test/a.test.ts'] }),
+  suiteFlakyElsewhere: SUITE_OK({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'] }),
+  suitePreexisting: SUITE_OK({ suite_failing: ['test/old.test.ts'], suite_preexisting: ['test/old.test.ts'] }),
+  suiteBadPath: { suite: { suite_exit: 1, suite_failing: ['../x.test.ts'] }, expect: r => r.status === 'BLOCKED' && /invalid_path:suite_failing/.test(r.stopped) },
   waveBaseStateFail: { override(L) { if (/^state: Build wave 1/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^build/) },
 }
 

@@ -56,6 +56,7 @@ Workflow:
          shipModel, deltaModel, extraFixes ([{owner, item, checks, tier?, impl?, model?}]),
          extraFixRound, mergeNotes, shipOpenP1, shipOpenP1Markers, shipExtra, shipAttempt,
          gateAttempt (gate cache-buster, +1 per resume after a quota wait), deltaKnown, privtest,
+         suiteShards (1-6, default 4: parallel shards of the one full-suite run at Integrate; needs privtest),
          liteLocCap (400), sensitiveGlobs (replaces the S1 classifier + structural globs), acceptDegraded (the operator's record)}
   resumeFromRunId: <state.json workflow_run_id>   # resume only; every other arg byte-identical except gateAttempt
 ```

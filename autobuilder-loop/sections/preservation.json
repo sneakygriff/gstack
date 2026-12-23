@@ -35,8 +35,8 @@
       "source_start_line": 98,
       "source_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "66874984c3ed150e8c52f21dfda109f9fa95c489a6bd2aca696ba596bb884eb4",
-      "change": "Every Opus 5.5 route becomes Opus 5.6 and Opus 5.6 may orchestrate. Opus 5.5 is dispatched only by an explicit per-task override, may keep orchestrating a session already running on it, and stays in the Seat C runtime allowlist. claude-opus-5 stays refused for orchestration. The synthesis row drops its stale L2 step (the workflow chain is Fable, Opus 5.6, Opus 4.8, all L1); the synModel/deltaModel/seatCModel values and the T2/T3 actual_model check are stated. Fable 5.2 joins Fable 5.1 in the orchestration class."
+      "target_sha256": "96b563f8f105550890b30bbb2b1da1a733ae56bbe9e2dea706c3f0ae71f48258",
+      "change": "Every Opus 5.5 route becomes Opus 5.6 and Opus 5.6 may orchestrate. Opus 5.5 is dispatched only by an explicit per-task override, may keep orchestrating a session already running on it, and stays in the Seat C runtime allowlist. claude-opus-5 stays refused for orchestration. The synthesis row drops its stale L2 step (the workflow chain is Fable, Opus 5.6, Opus 4.8, all L1); the synModel/deltaModel/seatCModel values and the T2/T3 actual_model check are stated. Fable 5.2 joins Fable 5.1 in the orchestration class. One sharded gstack-suite-shards run counts as the one full-suite runner."
     },
     {
       "id": "round1-3",
@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "4293dfccb9d351c4f221b293d0e88618a68eff1c582b8e5366c78b2edf40d731",
-      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6."
+      "target_sha256": "c323b13efa11410207e6534fbae71f3767314170956e4c94846f62058f9d1532",
+      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner."
     },
     {
       "id": "round1-6",
@@ -107,8 +107,8 @@
       "source_start_line": 757,
       "source_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
       "target": "sections/workflow-reference.md.tmpl",
-      "target_sha256": "58f7f64561880d32ae268b53f758479609218c7fae5585fd804c1a8e6d38b1d1",
-      "change": "The dispatch model selector adds claude-opus-5-6 and marks claude-opus-5-5 as explicit override only."
+      "target_sha256": "7198d7748c048b89108bf3422f8bbe470d7659b470e2f7a314dea6c7f94c3dae",
+      "change": "The dispatch model selector adds claude-opus-5-6 and marks claude-opus-5-5 as explicit override only. The launch arguments gain suiteShards."
     }
   ]
 }

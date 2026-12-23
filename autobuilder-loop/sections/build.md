@@ -50,8 +50,9 @@ ready tasks into the script's `waves`.
 - **Caps:** per lane L1 = 2, L2 = 2, L3 = 2; global = `autobuilder_max_parallel` (default 6).
   Reviewers count; background `gstack-lane run` launches count against THEIR lane. Reserve the next
   gate's seats before admitting new implementation work (rule 2); class-R workers sit outside these
-  caps. Heavy checks: ≤ 2 focused runners + 1 full-suite/build runner at a time. **Throttle cap
-  rule:** each `throttle` drops that lane's cap by 1 for the milestone (never below 1 while `ok`);
+  caps. Heavy checks: ≤ 2 focused runners + 1 full-suite/build runner at a time; one
+  `gstack-suite-shards` run counts as that ONE full-suite runner, whatever its shard count.
+  **Throttle cap rule:** each `throttle` drops that lane's cap by 1 for the milestone (never below 1 while `ok`);
   ≥ 3 consecutive throttles in a milestone → treat the lane as `cooling`.
 - **Isolation:** every external-lane task, and every in-session task running concurrently with
   another, gets its OWN worktree — `gstack-lane worktree add --run-dir "$RUN_DIR" --task <id>

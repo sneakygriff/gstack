@@ -387,7 +387,7 @@ describe.skipIf(!POSIX)('autobuilder-unit.js literal pathspecs (real git)', () =
   // those for every scenario that feeds a credential-shaped path.
   test('static: path lists are interpolated only through the renderers (wrapped forms too)', () => {
     const src = loadScript(SCRIPT).src
-    const NAMES = /\b(delta|sinceBase|scope|files|sens|late|lateCode|treeLate|plain|held|files_since_base|files_since_prev|files_since|tree_delta)\b|\b(integ|gs|fl|hf|gd)\b(?!\.)/
+    const NAMES = /\b(delta|sinceBase|scope|files|sens|late|lateCode|treeLate|plain|held|files_since_base|files_since_prev|files_since|tree_delta|failing|flaky|suite_failing|suite_flaky|suite_preexisting)\b|\b(integ|gs|fl|hf|gd)\b(?!\.)/
     const RENDER = /\b(renderPaths|showPaths|showPath|pathIdList|shellPaths|scopeText)\(/
     const bal = (t: string, i: number, o: string, c: string) => { let d = 0; for (let j = i; j < t.length; j++) { if (t[j] === o) d++; else if (t[j] === c && --d === 0) return j } return -1 }
     const code = (t: string): string => { // drop quoted text, keep ${...} code of templates (recursively)

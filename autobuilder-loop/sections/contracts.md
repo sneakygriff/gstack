@@ -131,7 +131,8 @@ boundary, migration, untrusted input). Unsure between two tiers → the higher o
    gate's reviewer seats. **Exemption: R, T0 and T1 work on L1 Haiku** (≈1/40 of Opus 5.6 per token —
    the operator wants small models used). R workers have their own cap (default 4 concurrent), do
    NOT consume `autobuilder_max_parallel` slots, and the heavy-check limits (≤2 focused + 1
-   full-suite) still bind R runs that execute test suites.
+   full-suite, where one `gstack-suite-shards` run is the one full-suite runner) still bind R runs
+   that execute test suites.
 3. **Reviewer diversity.** <!-- v1.8 decision D-A --> Fresh reviewer context + ONE other-vendor
    assessment per T1+ task and per gate. The unit gate satisfies the per-task one: both seats review
    the whole unit diff, so the opposite-vendor seat IS each task's assessment (no separate per-task

@@ -1,0 +1,116 @@
+import { test, expect, afterEach } from 'bun:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+
+const root = path.resolve(import.meta.dir, '..');
+const helper = path.join(root, 'bin/gstack-suite-shards');
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+
+const PASS = `printf '\\033[2m Test Files \\033[22m \\033[1m\\033[32m3 passed\\033[39m\\033[22m\\033[90m (3)\\033[39m\\n      Tests  40 passed | 2 skipped (42)\\n'`;
+/** A fake private-database runner: records its arguments, then runs the body with I=<shard>. */
+function fixture(body: string) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'suite-shards-'))); dirs.push(dir);
+  const wt = path.join(dir, 'wt with space'), out = path.join(dir, 'out'), runner = path.join(dir, 'runner.sh');
+  fs.mkdirSync(wt);
+  fs.writeFileSync(runner, `#!/usr/bin/env bash\nD="${dir}"\nI="\${4#--shard=}"; I="\${I%/*}"\nprintf '%s\\n' "$*" > "$D/args-$I"\n${body}\n`, { mode: 0o755 });
+  return { dir, wt, out, runner };
+}
+const argv = (f: ReturnType<typeof fixture>, n = '4', prefix = 'ab_u1') =>
+  ['run', '--runner', f.runner, '--db-prefix', prefix, '--worktree', f.wt, '--shards', n, '--out', f.out];
+function run(args: string[]) {
+  const r = spawnSync(helper, args, { encoding: 'utf8', timeout: 30_000 });
+  return { code: r.status, err: r.stderr, res: r.stdout.startsWith('{') ? JSON.parse(r.stdout) : null, out: r.stdout };
+}
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function until(f: () => boolean, ms = 10_000) { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) throw new Error('timed out'); await Bun.sleep(25); } }
+
+test('all shards green: exit 0, one database and one log per shard, totals summed, extra args passed on', () => {
+  const f = fixture(PASS), r = run([...argv(f), '--', '--maxWorkers=2']);
+  expect(r.code).toBe(0); expect(r.res.ok).toBe(true); expect(r.res.shards).toHaveLength(4);
+  expect(r.res.total).toEqual({ files: { passed: 12, failed: 0, skipped: 0 }, tests: { passed: 160, failed: 0, skipped: 8 } });
+  expect(r.res.failing_files).toEqual([]); expect(Number.isInteger(r.res.wall_seconds)).toBe(true);
+  for (let i = 1; i <= 4; i++) {
+    expect(fs.readFileSync(path.join(f.dir, `args-${i}`), 'utf8').trim()).toBe(`ab_u1_s${i}of4 ${f.wt} run --shard=${i}/4 --maxWorkers=2`);
+    expect(r.res.shards[i - 1]).toMatchObject({ shard: i, ok: true, exit: 0, db: `ab_u1_s${i}of4`, log: path.join(f.out, `shard-${i}.log`) });
+  }
+  expect(JSON.parse(fs.readFileSync(path.join(f.out, 'result.json'), 'utf8'))).toEqual(r.res);
+  expect(fs.existsSync(path.join(f.out, '.lock'))).toBe(false);
+}, 30_000);
+
+test('the shards really run at the same time', () => {
+  // Every shard waits for all four to have started; one after another they would never finish.
+  const f = fixture(`touch "$D/up-$I"; for _ in $(seq 100); do [ "$(ls "$D" | grep -c '^up-')" = 4 ] && { ${PASS}; exit 0; }; sleep 0.1; done; exit 9`);
+  expect(run(argv(f)).code).toBe(0);
+}, 30_000);
+
+test('one failing shard fails the run and names each failing file once', () => {
+  const f = fixture(`if [ "$I" = 2 ]; then printf ' FAIL  test/a.test.ts > one > two\\n FAIL  test/a.test.ts > one > three\\n FAIL  |unit| src/b "q".test.tsx [ src/b "q".test.tsx ]\\n Test Files  2 failed | 1 passed (3)\\n      Tests  2 failed | 5 passed (7)\\n'; exit 1; fi\n${PASS}`);
+  const r = run(argv(f));
+  expect(r.code).toBe(1); expect(r.res.ok).toBe(false);
+  expect(r.res.shards.map((s: any) => s.ok)).toEqual([true, false, true, true]);
+  expect(r.res.shards[1]).toMatchObject({ exit: 1, reason: 'exit 1', files: { passed: 1, failed: 2 }, tests: { failed: 2 } });
+  expect(r.res.failing_files).toEqual(['test/a.test.ts', 'src/b "q".test.tsx']); expect(r.res.failing_files_complete).toBe(true);
+}, 30_000);
+
+const RED: Record<string, [string, string]> = {
+  'a shard that ran no test file': [`printf ' Test Files  2 skipped (2)\\n      Tests  9 skipped (9)\\n'`, 'ran no test file'],
+  'a shard with no summary at all': [`echo 'all good, trust me'`, 'no readable test summary'],
+  'a garbled summary': [`printf ' Test Files  lots passed (3)\\n      Tests  40 passed (40)\\n'`, 'no readable test summary'],
+  'a summary cut off before the test counts': [`printf ' Test Files  3 passed (3)\\n'`, 'no readable test summary'],
+  'exit 0 over a summary with failures': [`printf ' FAIL  test/z.test.ts > x\\n Test Files  1 failed | 2 passed (3)\\n      Tests  1 failed (1)\\n'`, 'summary reports failures'],
+};
+for (const [name, [body, reason]] of Object.entries(RED)) test(`fails although every shard exits 0: ${name}`, () => {
+  const f = fixture(`if [ "$I" = 3 ]; then ${body}; exit 0; fi\n${PASS}`), r = run(argv(f));
+  expect(r.code).toBe(1); expect(r.res.ok).toBe(false);
+  expect(r.res.shards[2]).toMatchObject({ ok: false, exit: 0, reason });
+}, 30_000);
+
+test('failures it cannot name are reported as an incomplete list', () => {
+  const f = fixture(`if [ "$I" = 1 ]; then echo 'database could not be created'; exit 3; fi\n${PASS}`), r = run(argv(f));
+  expect(r.code).toBe(1); expect(r.res.failing_files).toEqual([]); expect(r.res.failing_files_complete).toBe(false);
+}, 30_000);
+
+test('database names stay within 50 bytes, distinct per shard and per long prefix; bad arguments start nothing', () => {
+  const f = fixture(PASS), long = 'ab_' + 'x'.repeat(70);
+  const names = [`${long}1`, `${long}2`].flatMap(p => run(argv(f, '2', p)).res.shards.map((s: any) => s.db));
+  expect(new Set(names).size).toBe(4);
+  for (const n of names) { expect(n).toMatch(/^[a-z0-9_]+$/); expect(n.length).toBeLessThanOrEqual(50); }
+  const g = fixture(PASS);
+  for (const bad of [argv(g, '0'), argv(g, '7'), argv(g, '2.5'), argv(g, '4', 'Ab-u1'), argv(g).slice(0, -2), [...argv(g), '--nope'], ['walk'], argv({ ...g, out: 'rel/out' })]) expect(run(bad).code).toBe(2);
+  expect(fs.readdirSync(g.dir).filter(n => n.startsWith('args-'))).toEqual([]);
+}, 30_000);
+
+test('a second run on the same output dir is refused while the first is alive; a dead lock is taken over', () => {
+  const f = fixture(PASS); fs.mkdirSync(path.join(f.out, '.lock'), { recursive: true });
+  fs.writeFileSync(path.join(f.out, '.lock/pid'), String(process.pid));
+  const r = run(argv(f)); expect(r.code).toBe(2); expect(r.err).toContain('another run holds');
+  expect(fs.existsSync(path.join(f.dir, 'args-1'))).toBe(false); expect(fs.existsSync(path.join(f.out, '.lock/pid'))).toBe(true);
+  const dead = spawnSync('true', [], { timeout: 5000 }).pid!;
+  fs.writeFileSync(path.join(f.out, '.lock/pid'), String(dead)); expect(run(argv(f)).code).toBe(0);
+}, 30_000);
+
+for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]] as const) test(`${signal} stops the shards' whole process groups and nothing else`, async () => {
+  // The runner's own child is what a signal to the runner alone would leave behind.
+  // Each process reports the signal it received: a KILL at the end of the grace would not leave a mark.
+  const name = signal.slice(3);
+  const f = fixture(`mark() { echo ${name} > "$D/$1-$I"; exit 1; }
+    ( trap 'mark got-child' ${name}; echo ready > "$D/up-$I"; while :; do sleep 0.1; done ) & echo $! > "$D/child-$I"
+    trap 'mark got-runner' ${name}; echo $$ > "$D/pid-$I"; wait`);
+  const other = spawn('sleep', ['300'], { stdio: 'ignore' }), p = spawn(helper, argv(f, '2'), { stdio: ['ignore', 'pipe', 'ignore'] });
+  let out = ''; p.stdout.on('data', d => { out += d; }); const exited = new Promise<number | null>(r => p.on('close', c => r(c)));
+  try {
+    const files = ['child-1', 'child-2', 'pid-1', 'pid-2'].map(n => path.join(f.dir, n)), ups = ['up-1', 'up-2'].map(n => path.join(f.dir, n));
+    await until(() => [...files, ...ups].every(n => fs.existsSync(n) && fs.readFileSync(n, 'utf8').trim() !== ''));
+    const pids = files.map(n => Number(fs.readFileSync(n, 'utf8')));
+    process.kill(p.pid!, signal);
+    expect(await exited).toBe(code);
+    await until(() => pids.every(x => !alive(x)), 5000);
+    // A background child of a non-interactive shell starts with INT ignored; the closing KILL is what ends it.
+    for (const who of ['got-runner-1', 'got-runner-2', ...(name === 'TERM' ? ['got-child-1', 'got-child-2'] : [])]) expect([who, fs.existsSync(path.join(f.dir, who))]).toEqual([who, true]);
+    expect(JSON.parse(out)).toMatchObject({ ok: false, interrupted: name });
+    expect(alive(other.pid!)).toBe(true); expect(fs.existsSync(path.join(f.out, '.lock'))).toBe(false);
+  } finally { other.kill('SIGKILL'); if (p.exitCode === null) p.kill('SIGKILL'); }
+}, 40_000);

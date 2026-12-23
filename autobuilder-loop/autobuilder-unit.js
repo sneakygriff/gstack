@@ -87,6 +87,9 @@ export const meta = {
 //                      Seat C / Docker / mutation results at the same SHA replay from cache (still valid).
 //   deltaKnown         known context for delta reviews
 //   privtest           private test-DB helper command: "<privtest> <db> <worktree> reset|run <files>"
+//   suiteShards        whole number 1-6: parallel shards of the one full-suite run at Integrate (bin/gstack-suite-shards,
+//                      one private database per shard). Used only with privtest; without it the project's own full-suite
+//                      command runs once, unsharded                                default 4
 //   liteLocCap         LITE production-LOC cap                                     default 400
 //   acceptDegraded     operator record accepting a DEGRADED gate (needed before /ship on DEGRADED). It is also the
 //                      step-0 policy answer "ordinary gates may close DEGRADED on a cooling Codex lane": without it an
@@ -169,6 +172,7 @@ const SK = '~/.claude/skills/gstack'
 const TRAILER = 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>'
 const PR_FOOTER = '🤖 Generated with [Claude Code](https://claude.com/claude-code)'
 const DB = `ab_${U}`
+const SHARDS = has(A.suiteShards) ? Number(A.suiteShards) : 4 // validated in argProblem
 
 // retro-2026-10-19 item 3: Docker trigger globs (operator to confirm)
 const DEFAULT_DOCKER_GLOBS = ['**/docker-compose*.y*ml', '**/compose*.y*ml', '**/Dockerfile*', '**/.env*', '**/env.{ts,mjs,js}', '**/env/**', '**/migrations/**', '**/*.sql', '**/prisma/schema.prisma', '**/app/**/route.*', '**/app/**/page.*', '**/app/**/layout.*', '**/pages/**', '**/api/**', '**/middleware.*']
@@ -280,6 +284,27 @@ const synChain = first => uniq([first].concat(SYN_CHAIN))
 
 // ---------- shared prompt fragments -------------------------------------------------------------------
 const PRIV = (db, wt) => opt(A.privtest, p => ` DB-backed tests run on a private database via ${p} ${db} ${wt} reset|run <files> (each file single-quoted; your own database; never another agent's).`)
+// The unit's ONE full-suite run (Integrate). Its result comes back in the suite_* fields, which suiteGap() checks.
+function suiteText() {
+  const dir = `${RUN}/attempts/${U}-suite`
+  const run = has(A.privtest)
+    ? `the FULL test suite exactly once, sharded on private databases: ODIR=${dir}/$(date -u +%Y%m%dT%H%M%SZ)-$$; ${SK}/bin/gstack-suite-shards run --runner ${A.privtest} --db-prefix ${DB}_full --worktree ${LANE} --shards ${SHARDS} --out "$ODIR". It can outlast one Bash call: start it once in the background, then poll for "$ODIR/result.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. result.json is one JSON object; only ok:true is a pass, and failing_files_complete:false means a failure without a file name: read that shard's log, and a failure you cannot name is RED`
+    : `the FULL test suite exactly once, with the project's own full-suite command`
+  const again = has(A.privtest) ? `${A.privtest} ${DB}_rerun ${LANE} run <the failed files, each single-quoted>` : 'the project\'s test runner on the failed files'
+  return `${run}. Record it in checks[] as "full suite" and set suite_exit to its exit code. If it fails: re-run ONLY the failed files (${again}), never the whole suite, record that as "full suite: failed files again", list every failed file in suite_failing and report both results in notes. A failed file that passes alone goes in suite_flaky and is named FLAKY in notes; it still makes the unit RED when this unit's diff touches that test or the code it covers. A failure counts as pre-existing only with proof: run ONLY those files at ${BASE} in a detached worktree (${GL} worktree add --run-dir ${RUN} --task ${safe(`${U}-suite-base`)} --base ${BASE} --detach --repo ${REPO}; worktree rm it afterwards) and list the ones that fail there too in suite_preexisting, with the command and result in checks[] as "at base: <file>". Every other failed file is RED.`
+}
+// '' when the reported full-suite run supports GREEN, else the reason it does not (fail closed)
+function suiteGap(r) {
+  if (!Number.isInteger(r.suite_exit)) return 'the envelope records no full-suite run (suite_exit)'
+  const failing = arr(r.suite_failing), flaky = arr(r.suite_flaky), old = arr(r.suite_preexisting)
+  if (r.suite_exit === 0 && !failing.length) return ''
+  if (!failing.length) return `the full suite exited ${r.suite_exit} and no failing file is named`
+  const open = failing.filter(f => !flaky.includes(f) && !old.includes(f))
+  if (open.length) return `unexplained full-suite failure(s): ${showPaths(open)}`
+  const own = failing.filter(f => !old.includes(f) && arr(r.files).includes(f))
+  if (own.length) return `flaky test file(s) this unit changed: ${showPaths(own)}`
+  return ''
+}
 const CONC = 'Multi-connection / concurrency suites the briefs name run 5x; one flake is a failure.'
 const EDIT_NOTE = 'File edits: make every edit through Bash (python3 or a heredoc) inside your worktree; a session hook may block the Write/Edit tools for sibling worktrees.' // retro-2026-10-19 item 10(a)
 const SEV = 'Severities: [P1] = ship-blocker (wrong behaviour, data loss, security, a spec violation, a test that cannot fail for the thing it claims to guard); [P2] = lower. Each finding: severity, file:line, one-sentence defect, concrete failure scenario, suggested fix. CHANGELOG and docs prose is never [P1].'
@@ -365,7 +390,7 @@ const CHECKS = { type: 'array', items: { type: 'object', properties: { name: STR
 const ENV = { type: 'object', properties: { status: STR, head: STR, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
-const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
+const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, suite_exit: { type: 'integer' }, suite_failing: STRS, suite_flaky: STRS, suite_preexisting: STRS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR }, required: ['name', 'command'] } }
 const FIX_ITEM = { type: 'object', properties: { owner: { type: 'string', enum: OWNERS }, item: STR, severity: { type: 'string', enum: ['P1', 'P2'] }, mutants: STRS, files: STRS, checks: NAMED }, required: ['owner', 'item', 'severity', 'checks'] }
@@ -479,7 +504,8 @@ const ID_MAP_KEYS = new Set(['prs']) // objects keyed by a unit directory (safe(
 const ID_MAPKEY_RE = /^[A-Za-z0-9._-]{1,60}$/
 // OUTPUT (ids=true): a repo-path list under a path key shows a credential-shaped path as <path:ID> (round 23: never the
 // scrubbed config/<token>.ts form, which still names its structure)
-const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'])
+const SUITE_PATHS = ['suite_failing', 'suite_flaky', 'suite_preexisting']
+const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'].concat(SUITE_PATHS))
 function scrubDeep(x, seen = new WeakSet(), ids = false, key = '') {
   if (ids && OUT_PATH_KEYS.has(key) && Array.isArray(x)) x = x.map(v => typeof v === 'string' && pathSecret(v) ? `<path:${pathId(v)}>` : v)
   if (typeof x === 'string') return ids && ID_KEYS.has(key) && ID_VAL_RE.test(x) ? x : scrubText(x)
@@ -503,7 +529,7 @@ const strictSchema = s => s === IDL || s === LINE || s === PUSHR
 // scrubber would rewrite config/sk-<...>.ts or a user:pass@host-shaped path before the classifier sees it); like strict-
 // schema data they are kept verbatim and validated against PATH_OK by the consumer, which BLOCKs on a failure
 // (invalid_path:<field>, the value never echoed). Every other field of these envelopes is scrubbed as usual.
-const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files']]])
+const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files'].concat(SUITE_PATHS)]])
 // Logical requests include Workflow replay: these are NOT billable-call or token counters.
 // Only string lengths/counts persist. No prompts, reports, paths or provider credentials.
 const measurement = { version: 1, logical_dispatches: 0, prompt_chars: 0, response_chars: 0, null_results: 0, thrown_calls: 0, by_model: {}, by_phase: {} }
@@ -1873,14 +1899,17 @@ async function unitFlow() {
   enter('Integrate')
   await writeState('Integrate')
   // retro-2026-10-19 item 6: SHIP_METER on production LOC, the skill's step-f meter (METER) + the R7 linear rule (LINEAR)
-  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test${PRIV(DB, LANE)} ${CONC} ${flow === 'LITE' ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any; the FULL suite once (shards on fresh databases if needed).'} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
+  const needsSuite = flow !== 'LITE'
+  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test${PRIV(DB, LANE)} ${CONC} ${!needsSuite ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any. Then run ' + suiteText()} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
   const ic = await callChain(`integrate ${UNIT}`, ['claude-opus-5-6', 'claude-opus-4-8'], intP, { label: `integrate ${UNIT}`, phase: 'Integrate', effort: 'high', schema: INT })
   const integ = ic.r
   if (!integ) return finish({ stopped: `BLOCKED: integration agent failed (${ic.class})`, failure_class: ic.class, refresh, built })
   if (integ.status !== 'GREEN') return finish({ stopped: 'integration RED', refresh, built, integ })
   if (!Number.isFinite(Number(integ.prod_loc)) || !Number.isFinite(Number(integ.test_loc)) || Number(integ.prod_loc) < 0 || Number(integ.test_loc) < 0 || !Array.isArray(integ.files) || typeof integ.linear !== 'boolean') return finish({ stopped: 'SHIP_METER STOP: the integration envelope lacks a meter reading, the file list or the linear flag (fail closed)', refresh, built, integ })
-  const ib = badPaths(integ, ['files'], 'integration file list')
+  const ib = badPaths(integ, ['files'].concat(SUITE_PATHS), 'integration file list')
   if (ib) return finish({ stopped: `BLOCKED: ${ib}`, refresh, built, failure_class: 'error' })
+  const sg = needsSuite ? suiteGap(integ) : ''
+  if (sg) return finish({ stopped: `integration RED: ${sg}`, refresh, built, integ })
   if (meterStop) integ.meter_stop = meterStop
   const prod = Number(integ.prod_loc), test = Number(integ.test_loc)
   integ.loc = prod + test
@@ -1995,6 +2024,7 @@ function argProblem() {
   if (!ID_TOKEN.test(String(A.unit))) return `unit must be a plain id (letters, digits, . _ -)`
   if (FLOW_REQ === 'PATCH' && !/^[1-9][0-9]{0,8}$/.test(String(A.prNumber))) return `prNumber must be a positive integer`
   for (const k of ['gateAttempt', 'shipAttempt', 'maxRounds', 'extraFixRound', 'liteLocCap']) if (has(A[k]) && !/^[0-9]{1,6}$/.test(String(A[k]))) return `${k} must be a small non-negative integer`
+  if (has(A.suiteShards) && !/^[1-6]$/.test(String(A.suiteShards))) return `suiteShards must be a whole number from 1 to 6`
   if (has(A.privtest) && !SAFE_PATH.test(String(A.privtest))) return `privtest must be an absolute command path`
   for (const k of ['synModel', 'deltaModel', 'shipModel', 'seatCModel', 'seatXModel']) if (has(A[k]) && !MODEL_TOKEN.test(String(A[k]))) return `${k} must be a plain model id`
   for (const k of ['synModel', 'deltaModel', 'seatCModel']) if (has(A[k]) && !ORCH_MODELS.includes(A[k])) return `${k} must be one of ${ORCH_MODELS.join(', ')}`

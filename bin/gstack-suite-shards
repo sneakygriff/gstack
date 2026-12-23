@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# gstack-suite-shards: run one project's full test suite as N parallel shards, each on its own
+# private database, and report one machine-readable result.
+#
+# Usage:
+#   gstack-suite-shards run --runner <privtest path> --db-prefix <[a-z0-9_]+> --worktree <dir>
+#                           --shards <1-6> --out <absolute dir> [-- <extra runner args>]
+#
+# The runner is the project's private-database test runner, called once per shard as
+#   <runner> <db> <worktree> run --shard=<i>/<N> [extra args]
+# <db> is <prefix>_s<i>of<N>, deterministic, at most 50 bytes (a longer prefix is cut and hashed),
+# so a runner that adds its own short prefix still fits PostgreSQL's 63-byte limit.
+#
+# Output: one JSON line on stdout, also written to <out>/result.json; logs in <out>/shard-<i>.log.
+# Exit: 0 only when every shard exited 0 AND reports at least one test file that ran and none that
+# failed. 1 = a shard failed, ran nothing or printed no readable summary. 2 = bad arguments, or a
+# run on the same --out is still alive. 130/143 = interrupted; INT/TERM go to the process groups of
+# the shards this run started and to nothing else.
+set -u
+export LC_ALL=C
+
+ss_die() { printf 'gstack-suite-shards: %s\n' "$1" >&2; exit 2; }
+ss_usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+
+case "${1:-}" in
+  run) shift ;;
+  -h|--help) ss_usage; exit 0 ;;
+  *) ss_usage >&2; exit 2 ;;
+esac
+
+RUNNER=""; PREFIX=""; WT=""; N=""; OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --) shift; break ;;
+    --runner|--db-prefix|--worktree|--shards|--out)
+      [ $# -ge 2 ] || ss_die "$1 needs a value"
+      case "$1" in
+        --runner) RUNNER="$2" ;; --db-prefix) PREFIX="$2" ;; --worktree) WT="$2" ;;
+        --shards) N="$2" ;; --out) OUT="$2" ;;
+      esac
+      shift 2 ;;
+    *) ss_die "unknown argument: $1" ;;
+  esac
+done
+[ -f "$RUNNER" ] && [ -x "$RUNNER" ] || ss_die "--runner must be an executable file"
+# Refused, not rewritten: two different prefixes must never end up on one database.
+[[ "$PREFIX" =~ ^[a-z0-9_]+$ ]] || ss_die "--db-prefix must match [a-z0-9_]+"
+[ -d "$WT" ] || ss_die "--worktree is not a directory"
+[[ "$N" =~ ^[1-6]$ ]] || ss_die "--shards must be a whole number from 1 to 6"
+case "$OUT" in /*) ;; *) ss_die "--out must be an absolute path" ;; esac
+mkdir -p "$OUT" || ss_die "cannot create --out"
+
+# A second run would drop the databases the first one is using.
+if ! mkdir "$OUT/.lock" 2>/dev/null; then
+  ss_pid="$(cat "$OUT/.lock/pid" 2>/dev/null || true)"
+  if [ -z "$ss_pid" ] || kill -0 "$ss_pid" 2>/dev/null; then
+    ss_die "another run holds $OUT/.lock (pid ${ss_pid:-unknown}); wait for it, or use a new --out and --db-prefix"
+  fi
+fi
+printf '%s\n' "$$" > "$OUT/.lock/pid" || ss_die "cannot write the lock"
+trap 'rm -f "$OUT/.lock/pid"; rmdir "$OUT/.lock" 2>/dev/null' EXIT
+rm -f "$OUT/result.json" "$OUT"/shard-[1-6].log
+
+ss_db() { # <i>
+  local suffix="_s${1}of${N}" max p="$PREFIX" sum
+  max=$((50 - ${#suffix}))
+  if [ ${#p} -gt "$max" ]; then
+    sum="$(printf '%010u' "$(printf '%s' "$p" | cksum | cut -d' ' -f1)")"
+    p="${p:0:$((max - ${#sum} - 1))}_${sum}"
+  fi
+  printf '%s%s' "$p" "$suffix"
+}
+
+# Job control gives every shard its own process group, so a signal reaches the runner's children
+# (the test workers) and never a process this run did not start.
+set -m
+PIDS=(); CODES=(); STOPPED=""
+ss_forward() { # <signal> <exit code>
+  STOPPED="$1"; STOP_CODE="$2"
+  local i
+  for ((i = 1; i <= N; i++)); do
+    [ -z "${PIDS[$i]:-}" ] || [ -n "${CODES[$i]:-}" ] || kill -s "$1" -- "-${PIDS[$i]}" 2>/dev/null
+  done
+}
+trap 'ss_forward TERM 143' TERM
+trap 'ss_forward INT 130' INT
+
+START=$(date +%s)
+i=1
+while [ "$i" -le "$N" ]; do
+  [ -z "$STOPPED" ] || break
+  "$RUNNER" "$(ss_db "$i")" "$WT" run "--shard=$i/$N" "$@" > "$OUT/shard-$i.log" 2>&1 < /dev/null &
+  PIDS[$i]=$!
+  i=$((i + 1))
+done
+# A signal that landed between a launch and its bookkeeping reaches that shard here.
+[ -z "$STOPPED" ] || ss_forward "$STOPPED" "$STOP_CODE"
+
+i=1; g=0
+while [ "$i" -le "$N" ]; do
+  if [ -z "${PIDS[$i]:-}" ]; then CODES[$i]=-1; i=$((i + 1)); continue; fi
+  if [ -n "$STOPPED" ]; then
+    # One 10 s grace, shared by all shards, for the runners' own cleanup (a background child of a
+    # non-interactive shell ignores INT), then KILL what is left of this shard's group.
+    while [ "$g" -lt 50 ] && kill -0 -- "-${PIDS[$i]}" 2>/dev/null; do sleep 0.2; g=$((g + 1)); done
+    kill -s KILL -- "-${PIDS[$i]}" 2>/dev/null
+  fi
+  before="$STOPPED"
+  wait "${PIDS[$i]}" 2>/dev/null; code=$?
+  # A trapped signal makes `wait` return early: go round again for the same shard.
+  [ "$before" = "$STOPPED" ] || continue
+  CODES[$i]=$code
+  i=$((i + 1))
+done
+WALL=$(( $(date +%s) - START ))
+
+# Read each log: the LAST summary counts, colours stripped. Tab-separated, one shard per line.
+i=1
+while [ "$i" -le "$N" ]; do
+  log="$OUT/shard-$i.log"; [ -f "$log" ] || : > "$log"
+  printf 'S\t%s\t%s\t%s\t%s\n' "$i" "$(ss_db "$i")" "${CODES[$i]}" "$log"
+  sed $'s/\033\\[[0-9;:?]*[A-Za-z]//g; s/\r$//; s/\t/ /g' "$log" | awk '
+    function counts(s,   n, parts, k, a) {
+      p = f = o = 0; bad = 0; sub(/ *\([0-9]+\) *$/, "", s); n = split(s, parts, / *\| */)
+      for (k = 1; k <= n; k++) {
+        if (parts[k] !~ /^ *[0-9]+ (passed|failed|skipped|todo|expected fail) *$/) { bad = 1; return }
+        split(parts[k], a, " "); if (a[2] == "passed") p += a[1]; else if (a[2] == "failed") f += a[1]; else o += a[1]
+      }
+    }
+    /^ *Test Files  / { s = $0; sub(/^ *Test Files +/, "", s); counts(s); files = bad ? "" : p "\t" f "\t" o; tests = "" }
+    /^ *Tests  / { s = $0; sub(/^ *Tests +/, "", s); if (s ~ /^no tests *$/) tests = "0\t0\t0"; else { counts(s); tests = bad ? "" : p "\t" f "\t" o } }
+    /^ *FAIL  / {
+      s = $0; sub(/^ *FAIL +/, "", s); sub(/^\|[^|]*\| +/, "", s); sub(/ > .*$/, "", s); sub(/ +\[ .*$/, "", s); sub(/ +$/, "", s)
+      if (s != "" && !(s in seen)) { seen[s] = 1; print "F\t" s }
+    }
+    END { print "C\t" ((files != "" && tests != "") ? files "\t" tests : "none") }'
+  i=$((i + 1))
+done | awk -F'\t' -v wall="$WALL" -v stopped="$STOPPED" '
+  function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/[\001-\037]/, "?", s); return "\"" s "\"" }
+  function obj(a, b, c) { return "{\"passed\":" a ",\"failed\":" b ",\"skipped\":" c "}" }
+  $1 == "S" { id = $2; db = $3; code = $4; log_ = $5; named = 0 }
+  $1 == "F" { named++; if (!($2 in seen)) { seen[$2] = 1; fl = fl (fl == "" ? "" : ",") q($2) } }
+  $1 == "C" {
+    n++; why = ""; have = ($2 != "none")
+    if (have) { for (k = 2; k <= 7; k++) t[k] += $k }
+    if (code == -1) why = "not started"
+    else if (code != 0) why = "exit " code
+    else if (!have) why = "no readable test summary"
+    else if ($2 + $3 < 1) why = "ran no test file"
+    else if ($3 > 0 || $6 > 0) why = "summary reports failures"
+    if (why != "") allbad = 1
+    if (have ? named < $3 : code != 0) partial = 1
+    sh = sh (sh == "" ? "" : ",") "{\"shard\":" id ",\"ok\":" (why == "" ? "true" : "false") ",\"exit\":" code ",\"reason\":" q(why) \
+      ",\"db\":" q(db) ",\"files\":" (have ? obj($2, $3, $4) : "null") ",\"tests\":" (have ? obj($5, $6, $7) : "null") ",\"log\":" q(log_) "}"
+  }
+  END {
+    ok = (n > 0 && !allbad && stopped == "")
+    print "{\"ok\":" (ok ? "true" : "false") ",\"shards\":[" sh "],\"total\":{\"files\":" obj(t[2] + 0, t[3] + 0, t[4] + 0) ",\"tests\":" obj(t[5] + 0, t[6] + 0, t[7] + 0) "}" \
+      ",\"failing_files\":[" fl "],\"failing_files_complete\":" (partial ? "false" : "true") ",\"interrupted\":" q(stopped) ",\"wall_seconds\":" wall "}"
+  }' > "$OUT/result.json.tmp" && mv "$OUT/result.json.tmp" "$OUT/result.json" || { echo 'gstack-suite-shards: could not write the result' >&2; exit 1; }
+cat "$OUT/result.json"
+[ -z "$STOPPED" ] || exit "$STOP_CODE"
+case "$(cat "$OUT/result.json")" in '{"ok":true,'*) exit 0 ;; *) exit 1 ;; esac
