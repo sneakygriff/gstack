@@ -66,6 +66,19 @@ for (const [name, [body, reason]] of Object.entries(RED)) test(`fails although e
   const f = fixture(`if [ "$I" = 3 ]; then ${body}; exit 0; fi\n${PASS}`), r = run(argv(f));
   expect(r.code).toBe(1); expect(r.res.ok).toBe(false);
   expect(r.res.shards[2]).toMatchObject({ ok: false, exit: 0, reason });
+  expect(r.res.failing_files_complete).toBe(reason === 'summary reports failures'); // only that one names its file
+}, 30_000);
+
+// A red shard whose summary does not account for the failure must never look fully explained.
+const LOOSE: Record<string, string> = {
+  'a crash after a green summary': `${PASS}; exit 1`,
+  'an unhandled error next to a named failure': `printf ' FAIL  test/a.test.ts > x\\n Test Files  1 failed | 2 passed (3)\\n      Tests  1 failed | 9 passed (10)\\n     Errors  1 error\\n'; exit 1`,
+  'fewer names than failed files': `printf ' FAIL  test/a.test.ts > x\\n Test Files  2 failed | 2 passed (4)\\n      Tests  2 failed | 9 passed (11)\\n'; exit 1`,
+};
+for (const [name, body] of Object.entries(LOOSE)) test(`the failing list is incomplete: ${name}`, () => {
+  const f = fixture(`if [ "$I" = 2 ]; then ${body}; fi\n${PASS}`), r = run(argv(f));
+  expect(r.code).toBe(1); expect(r.res.shards[1]).toMatchObject({ ok: false, exit: 1 });
+  expect(r.res.failing_files_complete).toBe(false);
 }, 30_000);
 
 test('failures it cannot name are reported as an incomplete list', () => {

@@ -288,10 +288,10 @@ const PRIV = (db, wt) => opt(A.privtest, p => ` DB-backed tests run on a private
 function suiteText() {
   const dir = `${RUN}/attempts/${U}-suite`
   const run = has(A.privtest)
-    ? `the FULL test suite exactly once, sharded on private databases: ODIR=${dir}/$(date -u +%Y%m%dT%H%M%SZ)-$$; ${SK}/bin/gstack-suite-shards run --runner ${A.privtest} --db-prefix ${DB}_full --worktree ${LANE} --shards ${SHARDS} --out "$ODIR". It can outlast one Bash call: start it once in the background, then poll for "$ODIR/result.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. result.json is one JSON object; only ok:true is a pass, and failing_files_complete:false means a failure without a file name: read that shard's log, and a failure you cannot name is RED`
-    : `the FULL test suite exactly once, with the project's own full-suite command`
+    ? `the FULL test suite exactly once, sharded on private databases: ODIR=${dir}/$(date -u +%Y%m%dT%H%M%SZ)-$$; ${SK}/bin/gstack-suite-shards run --runner ${A.privtest} --db-prefix ${DB}_full --worktree ${LANE} --shards ${SHARDS} --out "$ODIR". It can outlast one Bash call: start it once in the background, then poll for "$ODIR/result.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. result.json is one JSON object; only ok:true is a pass. suite_failing_complete = its failing_files_complete, copied as it is: false means something failed without naming a file (a crash, a hook, an unhandled error), which is RED`
+    : `the FULL test suite exactly once, with the project's own full-suite command. suite_failing_complete = true only when the output attributes every failure to a file you list (a crash, a hook failure or an unhandled error outside a file = false, which is RED)`
   const again = has(A.privtest) ? `${A.privtest} ${DB}_rerun ${LANE} run <the failed files, each single-quoted>` : 'the project\'s test runner on the failed files'
-  return `${run}. Record it in checks[] as "full suite" and set suite_exit to its exit code. If it fails: re-run ONLY the failed files (${again}), never the whole suite, record that as "full suite: failed files again", list every failed file in suite_failing and report both results in notes. A failed file that passes alone goes in suite_flaky and is named FLAKY in notes; it still makes the unit RED when this unit's diff touches that test or the code it covers. A failure counts as pre-existing only with proof: run ONLY those files at ${BASE} in a detached worktree (${GL} worktree add --run-dir ${RUN} --task ${safe(`${U}-suite-base`)} --base ${BASE} --detach --repo ${REPO}; worktree rm it afterwards) and list the ones that fail there too in suite_preexisting, with the command and result in checks[] as "at base: <file>". Every other failed file is RED.`
+  return `${run}. Run it last, on the committed HEAD with a clean tree. Record it in checks[] as "full suite" and set suite_exit to its exit code. If it fails: re-run ONLY the failed files (${again}), one command per file and never the whole suite, record each in checks[] as exactly "alone: <file>", list every failed file in suite_failing (repo-relative path) and report both results in notes. A failed file that passes alone goes in suite_flaky and is named FLAKY in notes; it still makes the unit RED when this unit's diff touches that test or the code it covers. A failure counts as pre-existing only with proof, and never for a file this unit changed: for each such file record in checks[] exactly "in base: <file>" (git -C ${LANE} cat-file -e '${BASE}:<file>') and exactly "at base: <file>", that file run on its own at ${BASE} in a detached worktree (${GL} worktree add --run-dir ${RUN} --task ${safe(`${U}-suite-base`)} --base ${BASE} --detach --repo ${REPO}; worktree rm it afterwards) and list it in suite_preexisting only when it exists there and fails there too. Every other failed file is RED.`
 }
 // '' when the reported full-suite run supports GREEN, else the reason it does not (fail closed)
 function suiteGap(r) {
@@ -299,11 +299,13 @@ function suiteGap(r) {
   const failing = arr(r.suite_failing), flaky = arr(r.suite_flaky), old = arr(r.suite_preexisting)
   if (r.suite_exit === 0 && !failing.length) return ''
   if (!failing.length) return `the full suite exited ${r.suite_exit} and no failing file is named`
-  const open = failing.filter(f => !flaky.includes(f) && !old.includes(f))
-  if (open.length) return `unexplained full-suite failure(s): ${showPaths(open)}`
-  const own = failing.filter(f => !old.includes(f) && arr(r.files).includes(f))
-  if (own.length) return `flaky test file(s) this unit changed: ${showPaths(own)}`
-  return ''
+  if (r.suite_failing_complete !== true) return 'the list of full-suite failures is not confirmed complete (suite_failing_complete)'
+  const own = failing.filter(f => arr(r.files).includes(f))
+  if (own.length) return `failed test file(s) this unit changed: ${showPaths(own)}`
+  // the excuses need their evidence: at least one check of exactly this name, and every one with the expected result
+  const ran = (name, ok) => { const cs = arr(r.checks).filter(c => c && c.name === name); return cs.length > 0 && cs.every(c => Number.isInteger(c.exit_code) && (c.exit_code === 0) === ok) }
+  const open = failing.filter(f => !(flaky.includes(f) && ran(`alone: ${f}`, true)) && !(old.includes(f) && ran(`in base: ${f}`, true) && ran(`at base: ${f}`, false)))
+  return open.length ? `full-suite failure(s) without an explanation and its evidence: ${showPaths(open)}` : ''
 }
 const CONC = 'Multi-connection / concurrency suites the briefs name run 5x; one flake is a failure.'
 const EDIT_NOTE = 'File edits: make every edit through Bash (python3 or a heredoc) inside your worktree; a session hook may block the Write/Edit tools for sibling worktrees.' // retro-2026-10-19 item 10(a)
@@ -390,7 +392,9 @@ const CHECKS = { type: 'array', items: { type: 'object', properties: { name: STR
 const ENV = { type: 'object', properties: { status: STR, head: STR, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
-const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, suite_exit: { type: 'integer' }, suite_failing: STRS, suite_flaky: STRS, suite_preexisting: STRS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
+const SUITE_PROPS = { suite_exit: { type: 'integer' }, suite_failing: STRS, suite_failing_complete: { type: 'boolean' }, suite_flaky: STRS, suite_preexisting: STRS }
+const SUITE = { type: 'object', properties: Object.assign({ start_head: STR, head: STR, clean: { type: 'boolean' }, files: STRS, checks: CHECKS, notes: STR }, SUITE_PROPS), required: ['start_head', 'head', 'clean', 'files', 'checks', 'suite_exit'] }
+const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, ...SUITE_PROPS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR }, required: ['name', 'command'] } }
 const FIX_ITEM = { type: 'object', properties: { owner: { type: 'string', enum: OWNERS }, item: STR, severity: { type: 'string', enum: ['P1', 'P2'] }, mutants: STRS, files: STRS, checks: NAMED }, required: ['owner', 'item', 'severity', 'checks'] }
@@ -529,7 +533,7 @@ const strictSchema = s => s === IDL || s === LINE || s === PUSHR
 // scrubber would rewrite config/sk-<...>.ts or a user:pass@host-shaped path before the classifier sees it); like strict-
 // schema data they are kept verbatim and validated against PATH_OK by the consumer, which BLOCKs on a failure
 // (invalid_path:<field>, the value never echoed). Every other field of these envelopes is scrubbed as usual.
-const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files'].concat(SUITE_PATHS)]])
+const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files'].concat(SUITE_PATHS)], [SUITE, ['files'].concat(SUITE_PATHS)]])
 // Logical requests include Workflow replay: these are NOT billable-call or token counters.
 // Only string lengths/counts persist. No prompts, reports, paths or provider credentials.
 const measurement = { version: 1, logical_dispatches: 0, prompt_chars: 0, response_chars: 0, null_results: 0, thrown_calls: 0, by_model: {}, by_phase: {} }
@@ -1837,6 +1841,23 @@ ${PRV_SH}`, { label: 'find PR', phase: 'Ship', model: 'haiku', effort: 'low', sc
   return finish({ status: ready.status, stopped: ready.status === 'READY' ? undefined : `CI: ${ready.notes}${ready.checks ? ` (pass ${ready.checks.pass}, fail ${ready.checks.fail}, pending ${ready.checks.pending})` : ''}`, failure_class: ready.failure_class, integ, final: cons, ship: prep.r, ship_delta: shipDelta, factcheck: fc.r, pr, ready, gated_head: gatedHead, pushed_head: pushHead })
 }
 
+// A unit that became FULL after a LITE Integrate has no full-suite run yet: run it now, once, as a pure check of `want`
+// (the gated head after the gate; before the gate, whatever HEAD Integrate left). '' = GREEN, else why the unit stops.
+// It changes nothing: a run that moved HEAD or left the tree dirty is a stop, so nothing ungated can ship.
+async function lateSuite(integ, want) {
+  const label = `full suite ${UNIT}`
+  const p = `Full-suite check of ship-unit ${UNIT} in lane ${LANE} (branch ${BR}); the unit became FULL after its LITE integration, so this run is still missing. Check only: edit nothing, commit nothing, fix nothing; a failure is reported, not repaired. start_head = git -C ${LANE} rev-parse HEAD before the run${want ? ` (it must be ${want}; otherwise run nothing and return what you see)` : ''}. files = git -C ${LANE} diff --name-only ${BASE}...HEAD. Run ${suiteText()} At the end: head = git -C ${LANE} rev-parse HEAD, clean = (git -C ${LANE} status --porcelain prints nothing). Append the result to ${R}/${U}-integration.md. Return the envelope.`
+  const c = await callChain(label, ['claude-opus-5-6', 'claude-opus-4-8'], p, { label, phase: curPhase, effort: 'high', schema: SUITE })
+  const r = c.r
+  if (!r) return `BLOCKED: the full-suite run failed (${c.class})`
+  const bad = badPaths(r, ['files'].concat(SUITE_PATHS), 'full-suite run')
+  if (bad) return `BLOCKED: ${bad}`
+  if (!SHA_RE.test(String(r.start_head || '')) || r.head !== r.start_head || r.clean !== true || (want && r.head !== want)) return `BLOCKED: the full-suite run did not leave the lane exactly as it found it${want ? ` at the gated head ${want}` : ''}`
+  if (!arr(r.files).length) return 'BLOCKED: the full-suite run reports no changed files of the unit'
+  const gap = suiteGap(Object.assign({}, r, { files: uniq(arr(r.files).concat(arr(integ.files))) }))
+  return gap ? `full suite RED: ${gap}` : ''
+}
+
 async function unitFlow() {
   // a critical gate (T3-containing or the FINAL milestone) never runs as LITE, and its gate always runs Docker
   // (the skill: "the FINAL milestone's gate always runs Docker")
@@ -1927,8 +1948,19 @@ async function unitFlow() {
     if (sens.length) upgrade(`sensitive path(s) ${showPaths(sens.slice(0, 5))}`, 0)
   }
 
+  // flow can become FULL after Integrate decided what to run (LOC cap, sensitive path; later a kept [P1] in the gate)
+  let suiteRan = needsSuite
+  if (flow !== 'LITE' && !suiteRan) {
+    const why = await lateSuite(integ, '')
+    if (why) return finish({ stopped: why, refresh, built, integ, failure_class: /^BLOCKED/.test(why) ? 'error' : 'check' })
+    suiteRan = true
+  }
   const g = await gateLoop()
   if (g.stop) return finish(Object.assign({ refresh, built, integ }, g.stop))
+  if (flow !== 'LITE' && !suiteRan) {
+    const why = SHA_RE.test(String(g.gatedSha || '')) ? await lateSuite(integ, g.gatedSha) : 'BLOCKED: no gated head to run the full suite on'
+    if (why) return finish({ stopped: why, refresh, built, integ, final: g.cons, failure_class: /^BLOCKED/.test(why) ? 'error' : 'check', decision: `${UNIT}: the full suite did not pass on the gated head; fix it as a new gated change?` })
+  }
   return shipPhase(g, integ)
 }
 

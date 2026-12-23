@@ -72,8 +72,12 @@ const L1_ONLY = ran => L => (/^build T-C \(l[23]/.test(L) ? { status: 'LANE_UNAV
 const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1 not DONE: ${id}`).test(r.stopped) && r.incidents.some(i => i.class === 'model_below_tier') && !has(c, /^merge wave|^r1 /)
 
 // a full-suite failure the integrator reported while still claiming GREEN: the script, not the claim, decides
-const SUITE = suite => ({ suite: Object.assign({ suite_exit: 1 }, suite), expect: (r, c) => r.status === 'STOPPED' && /^integration RED: /.test(r.stopped) && !has(c, /^r1 /) })
-const SUITE_OK = suite => ({ suite: Object.assign({ suite_exit: 1 }, suite), expect: r => r.status === 'READY' })
+const ck = (name, exit_code) => ({ name, command: 'x', exit_code })
+const SUITE = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: (r, c) => r.status === 'STOPPED' && /^integration RED: /.test(r.stopped) && !has(c, /^r1 /) })
+const SUITE_OK = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: r => r.status === 'READY' })
+const OLD = (atBase, inBase) => ({ suite_failing: ['test/old.test.ts'], suite_preexisting: ['test/old.test.ts'], checks: [ck('in base: test/old.test.ts', inBase), ck('at base: test/old.test.ts', atBase)] })
+const late = c => c.filter(x => /^full suite /.test(x.label))
+const LATE_GATE = result => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: result, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 } })
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
 function makeAgent(sc, calls, ctx) {
   const st = { headN: 1, gated: '' }
@@ -100,6 +104,7 @@ function makeAgent(sc, calls, ctx) {
     if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] }
     if (L.startsWith('merge wave')) return { status: 'GREEN', head: SHA('c') }
     if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], suite_exit: 0, checks: [] , ...sc.suite }
+    if (/^full suite /.test(L)) { const h = (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1] || SHA('c'); return { start_head: h, head: h, clean: true, files: sc.files || ['src/a.ts'], checks: [], suite_exit: 0, ...sc.late } }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
     if (/gate start/.test(L)) { st.headN++; st.gated = SHA(String(st.headN % 10)); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
     if (/seat C/.test(L)) return SEATC_OK
@@ -957,15 +962,39 @@ const scenarios = {
   suiteShardCount: { args: { privtest: '/tools/privtest.sh', suiteShards: 2 }, expect: (r, c) => r.status === 'READY' && / --shards 2 /.test(intPrompt(c)) },
   suiteNoPrivtest: { args: { suiteShards: 3 }, expect: (r, c) => r.status === 'READY' && !c.some(x => /gstack-suite-shards/.test(x.prompt)) && /the FULL test suite exactly once, with the project's own full-suite command/.test(intPrompt(c)) },
   suiteLiteTargeted: { args: LITE1, prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY' && !/FULL test suite/.test(intPrompt(c)) },
-  suiteRerunRule: { expect: (r, c) => ['re-run ONLY the failed files', 'never the whole suite', 'named FLAKY in notes', `run ONLY those files at ${SHA('0')}`].every(t => intPrompt(c).includes(t)) },
+  suiteRerunRule: { expect: (r, c) => ['re-run ONLY the failed files', 'one command per file and never the whole suite', 'named FLAKY in notes', '"at base: <file>"', '"in base: <file>"', '"alone: <file>"', 'suite_failing_complete'].every(t => intPrompt(c).includes(t)) },
   ...Object.fromEntries([0, 7, '2.5', 'four', -1].map(v => [`suiteShardsInvalid_${v}`, { args: { suiteShards: v }, expect: (r, c) => r.status === 'STOPPED' && /suiteShards must be a whole number from 1 to 6/.test(r.stopped) && c.length === 0 }])),
   suiteNotRecorded: SUITE({ suite_exit: undefined }),
-  suiteUnexplained: SUITE({ suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_flaky: ['test/a.test.ts'] }),
+  suiteUnexplained: SUITE({ suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }),
   suiteFailNoFile: SUITE({ suite_exit: 2 }),
   suiteFailZeroExit: SUITE({ suite_exit: 0, suite_failing: ['test/a.test.ts'] }),
-  suiteFlakyOwnFile: Object.assign(SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'] }), { files: ['src/a.ts', 'test/a.test.ts'] }),
-  suiteFlakyElsewhere: SUITE_OK({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'] }),
-  suitePreexisting: SUITE_OK({ suite_failing: ['test/old.test.ts'], suite_preexisting: ['test/old.test.ts'] }),
+  suiteFlakyOwnFile: Object.assign(SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }), { files: ['src/a.ts', 'test/a.test.ts'] }),
+  suiteFlakyElsewhere: SUITE_OK({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }),
+  suiteFlakyNoEvidence: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/b.test.ts', 0)] }),
+  suiteFlakyFailedAlone: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0), ck('alone: test/a.test.ts', 1)] }),
+  suiteListIncomplete: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: false, checks: [ck('alone: test/a.test.ts', 0)] }),
+  suiteListUnconfirmed: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: undefined, checks: [ck('alone: test/a.test.ts', 0)] }),
+  suitePreexisting: SUITE_OK(OLD(1, 0)),
+  suitePreexistingOwnFile: Object.assign(SUITE(OLD(1, 0)), { files: ['src/a.ts', 'test/old.test.ts'] }),
+  suitePreexistingPassesAtBase: SUITE(OLD(0, 0)),
+  suitePreexistingNotInBase: SUITE(OLD(1, 128)),
+  suitePreexistingNoExit: SUITE(OLD(undefined, 0)),
+  suitePreexistingNoRun: SUITE(Object.assign(OLD(1, 0), { checks: [ck('in base: test/old.test.ts', 0)] })),
+  suitePreexistingNoExistence: SUITE(Object.assign(OLD(1, 0), { checks: [ck('at base: test/old.test.ts', 1)] })),
+  suitePreexistingOtherFile: SUITE(Object.assign(OLD(1, 0), { checks: [ck('at base: test/old2.test.ts', 1), ck('in base: test/old2.test.ts', 0)] })),
+  // ---- a LITE unit that becomes FULL after Integrate still gets its one full-suite run ----
+  suiteLateLoc: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY' && r.flow === 'FULL' && late(c).length === 1 && c.indexOf(late(c)[0]) < c.findIndex(x => /^r1 /.test(x.label)) },
+  suiteLateLocMovedHead: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: { head: SHA('9') }, expect: (r, c) => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) && !has(c, /^r1 /) },
+  suiteLateSensitive: { args: LITE1, wt: [], prod: 100, files: ['prisma/schema.prisma'], suite: { suite_exit: undefined }, late: { suite_exit: 1, suite_failing: ['test/a.test.ts'], suite_failing_complete: true }, expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /^r1 /) },
+  suiteLateGate: Object.assign(LATE_GATE({}), { expect: (r, c) => r.status === 'READY' && r.flow === 'FULL' && late(c).length === 1 && /it must be [0-9a-f]{40}/.test(late(c)[0].prompt) && c.indexOf(late(c)[0]) > c.findLastIndex(x => /^r\d+ consolidate/.test(x.label)) }),
+  suiteLateGateRed: Object.assign(LATE_GATE({ suite_exit: 1, suite_failing: ['test/a.test.ts'], suite_failing_complete: true }), { expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /\/ship prepare|^push|ledger/) }),
+  suiteLateGateMovedHead: Object.assign(LATE_GATE({ head: SHA('9') }), { expect: (r, c) => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) && !has(c, /\/ship prepare|ledger/) }),
+  suiteLateGateOtherHead: Object.assign(LATE_GATE({ start_head: SHA('9'), head: SHA('9') }), { expect: r => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) }),
+  suiteLateGateDirty: Object.assign(LATE_GATE({ clean: false }), { expect: r => r.status === 'BLOCKED' && /did not leave the lane/.test(r.stopped) }),
+  suiteLateGateNoFiles: Object.assign(LATE_GATE({ files: [] }), { expect: r => r.status === 'BLOCKED' && /no changed files/.test(r.stopped) }),
+  suiteLateGateDead: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1; if (/^full suite/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && /full-suite run failed/.test(r.stopped) && !has(c, /\/ship prepare/) },
+  suiteNeverTwice: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => r.status === 'READY' && r.flow === 'FULL' && late(c).length === 0 },
+  suiteLiteStaysLite: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, expect: (r, c) => r.status === 'READY' && r.flow === 'LITE' && late(c).length === 0 },
   suiteBadPath: { suite: { suite_exit: 1, suite_failing: ['../x.test.ts'] }, expect: r => r.status === 'BLOCKED' && /invalid_path:suite_failing/.test(r.stopped) },
   waveBaseStateFail: { override(L) { if (/^state: Build wave 1/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^build/) },
 }

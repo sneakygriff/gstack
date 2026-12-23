@@ -129,6 +129,7 @@ while [ "$i" -le "$N" ]; do
     }
     /^ *Test Files  / { s = $0; sub(/^ *Test Files +/, "", s); counts(s); files = bad ? "" : p "\t" f "\t" o; tests = "" }
     /^ *Tests  / { s = $0; sub(/^ *Tests +/, "", s); if (s ~ /^no tests *$/) tests = "0\t0\t0"; else { counts(s); tests = bad ? "" : p "\t" f "\t" o } }
+    /^ *Errors  +[0-9]+ error/ { print "E" } # vitest: errors outside any test, so no file is named
     /^ *FAIL  / {
       s = $0; sub(/^ *FAIL +/, "", s); sub(/^\|[^|]*\| +/, "", s); sub(/ > .*$/, "", s); sub(/ +\[ .*$/, "", s); sub(/ +$/, "", s)
       if (s != "" && !(s in seen)) { seen[s] = 1; print "F\t" s }
@@ -138,7 +139,8 @@ while [ "$i" -le "$N" ]; do
 done | awk -F'\t' -v wall="$WALL" -v stopped="$STOPPED" '
   function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/[\001-\037]/, "?", s); return "\"" s "\"" }
   function obj(a, b, c) { return "{\"passed\":" a ",\"failed\":" b ",\"skipped\":" c "}" }
-  $1 == "S" { id = $2; db = $3; code = $4; log_ = $5; named = 0 }
+  $1 == "S" { id = $2; db = $3; code = $4; log_ = $5; named = 0; loose = 0 }
+  $1 == "E" { loose = 1 }
   $1 == "F" { named++; if (!($2 in seen)) { seen[$2] = 1; fl = fl (fl == "" ? "" : ",") q($2) } }
   $1 == "C" {
     n++; why = ""; have = ($2 != "none")
@@ -149,14 +151,15 @@ done | awk -F'\t' -v wall="$WALL" -v stopped="$STOPPED" '
     else if ($2 + $3 < 1) why = "ran no test file"
     else if ($3 > 0 || $6 > 0) why = "summary reports failures"
     if (why != "") allbad = 1
-    if (have ? named < $3 : code != 0) partial = 1
+    # A red shard explains itself only when it names every failed file and nothing failed outside a file.
+    if (why != "" && (!have || named == 0 || named < $3 || loose)) partial = 1
     sh = sh (sh == "" ? "" : ",") "{\"shard\":" id ",\"ok\":" (why == "" ? "true" : "false") ",\"exit\":" code ",\"reason\":" q(why) \
       ",\"db\":" q(db) ",\"files\":" (have ? obj($2, $3, $4) : "null") ",\"tests\":" (have ? obj($5, $6, $7) : "null") ",\"log\":" q(log_) "}"
   }
   END {
     ok = (n > 0 && !allbad && stopped == "")
     print "{\"ok\":" (ok ? "true" : "false") ",\"shards\":[" sh "],\"total\":{\"files\":" obj(t[2] + 0, t[3] + 0, t[4] + 0) ",\"tests\":" obj(t[5] + 0, t[6] + 0, t[7] + 0) "}" \
-      ",\"failing_files\":[" fl "],\"failing_files_complete\":" (partial ? "false" : "true") ",\"interrupted\":" q(stopped) ",\"wall_seconds\":" wall "}"
+      ",\"failing_files\":[" fl "],\"failing_files_complete\":" (partial || stopped != "" ? "false" : "true") ",\"interrupted\":" q(stopped) ",\"wall_seconds\":" wall "}"
   }' > "$OUT/result.json.tmp" && mv "$OUT/result.json.tmp" "$OUT/result.json" || { echo 'gstack-suite-shards: could not write the result' >&2; exit 1; }
 cat "$OUT/result.json"
 [ -z "$STOPPED" ] || exit "$STOP_CODE"
