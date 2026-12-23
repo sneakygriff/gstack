@@ -72,6 +72,10 @@ const L1_ONLY = ran => L => (/^build T-C \(l[23]/.test(L) ? { status: 'LANE_UNAV
 const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1 not DONE: ${id}`).test(r.stopped) && r.incidents.some(i => i.class === 'model_below_tier') && !has(c, /^merge wave|^r1 /)
 
 // a full-suite failure the integrator reported while still claiming GREEN: the script, not the claim, decides
+// Integrate's own run of the named checks the prompt lists; sc.integDrop / sc.integExtra change what it reports
+const integChecks = (prompt, sc) => [{ name: 'typecheck', command: 'tsc', exit_code: 0 }].concat(JSON.parse(prompt.match(/under exactly this name: (\[.*?\])\./)[1]).filter(n => !(sc.integDrop || []).includes(n.name)).map(n => ({ ...n, exit_code: 0 })), sc.integExtra || [])
+// the suite fields plus the matching "full suite" entry (sc.*.record: null = not recorded, a number = that exit code)
+const suiteEnv = ({ checks = [], record, ...s } = {}, own = []) => { const e = { suite_exit: 0, ...s }; const code = record === undefined ? e.suite_exit : record; return { ...e, checks: own.concat(code == null ? [] : [ck('full suite', code)], checks) } }
 const ck = (name, exit_code) => ({ name, command: 'x', exit_code })
 const SUITE = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: (r, c) => r.status === 'STOPPED' && /^integration RED: /.test(r.stopped) && !has(c, /^r1 /) })
 const SUITE_OK = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: r => r.status === 'READY' })
@@ -82,6 +86,7 @@ const LATE_GATE = result => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts
 const T_A = (...named_checks) => ({ status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }, ...named_checks], mutation_targets: [] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] })
 const WIDE = [{ name: 'whole-by-scope', command: 'bin/everything', scope: 'full_suite' }, { name: 'whole-by-command', command: 'bun run test', scope: 'targeted' }, { name: 'whole-no-scope', command: 'npx vitest run' }]
 const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
+const FIXED = source => ({ status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: 'gpt-6-astra', checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0, source: 'wrapper' }, { name: 'race', command: 'bun test race', exit_code: 0, source }] })
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
 function makeAgent(sc, calls, ctx) {
   const st = { headN: 1, gated: '' }
@@ -107,8 +112,8 @@ function makeAgent(sc, calls, ctx) {
     if (/^wave \d+ meter/.test(L)) return { prod_loc: sc.waveProd || 100, test_loc: 10 }
     if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] }
     if (L.startsWith('merge wave')) return { status: 'GREEN', head: SHA('c') }
-    if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], suite_exit: 0, checks: [] , ...sc.suite }
-    if (/^full suite /.test(L)) { const h = (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1] || SHA('c'); return { start_head: h, head: h, clean: true, files: sc.files || ['src/a.ts'], checks: [], suite_exit: 0, ...sc.late } }
+    if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], ...suiteEnv(sc.suite, integChecks(prompt, sc)) }
+    if (/^full suite /.test(L)) { const h = (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1] || SHA('c'); return { start_head: h, head: h, clean: true, files: sc.files || ['src/a.ts'], ...suiteEnv(sc.late) } }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
     if (/gate start/.test(L)) { st.headN++; st.gated = SHA(String(st.headN % 10)); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
     if (/seat C/.test(L)) return SEATC_OK
@@ -1001,6 +1006,34 @@ const scenarios = {
         && by(/^fix/).length > 0 && by(/^fix/).every(p => /briefs name run 5x/.test(p)) && !/5x on the unmutated tree/.test(by(/^r1 mutation/)[0]) && /5x only when a file/.test(by(/^r2 mutation/)[0])
     },
   },
+  suiteRunNotInChecks: { suite: { record: null }, expect: r => r.status === 'STOPPED' && /does not record the full-suite run/.test(r.stopped) },
+  suiteRunContradicted: { suite: { record: 1 }, expect: r => r.status === 'STOPPED' && /does not record the full-suite run/.test(r.stopped) },
+  // ---- who ran a check: coder and wrapper while building, Integrate for everything, the wrapper alone in fixes ----
+  checksSplitBuild: {
+    expect: (r, c) => { const p = c.find(x => /^build T-B \(l3/.test(x.label)).prompt; return r.status === 'READY' && /End with a CHECKS block/.test(p) && /source "coder"/.test(p) && /not reported, NOT_RUN, non-zero, a different command, database-backed/.test(p) && !/whatever the coder reports/.test(p) },
+  },
+  checksFixWhole: {
+    override(L) { if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['x'], fixes: [{ owner: 'T-B', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }] }], deferred_p2: [], members: 'x' }; if (/^fix/.test(L)) return FIXED('wrapper') },
+    expect: (r, c) => { const p = c.find(x => /^fix.* T-B \(l3/.test(x.label)).prompt; return r.status === 'READY' && /whatever the coder reports/.test(p) && !/CHECKS block|source "coder"/.test(p) },
+  },
+  checksFixCoderClaim: {
+    override(L) { if (/r1 consolidate/.test(L)) return { verdict: 'FAIL', members_present: {}, p1: ['x'], fixes: [{ owner: 'T-B', item: 'fix x', severity: 'P1', checks: [{ name: 'race', command: 'bun test race' }] }], deferred_p2: [], members: 'x' }; if (/^fix/.test(L)) return FIXED('coder') },
+    expect: r => r.status === 'STOPPED' && /not verified: missing named check\(s\): race/.test(r.stopped),
+  },
+  checksEscalationWhole: {
+    override(L) { if (/^build T-A/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [] } },
+    expect: (r, c) => { const p = c.find(x => /^esc-Build T-A/.test(x.label)).prompt; return r.status === 'READY' && /whatever the coder reports/.test(p) && !/CHECKS block/.test(p) },
+  },
+  checksPatchCoderClaim: { args: Object.assign({}, PATCH, { waves: [[{ id: 'T-A', impl: 'codex', tier: 'T2' }]] }), override(L) { if (/^fix/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: 'gpt-6.1-sol', checks: [{ name: 'unit', command: 'bun test a', exit_code: 0, source: 'coder' }] } }, expect: r => r.status === 'STOPPED' && /not verified/.test(r.stopped) },
+  checksIntegrateList: { expect: (r, c) => /"name":"T-A: typecheck","command":"bun run typecheck"/.test(intPrompt(c)) && /"name":"T-A: unit","command":"bun test a"/.test(intPrompt(c)) && /Run each of these named checks yourself, whatever an earlier step reported/.test(intPrompt(c)) },
+  checksIntegrateMissing: { integDrop: ['T-A: unit'], expect: (r, c) => r.status === 'STOPPED' && /integration RED: named check\(s\) not run and passed here: T-A: unit/.test(r.stopped) && !has(c, /^r1 /) },
+  checksIntegrateCoderClaim: { integDrop: ['T-A: unit'], integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 0, source: 'coder' }], expect: r => r.status === 'STOPPED' && /T-A: unit/.test(r.stopped) },
+  checksIntegrateByCommand: { integDrop: ['T-A: unit'], integExtra: [{ name: 'unit tests', command: ' bun test a ', exit_code: 0 }], expect: r => r.status === 'READY' },
+  checksIntegrateFailedLast: { integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 1 }], expect: r => r.status === 'STOPPED' && /T-A: unit/.test(r.stopped) },
+  checksIntegrateFixedBySeam: { integDrop: ['T-A: unit'], integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 1 }, { name: 'T-A: unit', command: 'bun test a', exit_code: 0 }], expect: r => r.status === 'READY' },
+  checksIntegrateOtherFailed: { integExtra: [{ name: 'lint', command: 'eslint', exit_code: 2 }], expect: r => r.status === 'STOPPED' && /failed check\(s\): lint/.test(r.stopped) },
+  checksIntegrateNone: { args: { prebuilt: 'yes' }, override(L) { if (/^integrate/.test(L)) return { status: 'GREEN', head: SHA('c'), prod_loc: 300, test_loc: 200, linear: true, files: ['src/a.ts'], suite_exit: 0, checks: [] } }, expect: r => r.status === 'STOPPED' && /no check is recorded/.test(r.stopped) },
+  checksMergeWave: { expect: (r, c) => { const p = c.find(x => /^merge wave/.test(x.label)).prompt; return /only those tasks whose merge had a conflict or needed a seam edit/.test(p) && /"task":"T-A","checks":\[\{"name":"typecheck"/.test(p) } },
   suiteNotRecorded: SUITE({ suite_exit: undefined }),
   suiteUnexplained: SUITE({ suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }),
   suiteFailNoFile: SUITE({ suite_exit: 2 }),

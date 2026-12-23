@@ -14,7 +14,7 @@ async function run(body, extra) {
     if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [] }
     if (L.startsWith('wave')) return { head: SHA('a'), worktrees: [] }
     if (L.startsWith('build') || L.startsWith('fix')) return { status: 'DONE', head: SHA('b'), test_result: 'ok', checks: [{ name: 'x', command: 'x', exit_code: 0 }] }
-    if (L.startsWith('integrate')) return { status: 'GREEN', prod_loc: 10, test_loc: 1, linear: true, files: [], suite_exit: 0 }
+    if (L.startsWith('integrate')) return { status: 'GREEN', prod_loc: 10, test_loc: 1, linear: true, files: [], suite_exit: 0, checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'full suite', command: 'x', exit_code: 0 }] }
     if (/gate start/.test(L)) return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: SHA('c'), files_since_base: [], files_since_prev: [] }
     if (/seat C/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS', final_line: 'REVIEW_COMPLETE: findings=0', actual_model: 'claude-fable-5-1' }
     if (/seat X/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS', verdict_line: 'VERDICT=PRESENT_CLEAN' }

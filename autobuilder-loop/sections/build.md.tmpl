@@ -92,6 +92,9 @@ ready tasks into the script's `waves`.
   per unit, after the last merge; concurrency suites run once during build and 5x there and in fixes.
   A schema-valid envelope and
   `test_result: pass` are claims, not verification — the integration worker's own check run counts.
+  The unit script relies on that during build: a lane wrapper takes over the coder's own passing checks
+  (`source: coder`) and runs only the unreported, failed and DB-backed ones; Integrate must then record
+  every named check itself or the unit is RED. Fixes, escalations and PATCH get the wrapper's full re-check.
 
 A failing task: re-query ground truth via a fresh subagent before re-dispatching; 2 failed
 re-dispatches of the SAME task → `BLOCKED` with its last envelope.
