@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# gstack-check-run: run a list of check commands in one git worktree and write ONE receipt of what ran.
+#
+# Usage: gstack-check-run --spec <json file> --cwd <worktree> --out <absolute dir>
+#
+# Spec = [{"id": "...", "command": "..."}], ids unique. Every command runs once, unchanged, one after another, as
+#   bash -o pipefail -c <command>     (in --cwd, no stdin, its own process group)
+# and a failure never stops the ones after it. A command holds the BARE check: its own exit status must be the check's.
+# pipefail keeps a failure in front of a pipe; "; echo done" or "|| true" would still hide one, so never add those.
+# GSTACK_CHECK_OUT is set to --out for a command that needs a fresh directory of its own.
+#
+# --out must not exist yet, so a second start, or an old receipt, can never stand in for this run.
+# Output: <out>/receipt.json, also on stdout; logs in <out>/<n>.log.
+#   {cwd, head_before, head_after, clean_before, clean_after, entries: [{id, command, exit_code, seconds, log}]}
+# cwd is --cwd as given (it must be the root of a git worktree); clean = git status --porcelain prints nothing.
+# Exit: 0 = every command exited 0 on one unchanged, clean HEAD. 1 = anything else that ran to the end. 2 = refused, nothing
+# ran. 129/130/143 = interrupted by HUP/INT/TERM, which go to the running command's process group; then there is no receipt.
+set -u
+export LC_ALL=C
+unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
+
+cr_die() { printf 'gstack-check-run: %s\n' "$1" >&2; exit 2; }
+case "${1:-}" in -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+SPEC=""; WT=""; OUT=""
+while [ $# -gt 0 ]; do
+  case "$1" in --spec|--cwd|--out) [ $# -ge 2 ] || cr_die "$1 needs a value" ;; *) cr_die "unknown argument: $1" ;; esac
+  case "$1" in --spec) SPEC="$2" ;; --cwd) WT="$2" ;; --out) OUT="$2" ;; esac
+  shift 2
+done
+command -v jq >/dev/null 2>&1 || cr_die "jq is required"
+case "$OUT" in /*) ;; *) cr_die "--out must be an absolute path" ;; esac
+case "$WT" in /*) ;; *) cr_die "--cwd must be an absolute path" ;; esac
+[ -d "$WT" ] && [ "$(git -C "$WT" rev-parse --show-toplevel 2>/dev/null)" = "$(cd "$WT" && pwd -P)" ] || cr_die "--cwd is not the root of a git worktree"
+SPEC_JSON="$(jq -c 'if type == "array" and length > 0
+  and all(.[]; type == "object" and (.id | type == "string" and . != "") and (.command | type == "string" and test("\\S")))
+  and ((map(.id) | unique | length) == length) then map({id, command}) else error("bad spec") end' "$SPEC" 2>/dev/null)" && [ -n "$SPEC_JSON" ] \
+  || cr_die "--spec must be a JSON array of {id, command} with unique ids and no empty command"
+mkdir -p "$(dirname "$OUT")" && mkdir "$OUT" 2>/dev/null || cr_die "--out already exists or cannot be created; give every run a new one"
+export GSTACK_CHECK_OUT="$OUT"
+
+cr_head() { git -C "$WT" rev-parse HEAD 2>/dev/null || echo none; }
+cr_clean() { local s; s="$(git -C "$WT" status --porcelain 2>&1)" && [ -z "$s" ] && echo true || echo false; }
+
+# Job control gives each command its own process group: a signal reaches everything it started and nothing else.
+set -m
+PID=""; STOPPED=""; STOP_CODE=0
+cr_forward() { STOPPED="$1"; STOP_CODE="$2"; [ -z "$PID" ] || kill -s "$1" -- "-$PID" 2>/dev/null; }
+trap 'cr_forward TERM 143' TERM
+trap 'cr_forward INT 130' INT
+trap 'cr_forward HUP 129' HUP
+
+HEAD0="$(cr_head)"; CLEAN0="$(cr_clean)"
+N="$(printf '%s' "$SPEC_JSON" | jq length)"; ROWS=""; ALL=0
+for ((n = 0; n < N; n++)); do
+  [ -z "$STOPPED" ] || break
+  cmd="$(printf '%s' "$SPEC_JSON" | jq -r ".[$n].command")"
+  start=$(date +%s)
+  (cd "$WT" && exec bash -o pipefail -c "$cmd") > "$OUT/$((n + 1)).log" 2>&1 < /dev/null &
+  PID=$!
+  [ -z "$STOPPED" ] || cr_forward "$STOPPED" "$STOP_CODE" # it landed between the launch and its bookkeeping
+  while :; do
+    if [ -n "$STOPPED" ]; then
+      # 20 s for the command's own cleanup (gstack-suite-shards gives its shards 10), then KILL what is left of the group.
+      for ((g = 0; g < 100; g++)); do kill -0 -- "-$PID" 2>/dev/null || break; sleep 0.2; done
+      kill -s KILL -- "-$PID" 2>/dev/null
+    fi
+    before="$STOPPED"; wait "$PID" 2>/dev/null; code=$?
+    [ "$before" != "$STOPPED" ] || break # a trapped signal makes wait return early
+  done
+  PID=""
+  [ "$code" -eq 0 ] || ALL=1
+  ROWS="$ROWS$code $(( $(date +%s) - start ))"$'\n'
+done
+[ -z "$STOPPED" ] || exit "$STOP_CODE"
+
+HEAD1="$(cr_head)"; CLEAN1="$(cr_clean)"
+printf '%s' "$SPEC_JSON" | jq --arg cwd "$WT" --arg h0 "$HEAD0" --arg h1 "$HEAD1" --argjson c0 "$CLEAN0" --argjson c1 "$CLEAN1" --arg out "$OUT" --arg rows "$ROWS" '
+  ($rows | split("\n") | map(split(" "))) as $r
+  | {cwd: $cwd, head_before: $h0, head_after: $h1, clean_before: $c0, clean_after: $c1,
+     entries: [to_entries[] | .value + {exit_code: ($r[.key][0] | tonumber), seconds: ($r[.key][1] | tonumber), log: "\($out)/\(.key + 1).log"}]}' \
+  > "$OUT/receipt.json.tmp" && mv "$OUT/receipt.json.tmp" "$OUT/receipt.json" || { echo 'gstack-check-run: could not write the receipt' >&2; exit 1; }
+cat "$OUT/receipt.json"
+[ "$ALL" = 0 ] && [ "$HEAD0" = "$HEAD1" ] && [ "$HEAD0" != none ] && [ "$CLEAN0$CLEAN1" = truetrue ]
