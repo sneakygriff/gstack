@@ -8,6 +8,14 @@ const NARROWED = {
   'app/admin/orders/[id]/order-actions.tsx': 0, 'app/admin/day/page-header.tsx': 0, 'app/admin/day/page.test.tsx': 0, 'app/shop/page.tsx': 0, 'app/admin/day/day-drag.ts': 0, 'lib/admin/block-labels.ts': 0, 'e2e-admin/helpers.ts': 0,
   'src/auth/session.test.ts': 0, 'app/api/orders/route.test.ts': 0, 'lib/pricing.spec.ts': 0, 'e2e-admin/01-board.spec.ts': 0,
   'src/auth/latest.ts': 1, 'src/auth/test-login.ts': 1, 'src/auth.test/store.ts': 1, 'src/auth/session.test.fixtures.ts': 1, // not test files
+  // who may do what under admin/ counts in a component too; writes count in code, not in a dialog that only calls them
+  'app/admin/_components/guard.tsx': 1, 'lib/admin/access.tsx': 1, 'app/admin/staff/staff-form.tsx': 1, 'app/admin/users/user-row.jsx': 1,
+  'lib/admin/booking-delete.ts': 1, 'lib/admin/update-order.ts': 1, 'lib/admin/exportOrders.ts': 1, 'lib/admin/grant-seat.ts': 1, 'lib/admin/cancel-order.ts': 1, 'lib/admin/merge-people.ts': 1,
+  'lib/admin/edit-order.ts': 1, 'lib/admin/remove-seat.ts': 1, 'lib/admin/save-order.ts': 1, 'lib/admin/approve-order.ts': 1, 'lib/admin/revoke-seat.ts': 1, 'lib/admin/impersonate.ts': 1, 'lib/admin/import-orders.ts': 1, 'lib/admin/editor-state.ts': 0,
+  'app/admin/orders/delete-dialog.tsx': 0, 'app/admin/orders/create-dialog.tsx': 0, 'lib/admin/block-labels.ts': 0, 'lib/admin/important-dates.ts': 0,
+  // server actions by any usual name; a UI file called *-actions.tsx is a row of buttons
+  'app/shop/order-actions.ts': 1, 'app/shop/orderActions.ts': 1, 'app/shop/action.mts': 1, 'app/shop/actions.tsx': 1, 'lib/transactions-view.ts': 0, 'lib/reactions.ts': 0,
+  'app/routes/admin/keys.test.ts': 1, 'routes/login.spec.ts': 1,
   'pages/api/orders.test.ts': 1, 'src/pages/admin/keys.spec.tsx': 1, // a pages/ router serves every file, whatever its name
   'app/admin/page.tsx': 1, 'app/admin/orders/[id]/page.tsx': 1, 'app/admin/day/template.tsx': 1, 'app/admin/day/layout.tsx': 1, 'app/admin/layout.tsx': 1, 'src/proxy.ts': 1, 'src/middleware.ts': 1, 'lib/requireAdmin.ts': 1, 'lib/is-admin.ts': 1, 'lib/admin/staff.ts': 1, 'lib/admin/page-gates.ts': 1, 'lib/admin/pageGuard.ts': 1, 'lib/admin/scoped-route.ts': 1, 'lib/admin/bearer.ts': 1, 'lib/admin/users/list.ts': 1, 'lib/admin/access.ts': 1, 'lib/admin/catalog-write.ts': 1, 'lib/admin/createOrder.ts': 1,
   'app/admin/orders/actions.ts': 1, 'src/actions/save.ts': 1, 'app/api/orders/route.ts': 1, 'app/feed/route.ts': 1, 'src/webhooks/shop.ts': 1, 'jobs/cron/nightly.sh': 1,

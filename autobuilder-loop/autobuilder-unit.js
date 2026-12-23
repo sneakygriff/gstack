@@ -189,15 +189,16 @@ const DOCKER_RES = DOCKER_GLOBS.map(globToRe)
 // (security review r8: identity / credential / access-control tokens added; prefix matching at a segment start, so
 // keyboard.ts and tokenizer.ts over-match as sensitive (acceptable), console.ts does not). sign+in|up and log+in match
 // across a separator, so the camel split of userSignIn / userSignUp / userLogIn (sign/in, log/in) still matches.
-const SENSITIVE_TOKEN_RE = /(^|[\/_.\-])(o?auth(?!or)[a-z]*|authn|authz|authori[sz]|authenticat|session|permissions?|rbac|acl|payments?|billing|checkout|stripe|secrets?|crypto|migrations?|pii|gdpr|erasure|anonymi[sz]|privacy|consent|sar(?![a-z])|webhooks?|cron|security|log[\/_.\-]?in|sign[\/_.\-]?(?:in|up)|passwords?|passwd|credentials?|tokens?|jwt|oidc|saml|sso|cookies?|csrf|xsrf|cors|admin(?=[^\/]*$)|roles?|privileg|keys?|certs?|tls|ssl)/
+const SENSITIVE_TOKEN_RE = /(^|[\/_.\-])(o?auth(?!or)[a-z]*|authn|authz|authori[sz]|authenticat|session|permissions?|rbac|acl|payments?|billing|checkout|stripe|secrets?|crypto|migrations?|pii|gdpr|erasure|anonymi[sz]|privacy|consent|sar(?![a-z])|webhooks?|cron|security|log[\/_.\-]?in|sign[\/_.\-]?(?:in|up)|passwords?|passwd|credentials?|tokens?|jwt|oidc|saml|sso|cookies?|csrf|xsrf|cors|admin(?=[^\/]*$)|admin\/(?:.*[\/_.\-])?(?:guard|gates?(?![a-z])|staff|users?(?![a-z])|access|bearer|scoped)|roles?|privileg|keys?|certs?|tls|ssl)/
 // Measured over a real repository and its last 40 PRs: `admin` alone caused most matches. A folder called admin is now not
-// enough; a file NAMED admin, an admin page or layout (where role checks live) and server actions are. LOGIC tokens (money, customer
-// data, guards and writes under admin/) skip UI and prose files, which show such values but do not compute them.
-const SENSITIVE_LOGIC_RE = /(^|[\/_.\-])(?:pric(?:e|ing)|invoic|refund|discount|vouchers?|coupon|gift[\/_.\-]?card|rates?(?![a-z])|tax(?!on)|vat(?![a-z])|fees?(?![a-z])|totals?(?![a-z])|deposit|balance|ledger|payout|money|currency|quote|customers?|admin\/(?:.*[\/_.\-])?(?:guard|gates?(?![a-z])|staff|users?(?![a-z])|access|bearer|scoped|write|create))/
+// enough; a file NAMED admin, an admin page or layout (where role checks live), guards, staff and access under admin/, and
+// server actions are. LOGIC tokens (money, customer data, writes under admin/, *-actions.ts) skip UI and prose files, which
+// show such values but do not compute them.
+const SENSITIVE_LOGIC_RE = /(^|[\/_.\-])(?:pric(?:e|ing)|invoic|refund|discount|vouchers?|coupon|gift[\/_.\-]?card|rates?(?![a-z])|tax(?!on)|vat(?![a-z])|fees?(?![a-z])|totals?(?![a-z])|deposit|balance|ledger|payout|money|currency|quote|customers?|actions?\.[cm]?[jt]s$|admin\/(?:.*[\/_.\-])?(?:write|create|update|edit(?!or)|delete|remove|save|merge|cancel|approve|grant|revoke|impersonat|export|import(?!ant)))/
 const DISPLAY_RE = /\.(tsx|jsx|vue|svelte|css|scss|md|txt|rst)$/i
-// a test file alone is never sensitive by default (credential-shaped names still are); under pages/ a router may serve it
-const TEST_FILE_RE = /^(?!(?:.*\/)?pages\/).*\.(test|spec)\.[cm]?[jt]sx?$/i
-const DEFAULT_SENSITIVE_GLOBS = ['**/*.sql', '**/prisma/schema.prisma', '**/api/**', '**/app/**/route.*', '**/middleware.*', '**/proxy.{ts,js}', '**/admin/**/{page,layout,template}.*', '**/actions.{ts,js}', '**/actions/**']
+// a test file alone is never sensitive by default (credential-shaped names still are); under pages/ or routes/ a router may serve it
+const TEST_FILE_RE = /^(?!(?:.*\/)?(?:pages|routes)\/).*\.(test|spec)\.[cm]?[jt]sx?$/i
+const DEFAULT_SENSITIVE_GLOBS = ['**/*.sql', '**/prisma/schema.prisma', '**/api/**', '**/app/**/route.*', '**/middleware.*', '**/proxy.{ts,js}', '**/admin/**/{page,layout,template}.*', '**/actions.*', '**/actions/**']
 const SENSITIVE_GLOBS = arr(A.sensitiveGlobs).length ? arr(A.sensitiveGlobs) : DEFAULT_SENSITIVE_GLOBS
 const SENSITIVE_RES = SENSITIVE_GLOBS.map(globToRe)
 // splits acronym boundaries too. Samples (pinned in the mock harness): sensitive = HTTPAuthHandler, APIPermissions,
