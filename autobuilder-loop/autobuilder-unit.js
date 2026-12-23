@@ -214,7 +214,8 @@ const camelSplit = f => String(f).replace(/^\.\//, '').replace(/([A-Z]+)([A-Z][a
 const lowerSplit = f => String(f).replace(/^\.\//, '').replace(/([a-z0-9])([A-Z])/g, '$1/$2').toLowerCase()
 const tokenForms = f => [String(f).replace(/^\.\//, '').toLowerCase(), lowerSplit(f), camelSplit(f)]
 // a token- / userinfo-shaped path (pathSecret) is ALWAYS sensitive, whatever sensitiveGlobs says
-const sensitiveByDefault = f => !TEST_FILE_RE.test(f) && (touches([f], SENSITIVE_RES).length > 0 || tokenForms(f).some(x => SENSITIVE_TOKEN_RE.test(x) || (!DISPLAY_RE.test(f) && SENSITIVE_LOGIC_RE.test(x))))
+const byDefault = f => !TEST_FILE_RE.test(f) && (touches([f], SENSITIVE_RES).length > 0 || tokenForms(f).some(x => SENSITIVE_TOKEN_RE.test(x) || (!DISPLAY_RE.test(f) && SENSITIVE_LOGIC_RE.test(x))))
+const sensitiveByDefault = f => byDefault(String(f).replace(/[()]/g, '')) // a route group (admin)/ is an admin/ folder
 const sensitiveFiles = files => arr(files).filter(f => pathSecret(f) || (arr(A.sensitiveGlobs).length ? touches([f], SENSITIVE_RES).length > 0 : sensitiveByDefault(f)))
 // prose = by EXTENSION only (ruling S2: .mdx is code; a docs/example.js is code and gets a code review)
 const PROSE_RE = /\.(md|txt|rst)$/i
