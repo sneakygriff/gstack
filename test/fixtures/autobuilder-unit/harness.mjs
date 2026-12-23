@@ -857,6 +857,14 @@ const scenarios = {
   sensitiveCamelCase: { args: { flow: 'LITE', waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], files: ['src/sessionStore.ts'], expect: (r) => r.flow === 'FULL' },
   sensitiveOAuthCamel: { args: { flow: 'LITE', waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], files: ['src/components/OAuthButton.tsx'], expect: (r) => r.flow === 'FULL' },
   sensitiveStripe: { args: PATCH, patchFiles: ['lib/stripeClient.ts'], expect: (r) => r.escalate === 'FULL' },
+  // the narrowed defaults: an admin folder, a UI component or a test file alone keeps LITE / PATCH; the real thing does not
+  adminUiAndTestsStayLite: { args: LITE1, wt: [], files: ['app/admin/day/day-board.tsx', 'app/admin/day/day-drag.ts', 'src/auth/session.test.ts', 'app/api/orders/route.test.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && !(r.flow_upgrades || []).length },
+  adminUiPatchDoesNotEscalate: { args: PATCH, patchFiles: ['app/admin/day/day-board.tsx'], expect: (r) => r.status === 'READY_TO_PUBLISH' && !r.escalate },
+  pricingLogicSensitive: { args: LITE1, wt: [], files: ['app/admin/day/day-board.tsx', 'lib/pricing.ts'], expect: (r) => r.flow === 'FULL' && r.flow_upgrades[0].why === 'sensitive path(s) lib/pricing.ts' },
+  adminGuardSensitive: { args: PATCH, patchFiles: ['lib/admin/page-gates.ts'], expect: (r) => r.escalate === 'FULL' },
+  tokenPathTestFileStillSensitive: { args: PATCH, patchFiles: [`src/${TOK}.test.ts`], secrets: [TOK], expect: (r) => r.escalate === 'FULL' },
+  sensitiveGlobsReplaceDefaults: { args: Object.assign({}, LITE1, { sensitiveGlobs: ['**/secret-sauce/**'] }), wt: [], files: ['lib/pricing.ts', 'src/auth/session.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' },
+  sensitiveGlobsMayNameTests: { args: Object.assign({}, LITE1, { sensitiveGlobs: ['**/secret-sauce/**'] }), wt: [], files: ['src/secret-sauce/x.test.ts'], expect: (r) => r.flow === 'FULL' },
   sensitiveGlobsArg: { args: { flow: 'LITE', sensitiveGlobs: ['**/secret-sauce/**'], waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], files: ['src/secret-sauce/x.ts'], expect: (r) => r.flow === 'FULL' },
 
   // ---- routing (Astra U:723, U:165; Fable F15) ----

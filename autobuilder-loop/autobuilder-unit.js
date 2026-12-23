@@ -98,7 +98,8 @@ export const meta = {
 //                      step-0 policy answer "ordinary gates may close DEGRADED on a cooling Codex lane": without it an
 //                      Astra quota/cooling on an ordinary gate WAITS for the reset like a critical gate (ruling R1)
 //   sensitiveGlobs     sensitive-path globs (LITE -> FULL, PATCH -> full re-round); replaces BOTH defaults (the
-//                      camelCase-aware token classifier of ruling S1 and the structural globs below)
+//                      camelCase-aware token classifier and the structural globs below); then nothing else decides,
+//                      test files included
 //
 // SEAT X RULE (ruling R1): Sol `gpt-6.1-sol` high gets ONE substitute attempt only on an ORDINARY gate whose Astra
 //   attempt ended `timeout` (after the helper's medium retry) or `error`. Never on `auth`, never when codex_reviews is
@@ -188,8 +189,15 @@ const DOCKER_RES = DOCKER_GLOBS.map(globToRe)
 // (security review r8: identity / credential / access-control tokens added; prefix matching at a segment start, so
 // keyboard.ts and tokenizer.ts over-match as sensitive (acceptable), console.ts does not). sign+in|up and log+in match
 // across a separator, so the camel split of userSignIn / userSignUp / userLogIn (sign/in, log/in) still matches.
-const SENSITIVE_TOKEN_RE = /(^|[\/_.\-])(o?auth(?!or)[a-z]*|authn|authz|authori[sz]|authenticat|session|permissions?|rbac|acl|payments?|billing|checkout|stripe|secrets?|crypto|migrations?|pii|gdpr|erasure|security|log[\/_.\-]?in|sign[\/_.\-]?(?:in|up)|passwords?|passwd|credentials?|tokens?|jwt|oidc|saml|sso|cookies?|csrf|xsrf|cors|admin|roles?|privileg|keys?|certs?|tls|ssl)/
-const DEFAULT_SENSITIVE_GLOBS = ['**/*.sql', '**/prisma/schema.prisma', '**/api/**', '**/app/**/route.*', '**/middleware.*']
+const SENSITIVE_TOKEN_RE = /(^|[\/_.\-])(o?auth(?!or)[a-z]*|authn|authz|authori[sz]|authenticat|session|permissions?|rbac|acl|payments?|billing|checkout|stripe|secrets?|crypto|migrations?|pii|gdpr|erasure|anonymi[sz]|privacy|consent|sar(?![a-z])|webhooks?|cron|security|log[\/_.\-]?in|sign[\/_.\-]?(?:in|up)|passwords?|passwd|credentials?|tokens?|jwt|oidc|saml|sso|cookies?|csrf|xsrf|cors|admin(?=[^\/]*$)|roles?|privileg|keys?|certs?|tls|ssl)/
+// Measured over a real repository and its last 40 PRs: `admin` alone caused most matches. A folder called admin is now not
+// enough; a file NAMED admin, an admin page or layout (where role checks live) and server actions are. LOGIC tokens (money, customer
+// data, guards and writes under admin/) skip UI and prose files, which show such values but do not compute them.
+const SENSITIVE_LOGIC_RE = /(^|[\/_.\-])(?:pric(?:e|ing)|invoic|refund|discount|vouchers?|coupon|gift[\/_.\-]?card|rates?(?![a-z])|tax(?!on)|vat(?![a-z])|fees?(?![a-z])|totals?(?![a-z])|deposit|balance|ledger|payout|money|currency|quote|customers?|admin\/(?:.*[\/_.\-])?(?:guard|gates?(?![a-z])|staff|users?(?![a-z])|access|bearer|scoped|write|create))/
+const DISPLAY_RE = /\.(tsx|jsx|vue|svelte|css|scss|md|txt|rst)$/i
+// a test file alone is never sensitive by default (credential-shaped names still are); under pages/ a router may serve it
+const TEST_FILE_RE = /^(?!(?:.*\/)?pages\/).*\.(test|spec)\.[cm]?[jt]sx?$/i
+const DEFAULT_SENSITIVE_GLOBS = ['**/*.sql', '**/prisma/schema.prisma', '**/api/**', '**/app/**/route.*', '**/middleware.*', '**/proxy.{ts,js}', '**/admin/**/{page,layout,template}.*', '**/actions.{ts,js}', '**/actions/**']
 const SENSITIVE_GLOBS = arr(A.sensitiveGlobs).length ? arr(A.sensitiveGlobs) : DEFAULT_SENSITIVE_GLOBS
 const SENSITIVE_RES = SENSITIVE_GLOBS.map(globToRe)
 // splits acronym boundaries too. Samples (pinned in the mock harness): sensitive = HTTPAuthHandler, APIPermissions,
@@ -201,7 +209,8 @@ const camelSplit = f => String(f).replace(/^\.\//, '').replace(/([A-Z]+)([A-Z][a
 const lowerSplit = f => String(f).replace(/^\.\//, '').replace(/([a-z0-9])([A-Z])/g, '$1/$2').toLowerCase()
 const tokenForms = f => [String(f).replace(/^\.\//, '').toLowerCase(), lowerSplit(f), camelSplit(f)]
 // a token- / userinfo-shaped path (pathSecret) is ALWAYS sensitive, whatever sensitiveGlobs says
-const sensitiveFiles = files => arr(files).filter(f => pathSecret(f) || touches([f], SENSITIVE_RES).length > 0 || (!arr(A.sensitiveGlobs).length && tokenForms(f).some(x => SENSITIVE_TOKEN_RE.test(x))))
+const sensitiveByDefault = f => !TEST_FILE_RE.test(f) && (touches([f], SENSITIVE_RES).length > 0 || tokenForms(f).some(x => SENSITIVE_TOKEN_RE.test(x) || (!DISPLAY_RE.test(f) && SENSITIVE_LOGIC_RE.test(x))))
+const sensitiveFiles = files => arr(files).filter(f => pathSecret(f) || (arr(A.sensitiveGlobs).length ? touches([f], SENSITIVE_RES).length > 0 : sensitiveByDefault(f)))
 // prose = by EXTENSION only (ruling S2: .mdx is code; a docs/example.js is code and gets a code review)
 const PROSE_RE = /\.(md|txt|rst)$/i
 // release bookkeeping /ship may add after the gated head: VERSION and .md/.txt/.rst prose ONLY. Any package.json change,

@@ -3,17 +3,30 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadScript, DEFAULT_SCRIPT } from './lib.mjs'
-export const CLASSIFIER_SAMPLES = { 'src/login.ts': 1, 'src/log-in.tsx': 1, 'src/LoginForm.tsx': 1, 'src/signin.ts': 1, 'src/SignUpPage.tsx': 1, 'src/signupFlow.ts': 1, 'lib/password.ts': 1, 'lib/passwords/reset.ts': 1, 'lib/passwd.ts': 1, 'lib/credential.ts': 1, 'lib/credentialsStore.ts': 1, 'lib/token.ts': 1, 'lib/refreshTokens.ts': 1, 'lib/jwtVerify.ts': 1, 'lib/oidc.ts': 1, 'lib/samlProvider.ts': 1, 'lib/SSOCallback.ts': 1, 'lib/cookie.ts': 1, 'lib/cookies.ts': 1, 'mw/csrf.ts': 1, 'mw/xsrfGuard.ts': 1, 'mw/cors.ts': 1, 'app/admin/page.tsx': 1, 'lib/role.ts': 1, 'lib/userRoles.ts': 1, 'lib/privileges.ts': 1, 'lib/key.ts': 1, 'lib/apiKeys.ts': 1, 'tls/cert.pem': 1, 'lib/certs.ts': 1, 'lib/tlsConfig.ts': 1, 'lib/SSLContext.ts': 1, 'src/ACLs.ts': 1, 'src/RBACs.ts': 1, 'src/userACLs.ts': 1, 'src/HTTPAuthHandler.ts': 1, 'src/APIPermissions.ts': 1, 'src/OAuth2Client.ts': 1, 'src/XMLPaymentParser.ts': 1, 'src/userSession.ts': 1, 'src/author.ts': 0, 'docs/author.md': 0, 'src/authors/x.ts': 0, 'src/coauthor.tsx': 0, 'src/AuthorCard.tsx': 0, 'src/HTMLParser.ts': 0, 'src/oracle.ts': 0, 'src/console.ts': 0, 'src/userSignIn.ts': 1, 'src/userSignUp.ts': 1, 'src/userLogIn.ts': 1, 'src/logging.ts': -1, 'src/keyboard.ts': -1, 'src/tokenizer.ts': -1 }
+// The narrowed defaults: a folder called admin, a UI component or a test file alone is light; what is behind it is not.
+const NARROWED = {
+  'app/admin/orders/[id]/order-actions.tsx': 0, 'app/admin/day/page-header.tsx': 0, 'app/admin/day/page.test.tsx': 0, 'app/shop/page.tsx': 0, 'app/admin/day/day-drag.ts': 0, 'lib/admin/block-labels.ts': 0, 'e2e-admin/helpers.ts': 0,
+  'src/auth/session.test.ts': 0, 'app/api/orders/route.test.ts': 0, 'lib/pricing.spec.ts': 0, 'e2e-admin/01-board.spec.ts': 0,
+  'src/auth/latest.ts': 1, 'src/auth/test-login.ts': 1, 'src/auth.test/store.ts': 1, 'src/auth/session.test.fixtures.ts': 1, // not test files
+  'pages/api/orders.test.ts': 1, 'src/pages/admin/keys.spec.tsx': 1, // a pages/ router serves every file, whatever its name
+  'app/admin/page.tsx': 1, 'app/admin/orders/[id]/page.tsx': 1, 'app/admin/day/template.tsx': 1, 'app/admin/day/layout.tsx': 1, 'app/admin/layout.tsx': 1, 'src/proxy.ts': 1, 'src/middleware.ts': 1, 'lib/requireAdmin.ts': 1, 'lib/is-admin.ts': 1, 'lib/admin/staff.ts': 1, 'lib/admin/page-gates.ts': 1, 'lib/admin/pageGuard.ts': 1, 'lib/admin/scoped-route.ts': 1, 'lib/admin/bearer.ts': 1, 'lib/admin/users/list.ts': 1, 'lib/admin/access.ts': 1, 'lib/admin/catalog-write.ts': 1, 'lib/admin/createOrder.ts': 1,
+  'app/admin/orders/actions.ts': 1, 'src/actions/save.ts': 1, 'app/api/orders/route.ts': 1, 'app/feed/route.ts': 1, 'src/webhooks/shop.ts': 1, 'jobs/cron/nightly.sh': 1,
+  'lib/pricing.ts': 1, 'lib/unitPrice.ts': 1, 'lib/invoices/send.ts': 1, 'lib/refundOrder.ts': 1, 'lib/discounts.ts': 1, 'lib/voucher-redeem.ts': 1, 'lib/giftCard.ts': 1, 'lib/rates/load.ts': 1, 'lib/vat.ts': 1, 'lib/tax.ts': 1, 'lib/fees.ts': 1, 'lib/money.ts': 1, 'lib/quote.ts': 1, 'lib/order-total.ts': 1, 'lib/deposit.ts': 1, 'lib/ledger.ts': 1, 'lib/coupon.ts': 1, 'lib/currency.ts': 1, 'lib/payouts.ts': 1, 'lib/balance.ts': 1,
+  'components/PriceTag.tsx': 0, 'app/admin/invoice-summary.tsx': 0, 'styles/price.css': 0, 'docs/pricing.md': 0, // shown, not computed
+  'components/PaymentForm.tsx': 1, 'app/admin/gdpr/panel.tsx': 1, 'components/ConsentToggle.tsx': 1,
+  'lib/privacy.ts': 1, 'lib/anonymize.ts': 1, 'lib/sar-export.ts': 1, 'lib/customerLookup.ts': 1, 'db/seed.sql': 1, 'prisma/schema.prisma': 1, 'db/migrations/001.ts': 1,
+  'lib/feedback.ts': 0, 'lib/taxonomy.ts': 0, 'lib/generate.ts': 0, 'lib/sarcasm.ts': 0, 'lib/rating.ts': 0, 'src/administer.ts': -1,
+}
+export const CLASSIFIER_SAMPLES = { 'src/login.ts': 1, 'src/log-in.tsx': 1, 'src/LoginForm.tsx': 1, 'src/signin.ts': 1, 'src/SignUpPage.tsx': 1, 'src/signupFlow.ts': 1, 'lib/password.ts': 1, 'lib/passwords/reset.ts': 1, 'lib/passwd.ts': 1, 'lib/credential.ts': 1, 'lib/credentialsStore.ts': 1, 'lib/token.ts': 1, 'lib/refreshTokens.ts': 1, 'lib/jwtVerify.ts': 1, 'lib/oidc.ts': 1, 'lib/samlProvider.ts': 1, 'lib/SSOCallback.ts': 1, 'lib/cookie.ts': 1, 'lib/cookies.ts': 1, 'mw/csrf.ts': 1, 'mw/xsrfGuard.ts': 1, 'mw/cors.ts': 1, 'lib/role.ts': 1, 'lib/userRoles.ts': 1, 'lib/privileges.ts': 1, 'lib/key.ts': 1, 'lib/apiKeys.ts': 1, 'tls/cert.pem': 1, 'lib/certs.ts': 1, 'lib/tlsConfig.ts': 1, 'lib/SSLContext.ts': 1, 'src/ACLs.ts': 1, 'src/RBACs.ts': 1, 'src/userACLs.ts': 1, 'src/HTTPAuthHandler.ts': 1, 'src/APIPermissions.ts': 1, 'src/OAuth2Client.ts': 1, 'src/XMLPaymentParser.ts': 1, 'src/userSession.ts': 1, 'src/author.ts': 0, 'docs/author.md': 0, 'src/authors/x.ts': 0, 'src/coauthor.tsx': 0, 'src/AuthorCard.tsx': 0, 'src/HTMLParser.ts': 0, 'src/oracle.ts': 0, 'src/console.ts': 0, 'src/userSignIn.ts': 1, 'src/userSignUp.ts': 1, 'src/userLogIn.ts': 1, 'src/logging.ts': -1, 'src/keyboard.ts': -1, 'src/tokenizer.ts': -1, ...NARROWED }
 export function runClassifierSamples(scriptPath = DEFAULT_SCRIPT) {
   const { src: s } = loadScript(scriptPath)
-  const RE = eval(s.match(/const SENSITIVE_TOKEN_RE = (\/.*\/)\n/)[1])
-  const camelSplit = eval(s.match(/const camelSplit = (f => .*)\n/)[1]) // eslint-disable-line no-unused-vars
-  const lowerSplit = eval(s.match(/const lowerSplit = (f => .*)\n/)[1]) // eslint-disable-line no-unused-vars
-  const tokenForms = eval(s.match(/const tokenForms = (f => .*)\n/)[1])
+  // the default classifier exactly as the script builds it; pathSecret (credential-shaped names) has its own scenarios
+  const cut = (from, to) => { const i = s.indexOf(from), j = s.indexOf(to, i); if (i < 0 || j < 0) throw new Error(`classifier source not found: ${from}`); return s.slice(i, j) }
+  const sensitiveFiles = new Function('A', 'arr', 'pathSecret', `${cut('function globToRe', '\n// ---')}\n${cut('const SENSITIVE_TOKEN_RE', '\n// prose = ')}\nreturn sensitiveFiles`)({}, v => (Array.isArray(v) ? v : []), () => false)
   const lines = []
   let bad = 0
   for (const [f, e] of Object.entries(CLASSIFIER_SAMPLES)) {
-    const g = tokenForms(f).some(x => RE.test(x)) ? 1 : 0
+    const g = sensitiveFiles([f]).length
     const ok = e < 0 || g === e
     if (!ok) bad++
     lines.push(`${ok ? 'PASS' : 'FAIL'} ${g ? 'SENS' : '    '} ${f}${e < 0 ? ' (reported only)' : ''}`)

@@ -14,10 +14,12 @@ any lane was absent/cooling in the last roster, run `gstack-lane probe --run-dir
 
 **Choose the flow size (record it in `state.json` and the audit trail).** <!-- v1.8 decision D-E -->
 - **FULL** — any T2/T3 task, the FINAL unit, OR any sensitive path, OR more than 400 production LOC
-  (default). Sensitive = auth, security boundary, migrations, public interfaces/APIs, payments,
-  PII/erasure; the classifier OVER-matches (case-insensitive tokens at a path-segment or camelCase start:
-  the token set in `autobuilder-unit.js` SENSITIVE_TOKEN_RE: auth*, session, secrets, keys/certs, admin/roles, payments,
-  migrations, PII; only `author*` is excluded; `sensitiveGlobs`
+  (default). Sensitive = sign-in and auth, permissions and roles, secrets, migrations and schema, payments,
+  invoices and price calculation, personal data and erasure, API routes, admin pages and layouts (role checks
+  live there), server actions, webhooks and crons. The classifier in `autobuilder-unit.js` (SENSITIVE_TOKEN_RE,
+  SENSITIVE_LOGIC_RE, the default globs) reads paths only and still OVER-matches when unsure. NOT enough on its
+  own: a folder called `admin`, a UI component that only shows a price or a customer, a `*.test.*` / `*.spec.*`
+  file. A credential-shaped name is always sensitive. `sensitiveGlobs`
   REPLACES it and the structural globs) — a false positive only upgrades LITE to FULL. Gate: Seat C + Seat X; Docker in round 1
   (then path-scoped); round-1 mutation probe; up to the packet's max rounds.
 - **LITE** — at most 400 production LOC, only T0/T1 tasks, no sensitive path, never the FINAL unit. Gate: ONE round of

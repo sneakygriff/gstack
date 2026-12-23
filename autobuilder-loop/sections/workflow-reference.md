@@ -60,7 +60,7 @@ Workflow:
          gateAttempt (gate cache-buster, +1 per resume after a quota wait), deltaKnown, privtest,
          suiteShards (1-6, default 4: parallel shards of the one full-suite run at Integrate; needs privtest.
            A project with fewer test files than shards must set it to 1: an empty shard counts as a failed run),
-         liteLocCap (400), sensitiveGlobs (replaces the S1 classifier + structural globs), acceptDegraded (the operator's record)}
+         liteLocCap (400), sensitiveGlobs (replaces the default classifier + structural globs, test files included), acceptDegraded (the operator's record)}
   resumeFromRunId: <state.json workflow_run_id>   # resume only; every other arg byte-identical except gateAttempt
 ```
 Omit an optional arg rather than passing an empty value — prompts stay byte-stable so a resume replays
