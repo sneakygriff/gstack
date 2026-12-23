@@ -385,13 +385,13 @@ const STR = { type: 'string' }
 const STRS = { type: 'array', items: STR }
 const CHECKS = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, exit_code: { type: 'number' }, source: { type: 'string', enum: ['coder', 'wrapper'] } }, required: ['name', 'command', 'exit_code'] } } // retro-2026-10-19 item 12; source: who ran it on a CLI lane
 // bin/gstack-check-run's receipt.json, copied by the agent that ran it (receiptGap)
-const RECEIPT = { type: 'object', properties: { cwd: STR, head_before: STR, head_after: STR, clean_before: { type: 'boolean' }, clean_after: { type: 'boolean' }, entries: { type: 'array', items: { type: 'object', properties: { id: STR, command: STR, exit_code: { type: 'integer' }, seconds: { type: 'number' }, log: STR }, required: ['id', 'command', 'exit_code'] } } }, required: ['cwd', 'head_before', 'head_after', 'clean_before', 'clean_after', 'entries'] }
+const RECEIPT = { type: 'object', properties: { cwd: STR, head_before: STR, head_after: STR, clean_before: { type: 'boolean' }, clean_after: { type: 'boolean' }, entries: { type: 'array', items: { type: 'object', properties: { id: STR, command: STR, exit_code: { type: 'integer' }, seconds: { type: 'number' }, log: STR, failing_files: STRS, failing_files_count: { type: 'integer' }, failing_files_complete: { type: 'boolean' }, failures: { type: 'array', items: { type: 'object', properties: { name: STR, error: STR }, required: ['name', 'error'] } } }, required: ['id', 'command', 'exit_code'] } } }, required: ['cwd', 'head_before', 'head_after', 'clean_before', 'clean_after', 'entries'] }
 const ENV = { type: 'object', properties: { status: STR, head: STR, receipt: RECEIPT, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
-const SUITE_PROPS = { suite_failing: STRS, suite_failing_complete: { type: 'boolean' }, suite_control: STR }
-const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt', 'suite_failing_complete'] }
-const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, failures: { type: 'array', items: { type: 'object', properties: { file: STR, failed: STRS, complete: { type: 'boolean' }, setup_error: STR }, required: ['file', 'failed', 'complete'] } }, notes: STR }, required: ['receipt'] }
+const SUITE_PROPS = { suite_failing: STRS, suite_control: STR }
+const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt'] }
+const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, notes: STR }, required: ['receipt'] }
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['status', 'head', 'prod_loc', 'test_loc', 'linear', 'files', 'receipt'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 // scope: full_suite = the whole suite (absent = targeted); concurrency: a multi-connection / race suite, repeated 5x as proof
@@ -494,6 +494,7 @@ const SECRET_RES = [
   [/\bgh[pousr]_[A-Za-z0-9]{30,}/g, '<token>'], [/\bgithub_pat_[A-Za-z0-9_]{30,}/g, '<token>'], [/\bsk-[A-Za-z0-9_-]{20,}/g, '<token>'],
   [/\bAuthorization\s*:\s*(?:Bearer|token|Basic)\s+\S+/gi, 'Authorization: <redacted>'], [/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer <redacted>'],
 ]
+const SCRUBBED = /<(url|token|redacted)>/ // what it leaves behind
 const scrubText = x => SECRET_RES.reduce((t, [re, to]) => t.replace(re, to), String(x))
 // strings at ANY depth are scrubbed; cycles are detected (never a depth cut-off).
 // OUTPUT points (finish / writeState / main; ids=true) exempt the VALIDATED identity fields BY FIELD, never by string:
@@ -507,9 +508,9 @@ const ID_MAP_KEYS = new Set(['prs']) // objects keyed by a unit directory (safe(
 const ID_MAPKEY_RE = /^[A-Za-z0-9._-]{1,60}$/
 // OUTPUT (ids=true): a repo-path list under a path key shows a credential-shaped path as <path:ID> (round 23: never the
 // scrubbed config/<token>.ts form, which still names its structure)
-const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'].concat('suite_failing'))
+const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'].concat('suite_failing', 'failing_files'))
 function scrubDeep(x, seen = new WeakSet(), ids = false, key = '') {
-  if (ids && OUT_PATH_KEYS.has(key) && Array.isArray(x)) x = x.map(v => typeof v === 'string' && pathSecret(v) ? `<path:${pathId(v)}>` : v)
+  if (ids && OUT_PATH_KEYS.has(key) && Array.isArray(x)) x = x.map(v => typeof v === 'string' && pathSecret(v) ? `<path:${pathId(v)}>` : typeof v === 'string' && SCRUBBED.test(v) ? '<path:credential-shaped>' : v)
   if (typeof x === 'string') return ids && ID_KEYS.has(key) && ID_VAL_RE.test(x) ? x : scrubText(x)
   if (x === null || typeof x !== 'object') return x
   if (seen.has(x)) return '[cycle]'
@@ -681,7 +682,7 @@ async function finish(res0) {
 // A check command never says where it runs. The two things that differ per place are tokens the script fills in, so the
 // command that must run is known here to the last character and a receipt is compared by plain equality.
 const DB_TOK = '@DB@', WT_TOK = '@WT@', FILE_TOK = '@FILE@', SUITE_ID = 'full suite'
-const CHECK_RULE = `A check command is one bare command that runs from the root of any checkout: no cd, no lane, run or task-worktree path, one line, with only "&&" and "|" between commands: no ";", no "||", no background "&", not even inside quotes (split it into two checks, or name a script), and "!" only as its first word; it runs under bash -e -o pipefail${opt(A.privtest, p => `; a DB-backed test runs as ${p} ${DB_TOK} ${WT_TOK} run <files>, with ${DB_TOK} and ${WT_TOK} left exactly like that (the script fills in the database and the checkout)`)}. concurrency = true for a multi-connection / race suite (the script repeats it 5x).`
+const CHECK_RULE = `A check command is one bare command that runs from the root of any checkout: no cd, no lane, run or task-worktree path, one line, with only "&&" and "|" between commands: no ";", no "||", no background "&", not even inside quotes (split it into two checks, or name a script), and "!" only as its first word; no URL and nothing that looks like a credential (put it in a script); it runs under bash -e -o pipefail${opt(A.privtest, p => `; a DB-backed test runs as ${p} ${DB_TOK} ${WT_TOK} run <files>, with ${DB_TOK} and ${WT_TOK} left exactly like that (the script fills in the database and the checkout)`)}. concurrency = true for a multi-connection / race suite (the script repeats it 5x).`
 const PROJECT_ASK = `checks = the project's own typecheck and lint commands (only those it has); full_suite_command = its default whole-suite command; test_file_command = the command that runs ONE test file, with ${FILE_TOK} as a word of its own where the file goes, and no quotes`
 const pathRe = p => new RegExp(`(?<![A-Za-z0-9_.@/-])${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z0-9_.-])`, 'g')
 // -> { command } with the known checkouts replaced by the token, or { why } it could not run anywhere else
@@ -689,7 +690,9 @@ function placeFree(cmd) {
   let c = String(cmd || '').trim()
   for (const root of [LANE].concat(TASKS.map(t => `${RUN}/wt/${safe(`${U}-${t.id}`)}`))) c = c.replace(pathRe(root), WT_TOK)
   const rest = has(A.privtest) ? c.split(A.privtest).join('') : c
+  const plain = fill(c, 'db', '/wt').split(FILE_TOK).join('f') // agent text and receipts are scrubbed on intake: such a command would run changed, or compare equal to another
   const why = !c ? 'it has no command'
+    : scrubText(plain) !== plain || SCRUBBED.test(plain) ? 'it contains a URL or credential-shaped text: put it in a script'
     : /(^|[\s;&|(])cd\s/.test(c) ? 'it changes directory'
     : /[;\r\n]|\|\||\S\s+!\s/.test(c) || c.replace(/&&|[<>]&|&>/g, '').includes('&') ? 'only "&&" and "|" may stand between commands (no ";", line break, "||" or background "&"), and "!" only first: anything else can hide a failure'
       : [RUN, REPO].some(p => pathRe(p).test(rest)) ? 'it names a run or repository path'
@@ -739,21 +742,22 @@ function suiteSpec() {
   const same = [project.full_suite_command].concat(has(A.privtest) ? ['vitest run', 'npx vitest run', 'bunx vitest run'].concat(['run', 1, 2, 3, 4, 5, 6].map(n => `${A.privtest} ${DB_TOK} ${WT_TOK} ${n === 'run' ? n : `shards ${n}`}`)) : [])
   return toSpec(suiteDemands().filter(c => !same.includes(c.command)), `${DB}_own`, LANE, 1, 'suite ').concat(suiteEntry())
 }
-const SUITE_NOTE = `The entry "${SUITE_ID}" is the unit's one full-suite run. suite_failing = every file it failed in (repo-relative), suite_failing_complete = whether that list is the whole story: ${has(A.privtest) ? 'failing_files and failing_files_complete of "$D/run/suite/result.json", copied as they are' : 'true only when its log attributes every failure to a file you list; a crash, a hook failure or an unhandled error outside a file = false; a pass in which nothing errored = true'}. When it failed, suite_control = one test file that passed in this run, that git -C ${LANE} diff --name-only ${BASE}...HEAD does not list and that needs the same setup as the failed ones (a database test when they are): it shows whether the base can run tests at all. None = leave it out. Never re-run a failed file: the script orders that itself.`
+const SUITE_NOTE = `The entry "${SUITE_ID}" is the unit's one full-suite run. suite_failing = failing_files of that entry in the receipt, every path as it stands in the file, none left out; no such list = leave it out. When it failed, suite_control = one test file that passed in this run, that git -C ${LANE} diff --name-only ${BASE}...HEAD does not list and that needs the same setup as the failed ones (a database test when they are): it shows whether the base can run tests at all. None = leave it out. Never re-run a failed file: the script orders that itself.`
 
 // The agent that committed runs the helper on the final clean HEAD and returns the receipt. `more` = text after the spec.
 const proofText = (spec, cwd, tag, more = '') => `PROOF RUN: the last thing you do in ${cwd}, on the committed HEAD with a clean tree (git -C ${cwd} status --porcelain prints nothing). D=${RUN}/attempts/${safe(`${U}-proof-${tag}`)}/$(date -u +%Y%m%dT%H%M%SZ)-$$; mkdir -p "$D"; write the JSON of the SPEC line below, byte for byte, to "$D/spec.json" with a quoted heredoc; start once in the background: ${SK}/bin/gstack-check-run --spec "$D/spec.json" --cwd ${cwd} --out "$D/run" > "$D/log" 2>&1. It runs each command once, as given. Poll for "$D/run/receipt.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. receipt = the content of that file, copied field by field, failures included. Never change, wrap, add or leave out an entry yourself. Any edit or commit afterwards makes the receipt worthless: then do a whole new PROOF RUN in a new D.
 SPEC ${J(spec)}
 ${more}`
-const exitOf = (r, id) => (arr(r && r.entries).find(e => e.id === id) || {}).exit_code
+const entryIn = (r, id) => arr(r && r.entries).find(e => e.id === id) || {}, exitOf = (r, id) => entryIn(r, id).exit_code
 // '' when the receipt is about exactly this spec, in this worktree, on this unchanged clean head. The spec is scrubbed the
-// way ask() scrubs every envelope, so both sides went through the same function.
+// way ask() scrubs every envelope; a command the scrub would change is refused, or two different ones could look equal.
 function unbound(r, spec, cwd, head) {
   if (!r || !arr(r.entries).length) return 'no receipt of the checks'
   if (r.cwd !== cwd) return 'the receipt is about another worktree'
   if (!SHA_RE.test(String(head || '')) || r.head_before !== head || r.head_after !== head) return `the receipt is not about the head ${head || '(none reported)'}`
   if (r.clean_before !== true || r.clean_after !== true) return 'the tree was not clean during the checks'
-  if (r.entries.length !== spec.length || spec.some((e, i) => r.entries[i].id !== scrubText(e.id) || r.entries[i].command !== scrubText(e.command))) return 'the receipt does not list exactly the commands that were asked for'
+  if (spec.some(e => scrubText(e.command) !== e.command)) return 'a command holds a URL or credential-shaped text (often a path), so no receipt can show that exactly this one ran'
+  if (r.entries.length !== spec.length || spec.some((e, i) => r.entries[i].id !== scrubText(e.id) || r.entries[i].command !== e.command)) return 'the receipt does not list exactly the commands that were asked for'
   return r.entries.some(e => !Number.isInteger(e.exit_code)) ? 'the receipt lacks an exit code' : ''
 }
 // ... and every entry passed. `but` = the suite entry, whose failures suiteGap() judges file by file.
@@ -768,18 +772,20 @@ const movedOn = head => (head === provenHead ? '' : `the lane is at ${head}, not
 // '' when the red files of the suite are explained, else why not. The script names the files, builds the runs that could
 // explain them and reads the receipts; an agent only judges what a flaky test covers.
 const MAX_RED = 20
-const FAILURES = id => `For each "${id}:" file of the SPEC that failed return one entry in failures, read from its log: {file, failed, complete, setup_error}. failed = the text after the file name in EVERY failure heading of that file, tests and suites alike, verbatim. setup_error = when anything failed outside a test (setup, beforeAll, collection, import): the ONE line directly below the first such heading, verbatim, even when it is only the name of an error class; never a later or more telling line; otherwise leave it out. complete = true only when the log shows every failure of the file and all of them are listed.`
-// The same failure as at the base: both lists complete, nothing fails here that does not fail there, same setup error.
+// The same failure as at the base, read from both logs by gstack-check-run: every {name, error} pair occurs here at most as
+// often as there. One that is gone here is fine. A failure that prints another value on every run is never the same, so its
+// file stays RED even if it is old: that is accepted, because nothing can tell such a value from a new fault.
 function sameFailure(f, here, there) {
-  const [x, y] = [here, there].map(p => { const e = arr(p.failures).filter(v => v && v.file === f); return e.length === 1 && e[0].complete === true ? e[0] : null })
-  if (!x || !y || !(arr(x.failed).length || has(x.setup_error))) return false
-  return arr(x.failed).every(n => arr(y.failed).includes(n)) && (!has(x.setup_error) || x.setup_error === y.setup_error)
+  const pairs = e => (e && e.failing_files_complete === true && e.failing_files_count === 1 && arr(e.failing_files).join() === f && arr(e.failures).length && e.failures.every(x => x && has(x.error)) ? e.failures.map(x => J([x.name, x.error])) : null)
+  const [x, y] = [pairs(here), pairs(there)], times = (xs, k) => xs.filter(v => v === k).length
+  return !!x && !!y && x.every(k => times(x, k) <= times(y, k))
 }
 async function suiteGap(r, changed, head, ph) {
-  const code = exitOf(r.receipt, SUITE_ID), failing = uniq(arr(r.suite_failing))
-  if (r.suite_failing_complete !== true) return 'the list of full-suite failures is not confirmed complete (suite_failing_complete)'
+  const suite = entryIn(r.receipt, SUITE_ID), code = suite.exit_code, failing = arr(r.suite_failing), distinct = uniq(failing).length
   if (code === 0) return failing.length ? 'the full suite exited 0 but failing files are named' : ''
   if (!failing.length) return `the full suite exited ${code} and no failing file is named`
+  if (suite.failing_files_complete !== true) return 'the log of the full suite does not name every failure (failing_files_complete)'
+  if (failing.length !== suite.failing_files_count || distinct !== failing.length) return `suite_failing is not the list of the receipt: ${distinct} file(s) named, ${suite.failing_files_count ?? 'none'} counted`
   const own = failing.filter(f => arr(changed).includes(f))
   if (own.length) return `failed test file(s) this unit changed: ${showPaths(own)}`
   if (failing.length > MAX_RED || failing.some(pathSecret)) return `full-suite failures that are not explained one by one (over ${MAX_RED}, or a credential-shaped name): ${showPaths(failing.slice(0, 5))}`
@@ -790,7 +796,7 @@ async function suiteGap(r, changed, head, ph) {
   }
   // the control: a test file that passes here and must pass at the base too, or a failure there proves nothing
   const ctl = String(r.suite_control || ''), named = PATH_OK(ctl) && !failing.includes(ctl) // a credential-shaped name was scrubbed on intake: no valid path any more
-  const a = await run('alone', failing.map(f => fileEntry('alone', f, `${DB}_rerun`, LANE)).concat(named ? fileEntry('control', ctl, `${DB}_rerun`, LANE) : []), LANE, head, '', `For each "alone:" file of the SPEC that passed return one entry in evidence: {file, covers_changed, evidence}. covers_changed = does that test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED. ${FAILURES('alone')}`)
+  const a = await run('alone', failing.map(f => fileEntry('alone', f, `${DB}_rerun`, LANE)).concat(named ? fileEntry('control', ctl, `${DB}_rerun`, LANE) : []), LANE, head, '', `For each "alone:" file of the SPEC that passed return one entry in evidence: {file, covers_changed, evidence}. covers_changed = does that test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED.`)
   if (a.why) return `the failed files could not be run alone: ${a.why}`
   const alone = f => exitOf(a.p.receipt, `alone: ${f}`) === 0
   const unrelated = f => { const ev = arr(a.p.evidence).filter(e => e && e.file === f); return ev.length > 0 && ev.every(e => e.covers_changed === false && String(e.evidence || '').trim() !== '') }
@@ -799,14 +805,15 @@ async function suiteGap(r, changed, head, ph) {
   const red = failing.filter(f => !alone(f))
   if (!red.length) return ''
   if (exitOf(a.p.receipt, `control: ${ctl}`) !== 0) return `no usable control (suite_control: an unchanged test file that passes in the lane), so nothing can show these failures are older than this unit: ${showPaths(red)}`
+  // (that worktree is at BASE, so ls-files answers for the base; <sha>:<path> would look like user:pass@host with an @segment)
   // still red alone: pre-existing only when the file exists at the base and fails there too, where the control passes
   const task = safe(`${U}-suite-base`), wt = `${RUN}/wt/${task}`
-  const b = await run('base', [{ id: `control in base: ${ctl}`, command: `git cat-file -e ${shq(`${BASE}:${ctl}`)}` }, { id: `control unchanged: ${ctl}`, command: `git --literal-pathspecs diff --quiet ${BASE} ${head} -- ${shq(ctl)}` }, fileEntry('control', ctl, `${DB}_base`, wt)].concat(red.flatMap(f => [{ id: `in base: ${f}`, command: `git cat-file -e ${shq(`${BASE}:${f}`)}` }, fileEntry('at base', f, `${DB}_base`, wt)])), wt, BASE, `First ${GL} worktree add --run-dir ${RUN} --task ${task} --base ${BASE} --detach --repo ${REPO}, and install the project's dependencies there (a test that cannot start proves nothing). `, `${FAILURES('at base')} Afterwards ${GL} worktree rm --run-dir ${RUN} --task ${task} --force.`)
+  const b = await run('base', [{ id: `control in base: ${ctl}`, command: `git --literal-pathspecs ls-files --error-unmatch -- ${shq(ctl)}` }, { id: `control unchanged: ${ctl}`, command: `git --literal-pathspecs diff --quiet ${BASE} ${head} -- ${shq(ctl)}` }, fileEntry('control', ctl, `${DB}_base`, wt)].concat(red.flatMap(f => [{ id: `in base: ${f}`, command: `git --literal-pathspecs ls-files --error-unmatch -- ${shq(f)}` }, fileEntry('at base', f, `${DB}_base`, wt)])), wt, BASE, `First ${GL} worktree add --run-dir ${RUN} --task ${task} --base ${BASE} --detach --repo ${REPO}, and install the project's dependencies there (a test that cannot start proves nothing). `, `Afterwards ${GL} worktree rm --run-dir ${RUN} --task ${task} --force.`)
   if (b.why) return `the failed files could not be run at the base: ${b.why}`
   if (['control in base', 'control unchanged', 'control'].some(k => exitOf(b.p.receipt, `${k}: ${ctl}`) !== 0)) return `the control ${showPaths([ctl])} is not an unchanged test file that passes at the base, so the failures there prove nothing: ${showPaths(red)}`
   const open = red.filter(f => { const c = exitOf(b.p.receipt, `at base: ${f}`); return exitOf(b.p.receipt, `in base: ${f}`) !== 0 || c === 0 || c > 125 }) // 126, 127 and signals = it never ran
   if (open.length) return `full-suite failure(s) of this unit: ${showPaths(open)}`
-  const fresh = red.filter(f => !sameFailure(f, a.p, b.p))
+  const fresh = red.filter(f => !sameFailure(f, entryIn(a.p.receipt, `alone: ${f}`), entryIn(b.p.receipt, `at base: ${f}`)))
   return fresh.length ? `file(s) that fail at the base too, but not shown to fail in the same way there: ${showPaths(fresh)}` : ''
 }
 

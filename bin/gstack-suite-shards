@@ -19,7 +19,7 @@
 # 129/130/143 = interrupted; HUP/INT/TERM go to the process groups of the shards this run started
 # and to nothing else.
 # failing_files_complete is true only when each log holds one summary, every FAIL line names a file and
-# their number is that summary's count of failed files.
+# their number is that summary's count of failed files. failing_files_count = the length of failing_files.
 set -u
 export LC_ALL=C
 
@@ -152,7 +152,7 @@ done | awk -F'\t' -v want="$N" -v wall="$WALL" -v stopped="$STOPPED" '
   function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/[\001-\037]/, "?", s); return "\"" s "\"" }
   function obj(a, b, c) { return "{\"passed\":" a ",\"failed\":" b ",\"skipped\":" c "}" }
   $1 == "S" { id = $2; db[id] = $3; code[id] = $4; log_[id] = $5 }
-  $1 == "F" { named[id]++; if (!($2 in seen)) { seen[$2] = 1; fl = fl (fl == "" ? "" : ",") q($2) } }
+  $1 == "F" { named[id]++; if (!($2 in seen)) { seen[$2] = 1; fn++; fl = fl (fl == "" ? "" : ",") q($2) } }
   $1 == "X" { broken[$2] = 1 }
   $1 == "C" && $2 == id {
     records[id]++; loose[id] = $3 + 0; vague[id] = ($3 ~ /\?/); have[id] = 0
@@ -180,7 +180,7 @@ done | awk -F'\t' -v want="$N" -v wall="$WALL" -v stopped="$STOPPED" '
     }
     ok = (!allbad && stopped == "")
     print "{\"ok\":" (ok ? "true" : "false") ",\"shards\":[" sh "],\"total\":{\"files\":" obj(t[1] + 0, t[2] + 0, t[3] + 0) ",\"tests\":" obj(t[4] + 0, t[5] + 0, t[6] + 0) "}" \
-      ",\"failing_files\":[" fl "],\"failing_files_complete\":" (partial || stopped != "" ? "false" : "true") ",\"interrupted\":" q(stopped) ",\"wall_seconds\":" wall "}"
+      ",\"failing_files\":[" fl "],\"failing_files_count\":" (fn + 0) ",\"failing_files_complete\":" (partial || stopped != "" ? "false" : "true") ",\"interrupted\":" q(stopped) ",\"wall_seconds\":" wall "}"
   }' > "$OUT/result.json.tmp" && mv "$OUT/result.json.tmp" "$OUT/result.json" || { echo 'gstack-suite-shards: could not write the result' >&2; exit 1; }
 cat "$OUT/result.json"
 [ -z "$STOPPED" ] || exit "$STOP_CODE"

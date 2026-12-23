@@ -95,3 +95,94 @@ for (const [sig, code] of [['SIGTERM', 143], ['SIGINT', 130], ['SIGHUP', 129]] a
   for (const n of ['kid', 'pid']) { const pid = Number(fs.readFileSync(`${f.dir}/${n}`, 'utf8')); await until(() => !alive(pid)); }
   expect(fs.existsSync(`${f.dir}/second`)).toBe(false); expect(fs.existsSync(`${f.out}/receipt.json`)).toBe(false);
 }, 60_000);
+
+// ---- what a failed log says: real vitest output (paths replaced, @HEX@ = the random schema suffix) ----
+const FIX = path.join(import.meta.dir, 'fixtures/check-run');
+const log = (name: string, root: string, hex = '47fc906d6cca', edit: (s: string) => string = (s) => s) => edit(fs.readFileSync(path.join(FIX, `${name}.txt`), 'utf8').replaceAll('@ROOT@', root).replaceAll('@HEX@', hex));
+function read(text: string, root: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-run-')); dirs.push(dir);
+  fs.writeFileSync(path.join(dir, 'x.log'), text);
+  const r = spawnSync(helper, ['failures', '--log', path.join(dir, 'x.log'), '--root', root], { encoding: 'utf8', timeout: 30_000 });
+  expect([r.status, r.stderr]).toEqual([0, '']);
+  return JSON.parse(r.stdout) as { files: { file: string; failures: { name: string; error: string }[] }[]; failing_files_count: number; complete: boolean };
+}
+const swap = (a: string | RegExp, b: string) => (s: string) => { const t = s.replace(a, () => b); expect(t).not.toBe(s); return t; };
+
+for (const [name, n] of [['seed-defang', 1], ['product-id-band', 6], ['mix', 13]] as const) test(`${name}: two runs in other checkouts with other random suffixes give the same failures`, () => {
+  const a = read(log(name, '/srv/lane'), '/srv/lane'), b = read(log(name, '/srv/run/wt/u1-suite-base', 'c89a9ef6ad32'), '/srv/run/wt/u1-suite-base');
+  expect(a).toEqual(b); expect(a.complete).toBe(true); expect(a.files.flatMap((f) => f.failures)).toHaveLength(n); expect(a.failing_files_count).toBe(a.files.length);
+  for (const f of a.files.flatMap((x) => x.failures)) expect(f.error).toMatch(/^[0-9a-f]{16} \S/);
+  expect(JSON.stringify(a)).not.toContain('/srv/');
+});
+
+test('a bare class line goes on to the message, the frames and source excerpts do not count', () => {
+  const e = read(log('seed-defang', '/srv/lane'), '/srv/lane').files[0].failures[0];
+  expect(e.name).toBe('seed defang — create-only NOOP proof suite (catalog-b1 T9)');
+  expect(e.error).toContain('PrismaClientKnownRequestError: | Invalid `db.category.count()` invocation in | <root>/test/seed-defang.integration.test.ts:L:C | The table `seed_defang_test_<hex>.categories` does not exist');
+  const moved = read(log('seed-defang', '/srv/lane', undefined, (s) => swap(/→ 163 /, '→ 171 ')(swap(':163:19', ':171:19')(s))), '/srv/lane');
+  expect(moved.files[0].failures[0]).toEqual(e);
+});
+
+// each edit is another failure under the same heading
+const OTHER: Record<string, [string, string | RegExp, string]> = {
+  'the code': ['seed-defang', "code: 'P2021'", "code: 'P2022'"],
+  'the table': ['seed-defang', /\.categories` does/, '.hours` does'],
+  'the class': ['seed-defang', /\nPrismaClientKnownRequestError: \n/, '\nPrismaClientValidationError: \n'],
+  'a received value': ['mix', /\+ 2\n/, '+ 7\n'],
+  'a hex value that is compared': ['mix', 'Received: "tok_ab12cd34ef"', 'Received: "tok_ab12cd36ef"'],
+  'the cause': ['mix', 'Caused by: TypeError: inner x', 'Caused by: TypeError: inner y'],
+  'a line after an empty one': ['mix', '\nline two at', '\nline 2 at'],
+  'a digit-only suffix': ['mix', 'db_ab12cd34ef', 'db_1234567890'],
+};
+for (const [what, [name, a, b]] of Object.entries(OTHER)) test(`another failure is told apart by ${what}`, () => {
+  const x = read(log(name, '/srv/lane'), '/srv/lane'), y = read(log(name, '/srv/lane', undefined, swap(a, b)), '/srv/lane');
+  expect(y.complete).toBe(true); expect(y.files).not.toEqual(x.files); expect(y.files.map((f) => f.failures.map((e) => e.name))).toEqual(x.files.map((f) => f.failures.map((e) => e.name)));
+});
+
+test('compared values keep their random-looking parts whoever throws the error', () => {
+  for (const m of ['Error: expected tok_ab12cd3XX, got none', 'Error: Received tok_ab12cd3XX', 'AssertionError: tok_ab12cd3XX == none']) {
+    const [x, y] = ['4e', '5f'].map((v) => read(log('mix', '/srv/lane', undefined, swap('\nError: outer\n', `\n${m.replace('XX', v)}\n`)), '/srv/lane'));
+    expect(x.complete).toBe(true); expect(x).not.toEqual(y);
+  }
+});
+
+test('one name can stand for several failures, and merged headings keep their own', () => {
+  const { files } = read(log('mix', '/srv/lane'), '/srv/lane'), of = (f: string) => files.find((x) => x.file === f)!.failures;
+  const each = of('test/mix.test.ts').filter((e) => e.name === 's > each').map((e) => e.error);
+  expect(each).toHaveLength(3); expect(new Set(each).size).toBe(2);
+  expect(of('test/hook.test.ts').map((e) => e.name)).toEqual(['h1', 'h2']);
+  expect(of('test/imp.test.ts')).toEqual([{ name: '', error: expect.stringContaining("Cannot find module '../src/missing' imported from <root>/test/imp.test.ts") }]);
+});
+
+const OPEN: Record<string, [string, string | RegExp, string]> = {
+  'no summary (cut off)': ['seed-defang', /\n Test Files [^]*/, '\n'],
+  'two summaries': ['seed-defang', /\n Test Files .*/, '\n Test Files  1 failed (1)\n Test Files  1 failed (1)'],
+  'more failed files than headings': ['seed-defang', 'Test Files  1 failed', 'Test Files  2 failed'],
+  'more failed tests than listed': ['product-id-band', 'Tests  6 failed', 'Tests  7 failed'],
+  'a lost heading': ['product-id-band', /\n FAIL [^\n]*\(3\)[^]*?\[4\/6\]⎯+/, ''],
+  'an error outside a test': ['seed-defang', '\n   Start at', '\n     Errors  1 error\n   Start at'],
+  'a bare class and nothing else': ['mix', '\nError: connect refused\n', '\nError: \n'],
+  'an empty error': ['mix', '\nError: shared boom\n', '\n'],
+  'a heading without a file': ['seed-defang', ' FAIL  test/seed-defang.integration.test.ts >', ' FAIL  something >'],
+};
+for (const [what, [name, a, b]] of Object.entries(OPEN)) test(`complete is false: ${what}`, () => {
+  const code = (s: string) => (what.startsWith('a bare') ? swap(/::error[^\n]*\n/, '')(s) : s);
+  expect(read(log(name, '/srv/lane', undefined, (s) => code(swap(a, b)(s))), '/srv/lane').complete).toBe(false);
+});
+test('a bare class with a code is enough; output of another runner is not', () => {
+  expect(read(log('mix', '/srv/lane', undefined, swap('\nError: connect refused\n', '\nError: \n')), '/srv/lane').complete).toBe(true);
+  for (const text of ['', 'src/a.ts(1,2): error TS2304\n', 'test/a.test.ts:\n(fail) adds [0.1ms]\n\n 0 pass\n 1 fail\n']) expect(read(text, '/srv/lane')).toEqual({ files: [], failing_files_count: 0, complete: false });
+});
+
+test('the receipt carries what the logs of failed entries say, with the checkout as the root', () => {
+  const f = fixture(), cat = (n: string, name: string) => { fs.writeFileSync(`${f.dir}/${n}.txt`, log(name, f.wt)); return `cat '${f.dir}/${n}.txt' && exit 1`; };
+  const shards = JSON.stringify({ ok: false, failing_files: ['test/a.test.ts', 'test/b.test.ts'], failing_files_count: 2, failing_files_complete: true, wall_seconds: 3 });
+  const r = run(argv(f, [{ id: 'one', command: cat('one', 'product-id-band') }, { id: 'many', command: cat('many', 'mix') }, { id: 'lint', command: 'echo no; false' }, { id: 'suite', command: `echo '${shards}'; false` }, { id: 'ok', command: `cat '${f.dir}/one.txt'` }]));
+  const [one, many, lint, suite, ok] = r.rc.entries;
+  expect(one).toMatchObject({ exit_code: 1, failing_files: ['test/product-id-band.integration.test.ts'], failing_files_count: 1, failing_files_complete: true, log: `${f.out}/1.log` });
+  expect(one.failures).toEqual(read(log('product-id-band', '/srv/x'), '/srv/x').files[0].failures);
+  expect(many).toMatchObject({ failing_files_count: 3, failing_files_complete: true }); expect(many.failures).toBeUndefined();
+  expect(lint).toMatchObject({ exit_code: 1, failing_files: [], failing_files_complete: false });
+  expect(suite).toMatchObject({ failing_files: ['test/a.test.ts', 'test/b.test.ts'], failing_files_count: 2, failing_files_complete: true });
+  expect(Object.keys(ok).sort()).toEqual(['command', 'exit_code', 'id', 'log', 'seconds']);
+}, 30_000);

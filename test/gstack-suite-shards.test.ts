@@ -33,7 +33,7 @@ test('all shards green: exit 0, one database and one log per shard, totals summe
   const f = fixture(PASS), r = run([...argv(f), '--', '--maxWorkers=2']);
   expect(r.code).toBe(0); expect(r.res.ok).toBe(true); expect(r.res.shards).toHaveLength(4);
   expect(r.res.total).toEqual({ files: { passed: 12, failed: 0, skipped: 0 }, tests: { passed: 160, failed: 0, skipped: 8 } });
-  expect(r.res.failing_files).toEqual([]); expect(Number.isInteger(r.res.wall_seconds)).toBe(true);
+  expect(r.res.failing_files).toEqual([]); expect(r.res.failing_files_count).toBe(0); expect(Number.isInteger(r.res.wall_seconds)).toBe(true);
   for (let i = 1; i <= 4; i++) {
     expect(fs.readFileSync(path.join(f.dir, `args-${i}`), 'utf8').trim()).toBe(`ab_u1_s${i}of4 ${f.wt} run --shard=${i}/4 --maxWorkers=2`);
     expect(r.res.shards[i - 1]).toMatchObject({ shard: i, ok: true, exit: 0, db: `ab_u1_s${i}of4`, log: path.join(f.out, `shard-${i}.log`) });
@@ -54,7 +54,7 @@ test('one failing shard fails the run and names each failing file once', () => {
   expect(r.code).toBe(1); expect(r.res.ok).toBe(false);
   expect(r.res.shards.map((s: any) => s.ok)).toEqual([true, false, true, true]);
   expect(r.res.shards[1]).toMatchObject({ exit: 1, reason: 'exit 1', files: { passed: 1, failed: 2 }, tests: { failed: 2 } });
-  expect(r.res.failing_files).toEqual(['test/a.test.ts', 'src/b "q".test.tsx']); expect(r.res.failing_files_complete).toBe(true);
+  expect(r.res.failing_files).toEqual(['test/a.test.ts', 'src/b "q".test.tsx']); expect(r.res.failing_files_count).toBe(2); expect(r.res.failing_files_complete).toBe(true);
 }, 30_000);
 
 const RED: Record<string, [string, string]> = {

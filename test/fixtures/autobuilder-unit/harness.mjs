@@ -71,15 +71,22 @@ const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1
 // exit code of an entry (sc.exit) or damages the receipt (sc.damage), one thing at a time.
 const specOf = p => JSON.parse((String(p).match(/\nSPEC (\[.*\])\n/) || [])[1] || 'null')
 const cwdOf = p => (p.match(/PROOF RUN: the last thing you do in (\S+), on/) || [])[1]
+const arrOf = v => (Array.isArray(v) ? v : [])
+const pairs = (...xs) => xs.map(x => (Array.isArray(x) ? { name: x[0], error: x[1] } : { name: x, error: '0123456789abcdef Error: boom' }))
 const receiptOf = (L, p, head, sc, extra = []) => {
   const spec = specOf(p)
   if (!spec) return undefined
-  const entries = spec.concat(extra).map(e => ({ ...e, exit_code: (sc.exit && sc.exit(e.id, L)) || 0, seconds: 1, log: '/x.log' }))
+  const entries = spec.concat(extra).map(e => ({ ...e, exit_code: (sc.exit && sc.exit(e.id, L)) || 0, seconds: 1, log: '/x.log' })).map(e => (e.exit_code ? { ...e, ...factsOf(e.id, sc, L) } : e))
   const r = { cwd: cwdOf(p), head_before: head, head_after: head, clean_before: true, clean_after: true, entries }
   return (sc.damage && sc.damage(L, r)) || r
 }
-// what the agent reads from the logs of the red files: one failing test each, unless sc.failures says otherwise
-const failuresOf = (L, p, sc) => (specOf(p) || []).filter(e => /^(alone|at base): /.test(e.id) && sc.exit && sc.exit(e.id, L)).map(e => ({ file: e.id.replace(/^(alone|at base): /, ''), failed: ['s > old'], complete: true, ...(sc.failures && sc.failures(e.id)) }))
+// what gstack-check-run reads from the log of a failed entry: one failing test in the file the entry runs, unless sc.facts
+// says otherwise; the full suite counts the files the scenario names
+function factsOf(id, sc, L) {
+  const f = (id.match(/^(?:alone|at base|control): (.*)$/) || [])[1], suite = arrOf((/^full suite /.test(L) ? sc.late : sc.suite || {})?.suite_failing)
+  const facts = f ? { failing_files: [f], failing_files_count: 1, failing_files_complete: true, failures: pairs('s > old') } : { failing_files: suite, failing_files_count: suite.length, failing_files_complete: id === 'full suite' }
+  return { ...facts, ...(sc.facts && sc.facts(id, L)) }
+}
 const promptOf = (c, re) => (c.find(x => re.test(x.label)) || { prompt: '' }).prompt
 const entryOf = (c, re, id) => (specOf(promptOf(c, re)) || []).find(e => (id instanceof RegExp ? id.test(e.id) : e.id === id)) || {}
 const on = (re, f) => (L, r) => { if (re.test(L)) f(r) } // damage only the receipts of these labels
@@ -92,6 +99,7 @@ const APART = [{ file: 'test/a.test.ts', covers_changed: false, evidence: 'impor
 // ... or fails alone too, and at the base it ends with these exit codes
 const OLDCODES = { 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': 1 }
 const OLD = (atBase, inBase, o = {}) => ({ suite: { suite_failing: REDFILE, suite_control: 'test/ok.test.ts' }, exit: codes({ 'full suite': 1, 'alone: test/a.test.ts': 1, 'at base: test/a.test.ts': atBase, 'in base: test/a.test.ts': inBase }), ...o })
+const BOTH = (here, there) => id => (/^alone/.test(id) ? { failures: here } : /^at base/.test(id) ? { failures: there } : {})
 const SAMEWAY = /not shown to fail in the same way there: test\/a\.test\.ts/
 const PASSES = o => ({ ...o, expect: r => r.status === 'READY_TO_PUBLISH' })
 const late = c => c.filter(x => /^full suite /.test(x.label))
@@ -141,10 +149,10 @@ function makeAgent(sc, calls, ctx) {
     if (/^wave \d+ meter/.test(L)) return { prod_loc: sc.waveProd || 100, test_loc: 10 }
     if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck' }, ...JSON.parse((prompt.match(/Named checks: (\[.*?\])\./) || [])[1] || '[]')].map(n => ({ ...n, exit_code: 0 })), ...(/^esc-Build/.test(L) ? { receipt: receiptOf(L, prompt, SHA('b'), sc) } : {}) }
     if (L.startsWith('merge wave')) { const conflicts = sc.conflicts || [], rest = JSON.parse(prompt.match(/and of no other: (\[.*?\])\. An array/)[1]); return { status: 'GREEN', head: SHA('c'), conflicts, receipt: receiptOf(L, prompt, SHA('c'), sc, rest.filter(x => conflicts.includes(x.task)).flatMap(x => x.entries)) } }
-    if (L.startsWith('integrate')) { st.headN = 2; return { status: 'GREEN', head: head(), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, head(), sc), suite_failing_complete: true, ...sc.suite } }
-    if (/^full suite /.test(L)) return { files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, (prompt.match(/HEAD must be ([0-9a-f]{40})/) || [])[1], sc), suite_failing_complete: true, ...sc.late }
-    if (/^proof alone /.test(L)) return { receipt: receiptOf(L, prompt, st.gated && !st.fixed ? st.gated : head(), sc), evidence: sc.evidence, failures: failuresOf(L, prompt, sc) }
-    if (/^proof base /.test(L)) return { receipt: receiptOf(L, prompt, SHA('0'), sc), failures: failuresOf(L, prompt, sc) }
+    if (L.startsWith('integrate')) { st.headN = 2; return { status: 'GREEN', head: head(), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, head(), sc), ...sc.suite } }
+    if (/^full suite /.test(L)) return { files: sc.files || ['src/a.ts'], receipt: receiptOf(L, prompt, (prompt.match(/HEAD must be ([0-9a-f]{40})/) || [])[1], sc), ...sc.late }
+    if (/^proof alone /.test(L)) return { receipt: receiptOf(L, prompt, st.gated && !st.fixed ? st.gated : head(), sc), evidence: sc.evidence }
+    if (/^proof base /.test(L)) return { receipt: receiptOf(L, prompt, SHA('0'), sc) }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
     if (/gate start/.test(L)) { st.fixed = false; st.gated = head(); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
     if (/seat C/.test(L)) return SEATC_OK
@@ -1073,6 +1081,12 @@ const scenarios = {
   placeHiddenAndList: NOPLACE('false && true; true', HIDES),
   placeHiddenAndLines: NOPLACE('false && true\ntrue', HIDES),
   placeAndAllowed: PLACED('bun run gen && bun test a 2>&1 | cat', undefined, 'bun run gen && bun test a 2>&1 | cat'),
+  placeUrl: NOPLACE('DATABASE_URL=postgres://localhost/app bun test a', /it contains a URL or credential-shaped text: put it in a script/),
+  placeUserAtHost: NOPLACE('deploy-check me:pw@db.internal', /it contains a URL or credential-shaped text/),
+  placeUrlInArgs: { args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'x', checks: [{ name: 'db', command: 'psql postgres://localhost/app' }] }] }, expect: (r, c) => r.status === 'STOPPED' && /it contains a URL or credential-shaped text/.test(r.stopped) && !has(c, /^fix/) }, // args are never scrubbed
+  suiteScrubbedCommand: RED({ ...FLAKY(APART), suite: { suite_failing: ['test/a@b:'] }, exit: codes({ 'full suite': 1 }), why: /could not be run alone: .*no receipt can show/ }), // only the quote after it makes it look like user@host:x
+  placeAtSegment: PLACED('bun test src/app/@modal/page.test.ts', undefined, 'bun test src/app/@modal/page.test.ts'),
+  suiteAtSegment: PASSES({ ...OLD(1, 0, { suite: { suite_failing: ['src/app/@modal/page.test.ts'], suite_control: 'src/app/@side/ok.test.ts' } }), exit: id => (/^(full suite|alone|at base)/.test(id) ? 1 : 0) }),
   placeSemicolon: NOPLACE('bun run gen; bun test a', HIDES),
   placeTwoLines: NOPLACE('bun run gen\nbun test a', HIDES),
   placeSetPlusE: NOPLACE('set +e; bun test a; true', HIDES),
@@ -1120,36 +1134,44 @@ const scenarios = {
   suiteFlakySpec: { ...FLAKY(APART), expect: (r, c) => { const p = promptOf(c, /^proof alone/); return JSON.stringify(specOf(p)) === JSON.stringify([{ id: 'alone: test/a.test.ts', command: "bun test 'test/a.test.ts'" }]) && cwdOf(p) === '/lane' && ['{file, covers_changed, evidence}', 'vitest list --filesOnly --changed ' + SHA('0'), 'direct and transitive', 'unknown is RED'].every(t => p.includes(t)) && !has(c, /^proof base/) } },
   suiteFlakyOtherHead: RED({ ...FLAKY(APART), damage: on(/^proof alone/, x => { x.head_before = SHA('9') }), why: /could not be run alone: .*not about the head/ }),
   suiteFlakyOtherFileRun: RED({ ...FLAKY(APART), damage: on(/^proof alone/, x => { x.entries[0].command = "bun test 'test/b.test.ts'" }), why: /could not be run alone: .*exactly the commands/ }),
-  suitePassUnconfirmed: RED({ suite: { suite_failing_complete: undefined }, why: /not confirmed complete/ }),
-  suitePassIncomplete: RED({ suite: { suite_failing_complete: false }, why: /not confirmed complete/ }),
-  suiteListIncomplete: RED({ ...FLAKY(APART), suite: { suite_failing: REDFILE, suite_failing_complete: false }, why: /not confirmed complete/ }),
+  suiteListIncomplete: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_complete: false } : {}), why: /does not name every failure/ }),
+  suiteListUnread: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_complete: undefined } : {}), why: /does not name every failure/ }),
+  // the agent copied fewer files, or one twice, than the program counted
+  suiteFileDropped: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_count: 2 } : {}), why: /not the list of the receipt: 1 file\(s\) named, 2 counted/ }),
+  suiteFileTwice: RED({ ...FLAKY(APART), suite: { suite_failing: ['test/a.test.ts', 'test/a.test.ts'] }, why: /not the list of the receipt: 1 file\(s\) named, 2 counted/ }),
+  suiteNoCount: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_count: undefined } : {}), why: /not the list of the receipt/ }),
   suiteTooMany: RED({ suite: { suite_failing: Array.from({ length: 21 }, (_, i) => `test/f${i}.test.ts`) }, exit: codes({ 'full suite': 1 }), why: /not explained one by one/ }),
   suiteTokenPath: RED({ suite: { suite_failing: [TOK_PATH] }, exit: codes({ 'full suite': 1 }), secrets: [TOK], why: /credential-shaped name\): <path:/ }),
   suitePreexisting: PASSES(OLD(1, 0)),
   suitePreexistingSpec: { ...OLD(1, 0), expect: (r, c) => { const p = promptOf(c, /^proof base/); return JSON.stringify(specOf(p)) === JSON.stringify([
-    { id: 'control in base: test/ok.test.ts', command: `git cat-file -e '${SHA('0')}:test/ok.test.ts'` },
+    { id: 'control in base: test/ok.test.ts', command: "git --literal-pathspecs ls-files --error-unmatch -- 'test/ok.test.ts'" },
     { id: 'control unchanged: test/ok.test.ts', command: `git --literal-pathspecs diff --quiet ${SHA('0')} ${SHA('2')} -- 'test/ok.test.ts'` },
     { id: 'control: test/ok.test.ts', command: "bun test 'test/ok.test.ts'" },
-    { id: 'in base: test/a.test.ts', command: `git cat-file -e '${SHA('0')}:test/a.test.ts'` }, { id: 'at base: test/a.test.ts', command: "bun test 'test/a.test.ts'" }]) && cwdOf(p) === '/run/wt/u1-suite-base' && p.includes(`worktree add --run-dir /run --task u1-suite-base --base ${SHA('0')} --detach`) && entryOf(c, /^proof alone/, /^control/).command === "bun test 'test/ok.test.ts'" } },
+    { id: 'in base: test/a.test.ts', command: "git --literal-pathspecs ls-files --error-unmatch -- 'test/a.test.ts'" }, { id: 'at base: test/a.test.ts', command: "bun test 'test/a.test.ts'" }]) && cwdOf(p) === '/run/wt/u1-suite-base' && p.includes(`worktree add --run-dir /run --task u1-suite-base --base ${SHA('0')} --detach`) && entryOf(c, /^proof alone/, /^control/).command === "bun test 'test/ok.test.ts'" } },
   // two files that fail under the private runner on every unit: excused, with one control per receipt and one base worktree
   suitePreexistingEveryUnit: {
     args: DB_ARGS, suite: { suite_failing: ['test/seed.db.test.ts', 'test/band.db.test.ts'], suite_control: 'test/ok.db.test.ts' }, exit: id => (/^full suite|^alone|^at base/.test(id) ? 1 : 0),
-    failures: id => (/seed/.test(id) ? { failed: ['seed defang — create-only NOOP proof suite'], setup_error: 'PrismaClientKnownRequestError:' } : { failed: [0, 1, 2, 3, 4, 5].map(n => `Product.id band > (${n}) case`) }),
+    facts: id => (/seed/.test(id) ? { failures: pairs(['seed defang', '1f PrismaClientKnownRequestError: | The table is gone']) } : /band/.test(id) ? { failures: pairs(...[0, 1, 2, 3, 4, 5].map(n => `Product.id band > (${n}) case`)) } : {}),
     expect: (r, c) => r.status === 'READY_TO_PUBLISH' && [/^proof alone/, /^proof base/].every(l => c.filter(x => l.test(x.label)).length === 1 && specOf(promptOf(c, l)).filter(e => /^control:/.test(e.id)).length === 1)
       && entryOf(c, /^proof base/, /^control:/).command === "/tools/privtest.sh ab_u1_base /run/wt/u1-suite-base run 'test/ok.db.test.ts'" && specOf(promptOf(c, /^proof base/)).length === 7,
   },
   // same file, but not the same failure
-  suiteOtherTestFails: RED({ ...OLD(1, 0), failures: id => ({ failed: /^alone/.test(id) ? ['s > old', 's > new'] : ['s > old'] }), why: SAMEWAY }),
-  suiteFewerFailHere: PASSES({ ...OLD(1, 0), failures: id => ({ failed: /^alone/.test(id) ? ['s > old'] : ['s > old', 's > fixed'] }) }),
-  suiteListOpenHere: RED({ ...OLD(1, 0), failures: id => ({ complete: !/^alone/.test(id) }), why: SAMEWAY }),
-  suiteListOpenAtBase: RED({ ...OLD(1, 0), failures: id => ({ complete: !/^at base/.test(id) }), why: SAMEWAY }),
-  suiteNoNames: RED({ ...OLD(1, 0), failures: () => ({ failed: [] }), why: SAMEWAY }),
-  suiteNamesOfOtherFile: RED({ ...OLD(1, 0), failures: id => (/^at base/.test(id) ? { file: 'test/b.test.ts' } : {}), why: SAMEWAY }),
-  suiteSetupSame: PASSES({ ...OLD(1, 0), failures: () => ({ failed: ['s'], setup_error: 'PrismaClientKnownRequestError:' }) }),
-  suiteSetupCollection: PASSES({ ...OLD(1, 0), failures: () => ({ failed: [], setup_error: "Error: Cannot find module 'x'" }) }),
-  suiteSetupOtherError: RED({ ...OLD(1, 0), failures: id => ({ failed: ['s'], setup_error: /^alone/.test(id) ? 'TypeError: x is not a function' : 'PrismaClientKnownRequestError:' }), why: SAMEWAY }),
-  suiteSetupOnlyHere: RED({ ...OLD(1, 0), failures: id => ({ failed: ['s'], ...(/^alone/.test(id) ? { setup_error: 'TypeError: x' } : {}) }), why: SAMEWAY }),
-  suiteFailuresAsked: { ...OLD(1, 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && [[/^proof alone/, 'alone'], [/^proof base/, 'at base']].every(([l, id]) => promptOf(c, l).includes(`For each "${id}:" file of the SPEC that failed return one entry in failures`)) },
+  suiteOtherTestFails: RED({ ...OLD(1, 0), facts: BOTH(pairs('s > old', 's > new'), pairs('s > old')), why: SAMEWAY }),
+  suiteFewerFailHere: PASSES({ ...OLD(1, 0), facts: BOTH(pairs('s > old'), pairs('s > old', 's > fixed')) }),
+  suiteSameNameMoreOften: RED({ ...OLD(1, 0), facts: BOTH(pairs('s > each', 's > each'), pairs('s > each')), why: SAMEWAY }),
+  suiteSameNameAsOften: PASSES({ ...OLD(1, 0), facts: BOTH(pairs('s > each', 's > each'), pairs('s > each', 's > each')) }),
+  suiteOtherValue: RED({ ...OLD(1, 0), facts: BOTH(pairs(['s > tax', '1a expected 7 to be 10']), pairs(['s > tax', '1b expected 0 to be 10'])), why: SAMEWAY }),
+  suiteErrorsSwapped: RED({ ...OLD(1, 0), facts: BOTH(pairs(['a', '1'], ['b', '2']), pairs(['a', '2'], ['b', '1'])), why: SAMEWAY }),
+  suiteOrderFree: PASSES({ ...OLD(1, 0), facts: BOTH(pairs(['a', '1'], ['b', '2']), pairs(['b', '2'], ['a', '1'])) }),
+  suiteUrlInError: RED({ ...OLD(1, 0), facts: BOTH(pairs(['a', '1a Error: GET https://a.example/x']), pairs(['a', '1b Error: GET https://a.example/y'])), why: SAMEWAY }),
+  suiteFileLevelError: PASSES({ ...OLD(1, 0), facts: BOTH(pairs(['', '1a Error: Cannot find module']), pairs(['', '1a Error: Cannot find module'])) }),
+  suiteErrorEmpty: RED({ ...OLD(1, 0), facts: BOTH(pairs(['a', '']), pairs(['a', ''])), why: SAMEWAY }),
+  suiteListOpenHere: RED({ ...OLD(1, 0), facts: id => (/^alone/.test(id) ? { failing_files_complete: false } : {}), why: SAMEWAY }),
+  suiteListOpenAtBase: RED({ ...OLD(1, 0), facts: id => (/^at base/.test(id) ? { failing_files_complete: false } : {}), why: SAMEWAY }),
+  suiteNoPairs: RED({ ...OLD(1, 0), facts: BOTH([], []), why: SAMEWAY }),
+  suiteOtherFileRead: RED({ ...OLD(1, 0), facts: id => (/^at base/.test(id) ? { failing_files: ['test/b.test.ts'] } : {}), why: SAMEWAY }),
+  suiteTwoFilesRead: RED({ ...OLD(1, 0), facts: id => (/^at base/.test(id) ? { failing_files_count: 2 } : {}), why: SAMEWAY }),
+  suiteNobodyReadsLogs: { ...OLD(1, 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !c.some(x => /entry in failures|setup_error|suite_failing_complete/.test(x.prompt)) },
   suiteControlBadPath: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE, suite_control: '../x.test.ts' } }), why: /no usable control/ }),
   suiteControlTokenPath: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE, suite_control: TOK_PATH } }), secrets: [TOK], why: /no usable control/ }),
   suiteControlMissing: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE } }), why: /no usable control/ }),
@@ -1170,7 +1192,7 @@ const scenarios = {
   suiteLateLoc: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && specOf(late(c)[0].prompt).map(e => e.id).join() === 'full suite' && c.indexOf(late(c)[0]) < c.findIndex(x => /^r1 /.test(x.label)) },
   suiteLateLocMovedHead: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], damage: on(/^full suite/, x => { x.head_after = SHA('9') }), expect: (r, c) => r.status === 'BLOCKED' && /proves nothing: .*not about the head/.test(r.stopped) && !has(c, /^r1 /) },
   suiteLateSensitive: { args: LITE1, wt: [], prod: 100, files: ['prisma/schema.prisma'], exit: codes({ 'full suite': 1 }), late: { suite_failing: REDFILE }, expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /^r1 /) },
-  suiteLatePassUnconfirmed: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], late: { suite_failing_complete: undefined }, expect: r => r.status === 'STOPPED' && /^full suite RED: .*not confirmed complete/.test(r.stopped) },
+  suiteLateFileDropped: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], late: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }), facts: id => (id === 'full suite' ? { failing_files_count: 2 } : {}), expect: r => r.status === 'STOPPED' && /^full suite RED: .*not the list of the receipt/.test(r.stopped) },
   suiteLateGate: { ...LATE_GATE({}), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && c.indexOf(late(c)[0]) > c.findLastIndex(x => /^r\d+ consolidate/.test(x.label)) },
   suiteLateGateRed: { ...LATE_GATE({ late: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }) }), expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /\/ship prepare|^push|ledger/) },
   suiteLateGateOtherHead: { ...LATE_GATE({ damage: on(/^full suite/, x => { x.head_before = x.head_after = SHA('9') }) }), expect: (r, c) => r.status === 'BLOCKED' && /not about the head/.test(r.stopped) && !has(c, /\/ship prepare|ledger/) },

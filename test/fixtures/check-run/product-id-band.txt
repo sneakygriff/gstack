@@ -1,0 +1,180 @@
+ RUN  v4.1.8 @ROOT@
+
+ ❯ test/product-id-band.integration.test.ts (11 tests | 6 failed) 3720ms
+     × (0) positions the sequence at the band floor (last_value 1000, next alloc 1001) on a fresh schema 724ms
+     × (1) an id-omitting insert gets an id in the admin band [1000, 990000) — specifically 1001 on a fresh table 634ms
+     × (2) N concurrent id-omitting creates all get DISTINCT ids, all in the admin band (Postgres sequence is race-free) 583ms
+     × (3) explicit-id inserts (seed rows 1-62) keep their id and do NOT consume the sequence 594ms
+     × (4) running the full seed() twice leaves the sequence position untouched — a post-seed create still lands at 1001 607ms
+     × (5) a >= 990000 fixture row does NOT inflate the setval floor — the next auto id stays < 990000 575ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000, 990000) (catalog-b2 T1) > (0) positions the sequence at the band floor (last_value 1000, next alloc 1001) on a fresh schema
+PrismaClientKnownRequestError: 
+Invalid `client.category.create()` invocation in
+@ROOT@/test/product-id-band.integration.test.ts:107:25
+
+  104 const client = new PrismaClient({ adapter });
+  105 
+  106 // A category for the products to reference (FK-safe). Explicit-slug create.
+→ 107 await client.category.create(
+The table `t1_id_band_@HEX@.categories` does not exist in the current database.
+ ❯ Gr.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:12
+ ❯ Gr.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:183:11
+ ❯ Gr.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:152:11
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:938:23
+ ❯ makeHarness test/product-id-band.integration.test.ts:107:3
+    105|
+    106|   // A category for the products to reference (FK-safe). Explicit-slug…
+    107|   await client.category.create({
+       |   ^
+    108|     data: {
+    109|       slug: CATEGORY_SLUG,
+ ❯ test/product-id-band.integration.test.ts:154:9
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/6]⎯
+
+ FAIL  test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000, 990000) (catalog-b2 T1) > (1) an id-omitting insert gets an id in the admin band [1000, 990000) — specifically 1001 on a fresh table
+PrismaClientKnownRequestError: 
+Invalid `client.category.create()` invocation in
+@ROOT@/test/product-id-band.integration.test.ts:107:25
+
+  104 const client = new PrismaClient({ adapter });
+  105 
+  106 // A category for the products to reference (FK-safe). Explicit-slug create.
+→ 107 await client.category.create(
+The table `t1_id_band_@HEX@.categories` does not exist in the current database.
+ ❯ Gr.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:12
+ ❯ Gr.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:183:11
+ ❯ Gr.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:152:11
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:938:23
+ ❯ makeHarness test/product-id-band.integration.test.ts:107:3
+    105|
+    106|   // A category for the products to reference (FK-safe). Explicit-slug…
+    107|   await client.category.create({
+       |   ^
+    108|     data: {
+    109|       slug: CATEGORY_SLUG,
+ ❯ test/product-id-band.integration.test.ts:154:9
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/6]⎯
+
+ FAIL  test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000, 990000) (catalog-b2 T1) > (2) N concurrent id-omitting creates all get DISTINCT ids, all in the admin band (Postgres sequence is race-free)
+PrismaClientKnownRequestError: 
+Invalid `client.category.create()` invocation in
+@ROOT@/test/product-id-band.integration.test.ts:107:25
+
+  104 const client = new PrismaClient({ adapter });
+  105 
+  106 // A category for the products to reference (FK-safe). Explicit-slug create.
+→ 107 await client.category.create(
+The table `t1_id_band_@HEX@.categories` does not exist in the current database.
+ ❯ Gr.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:12
+ ❯ Gr.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:183:11
+ ❯ Gr.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:152:11
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:938:23
+ ❯ makeHarness test/product-id-band.integration.test.ts:107:3
+    105|
+    106|   // A category for the products to reference (FK-safe). Explicit-slug…
+    107|   await client.category.create({
+       |   ^
+    108|     data: {
+    109|       slug: CATEGORY_SLUG,
+ ❯ test/product-id-band.integration.test.ts:154:9
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/6]⎯
+
+ FAIL  test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000, 990000) (catalog-b2 T1) > (3) explicit-id inserts (seed rows 1-62) keep their id and do NOT consume the sequence
+PrismaClientKnownRequestError: 
+Invalid `client.category.create()` invocation in
+@ROOT@/test/product-id-band.integration.test.ts:107:25
+
+  104 const client = new PrismaClient({ adapter });
+  105 
+  106 // A category for the products to reference (FK-safe). Explicit-slug create.
+→ 107 await client.category.create(
+The table `t1_id_band_@HEX@.categories` does not exist in the current database.
+ ❯ Gr.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:12
+ ❯ Gr.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:183:11
+ ❯ Gr.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:152:11
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:938:23
+ ❯ makeHarness test/product-id-band.integration.test.ts:107:3
+    105|
+    106|   // A category for the products to reference (FK-safe). Explicit-slug…
+    107|   await client.category.create({
+       |   ^
+    108|     data: {
+    109|       slug: CATEGORY_SLUG,
+ ❯ test/product-id-band.integration.test.ts:154:9
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/6]⎯
+
+ FAIL  test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000, 990000) (catalog-b2 T1) > (4) running the full seed() twice leaves the sequence position untouched — a post-seed create still lands at 1001
+PrismaClientKnownRequestError: 
+Invalid `client.category.create()` invocation in
+@ROOT@/test/product-id-band.integration.test.ts:107:25
+
+  104 const client = new PrismaClient({ adapter });
+  105 
+  106 // A category for the products to reference (FK-safe). Explicit-slug create.
+→ 107 await client.category.create(
+The table `t1_id_band_@HEX@.categories` does not exist in the current database.
+ ❯ Gr.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:12
+ ❯ Gr.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:183:11
+ ❯ Gr.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:152:11
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:938:23
+ ❯ makeHarness test/product-id-band.integration.test.ts:107:3
+    105|
+    106|   // A category for the products to reference (FK-safe). Explicit-slug…
+    107|   await client.category.create({
+       |   ^
+    108|     data: {
+    109|       slug: CATEGORY_SLUG,
+ ❯ test/product-id-band.integration.test.ts:154:9
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/6]⎯
+
+ FAIL  test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000, 990000) (catalog-b2 T1) > (5) a >= 990000 fixture row does NOT inflate the setval floor — the next auto id stays < 990000
+PrismaClientKnownRequestError: 
+Invalid `client.category.create()` invocation in
+@ROOT@/test/product-id-band.integration.test.ts:107:25
+
+  104 const client = new PrismaClient({ adapter });
+  105 
+  106 // A category for the products to reference (FK-safe). Explicit-slug create.
+→ 107 await client.category.create(
+The table `t1_id_band_@HEX@.categories` does not exist in the current database.
+ ❯ Gr.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:12
+ ❯ Gr.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:183:11
+ ❯ Gr.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:152:11
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:938:23
+ ❯ makeHarness test/product-id-band.integration.test.ts:107:3
+    105|
+    106|   // A category for the products to reference (FK-safe). Explicit-slug…
+    107|   await client.category.create({
+       |   ^
+    108|     data: {
+    109|       slug: CATEGORY_SLUG,
+ ❯ test/product-id-band.integration.test.ts:154:9
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/6]⎯
+
+
+ Test Files  1 failed | 297 passed (298)
+      Tests  6 failed | 7848 passed | 1 skipped (7855)
+   Start at  14:54:34
+   Duration  282.52s (transform 5.83s, setup 761ms, import 16.75s, tests 227.91s, environment 6.21s)
+
+
+::error file=@ROOT@/test/product-id-band.integration.test.ts,title=test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000%2C 990000) (catalog-b2 T1) > (0) positions the sequence at the band floor (last_value 1000%2C next alloc 1001) on a fresh schema,line=107,column=3::PrismaClientKnownRequestError: %0AInvalid `client.category.create()` invocation in%0A@ROOT@/test/product-id-band.integration.test.ts:107:25%0A%0A  104 const client = new PrismaClient({ adapter });%0A  105 %0A  106 // A category for the products to reference (FK-safe). Explicit-slug create.%0A→ 107 await client.category.create(%0AThe table `t1_id_band_@HEX@.categories` does not exist in the current database.%0A⎯⎯⎯⎯%0ASerialized Error: { code: 'P2021', constructor: 'Function' }%0A
+
+::error file=@ROOT@/test/product-id-band.integration.test.ts,title=test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000%2C 990000) (catalog-b2 T1) > (1) an id-omitting insert gets an id in the admin band [1000%2C 990000) — specifically 1001 on a fresh table,line=107,column=3::PrismaClientKnownRequestError: %0AInvalid `client.category.create()` invocation in%0A@ROOT@/test/product-id-band.integration.test.ts:107:25%0A%0A  104 const client = new PrismaClient({ adapter });%0A  105 %0A  106 // A category for the products to reference (FK-safe). Explicit-slug create.%0A→ 107 await client.category.create(%0AThe table `t1_id_band_@HEX@.categories` does not exist in the current database.%0A⎯⎯⎯⎯%0ASerialized Error: { code: 'P2021', constructor: 'Function' }%0A
+
+::error file=@ROOT@/test/product-id-band.integration.test.ts,title=test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000%2C 990000) (catalog-b2 T1) > (2) N concurrent id-omitting creates all get DISTINCT ids%2C all in the admin band (Postgres sequence is race-free),line=107,column=3::PrismaClientKnownRequestError: %0AInvalid `client.category.create()` invocation in%0A@ROOT@/test/product-id-band.integration.test.ts:107:25%0A%0A  104 const client = new PrismaClient({ adapter });%0A  105 %0A  106 // A category for the products to reference (FK-safe). Explicit-slug create.%0A→ 107 await client.category.create(%0AThe table `t1_id_band_@HEX@.categories` does not exist in the current database.%0A⎯⎯⎯⎯%0ASerialized Error: { code: 'P2021', constructor: 'Function' }%0A
+
+::error file=@ROOT@/test/product-id-band.integration.test.ts,title=test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000%2C 990000) (catalog-b2 T1) > (3) explicit-id inserts (seed rows 1-62) keep their id and do NOT consume the sequence,line=107,column=3::PrismaClientKnownRequestError: %0AInvalid `client.category.create()` invocation in%0A@ROOT@/test/product-id-band.integration.test.ts:107:25%0A%0A  104 const client = new PrismaClient({ adapter });%0A  105 %0A  106 // A category for the products to reference (FK-safe). Explicit-slug create.%0A→ 107 await client.category.create(%0AThe table `t1_id_band_@HEX@.categories` does not exist in the current database.%0A⎯⎯⎯⎯%0ASerialized Error: { code: 'P2021', constructor: 'Function' }%0A
+
+::error file=@ROOT@/test/product-id-band.integration.test.ts,title=test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000%2C 990000) (catalog-b2 T1) > (4) running the full seed() twice leaves the sequence position untouched — a post-seed create still lands at 1001,line=107,column=3::PrismaClientKnownRequestError: %0AInvalid `client.category.create()` invocation in%0A@ROOT@/test/product-id-band.integration.test.ts:107:25%0A%0A  104 const client = new PrismaClient({ adapter });%0A  105 %0A  106 // A category for the products to reference (FK-safe). Explicit-slug create.%0A→ 107 await client.category.create(%0AThe table `t1_id_band_@HEX@.categories` does not exist in the current database.%0A⎯⎯⎯⎯%0ASerialized Error: { code: 'P2021', constructor: 'Function' }%0A
+
+::error file=@ROOT@/test/product-id-band.integration.test.ts,title=test/product-id-band.integration.test.ts > Product.id autoincrement + reserved band [1000%2C 990000) (catalog-b2 T1) > (5) a >= 990000 fixture row does NOT inflate the setval floor — the next auto id stays < 990000,line=107,column=3::PrismaClientKnownRequestError: %0AInvalid `client.category.create()` invocation in%0A@ROOT@/test/product-id-band.integration.test.ts:107:25%0A%0A  104 const client = new PrismaClient({ adapter });%0A  105 %0A  106 // A category for the products to reference (FK-safe). Explicit-slug create.%0A→ 107 await client.category.create(%0AThe table `t1_id_band_@HEX@.categories` does not exist in the current database.%0A⎯⎯⎯⎯%0ASerialized Error: { code: 'P2021', constructor: 'Function' }%0A

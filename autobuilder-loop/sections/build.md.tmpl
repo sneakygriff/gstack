@@ -98,9 +98,11 @@ ready tasks into the script's `waves`.
   HEAD, and the script compares ids, commands, worktree, head and exit codes for equality. Integrate, the merge
   checks, fixes, escalations and PATCH count only that way, and a later commit voids the receipt. Hence check commands are
   **location-free** (run from the root of any checkout, no `cd`, no lane path, `@DB@` and `@WT@` for a private runner)
-  and never hide a failure (only `&&` and `|` between commands); one that breaks this stops the unit at refresh. A test file
-  that also fails at the base is excused only when an unchanged control file passes there in the same receipt and no test
-  or setup error fails here that does not fail there.
+  and never hide a failure (only `&&` and `|` between commands) or hold a URL or credential; one that breaks this stops the
+  unit at refresh. No agent reads a failed log: `gstack-check-run` writes the failing files, and the name and error of each
+  failure, into the receipt. It reads vitest output only; under any other runner a red full suite stops the unit. A test file
+  that also fails at the base is excused only when an unchanged control file passes there in the same receipt and every
+  failure here has its equal there, the same name with the same error; an error that prints another value each run has none.
 
 A failing task: re-query ground truth via a fresh subagent before re-dispatching; 2 failed
 re-dispatches of the SAME task → `BLOCKED` with its last envelope.

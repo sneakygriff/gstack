@@ -2,6 +2,7 @@
 # gstack-check-run: run a list of check commands in one git worktree and write ONE receipt of what ran.
 #
 # Usage: gstack-check-run --spec <json file> --cwd <worktree> --out <absolute dir>
+#        gstack-check-run failures --log <file> --root <absolute checkout path>     (only reads the log, see below)
 #
 # Spec = [{"id": "...", "command": "..."}], ids unique. Every command runs once, unchanged, one after another, as
 #   bash -e -o pipefail -c <command>  (in --cwd, no stdin, its own process group)
@@ -13,15 +14,82 @@
 # --out must not exist yet, so a second start, or an old receipt, can never stand in for this run.
 # Output: <out>/receipt.json, also on stdout; logs in <out>/<n>.log.
 #   {cwd, head_before, head_after, clean_before, clean_after, entries: [{id, command, exit_code, seconds, log}]}
+# An entry that failed also says what its log names: failing_files, failing_files_count, failing_files_complete and, when
+# that is ONE file, failures: [{name, error}]. A gstack-suite-shards run brings its own list.
 # cwd is --cwd as given (it must be the root of a git worktree); clean = git status --porcelain prints nothing.
 # Exit: 0 = every command exited 0 on one unchanged, clean HEAD. 1 = anything else that ran to the end. 2 = refused, nothing
 # ran. 129/130/143 = interrupted by HUP/INT/TERM, which go to the running command's process group; then there is no receipt.
+#
+# failures prints {files: [{file, failures: [{name, error}]}], failing_files_count, complete} for a vitest log, one pair per
+# FAIL heading. error = 16 hex digits over the name and the whole signature, then its first 200 characters. The signature is
+# the error's class and message (all lines up to the stack, "Caused by" too) and its code where the log has one. Only three
+# things are neutralised: the checkout root, <file>:line:column, and a random hex suffix (_ or -, then 8 or more digits, both
+# letters and numbers); the last two stay as they are in an error that shows expected or received values.
+# complete is false when anything could not be read: no or several summaries, counts that do not add up, an error outside a
+# test, a bare class without message or code, any other runner's output.
 set -u
 export LC_ALL=C
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 
 cr_die() { printf 'gstack-check-run: %s\n' "$1" >&2; exit 2; }
-case "${1:-}" in -h|--help) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+
+# ---- reading a log (vitest) ----
+CR_JQ='
+def code: [capture("\\bcode: \u0027(?<c>[^\u0027]+)\u0027").c][0];
+def lit: gsub("(?<c>[^A-Za-z0-9_/ -])"; "\\\(.c)");
+def root($r): if $r == "" then . else gsub("(?<![A-Za-z0-9_.-])" + ($r | lit) + "(?![A-Za-z0-9_.-])"; "<root>") end;
+def stable: root($phys) | root($root)
+  | if test("\\b([Ee]xpected|[Rr]eceived)\\b|^AssertionError") then .
+    else gsub("(?<f>\\.[A-Za-z][A-Za-z0-9]*):[0-9]+:[0-9]+"; "\(.f):L:C")
+      | gsub("(?<=[_-])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{8,}(?![0-9A-Za-z_])"; "<hex>") end;
+def heading: sub("^ *FAIL +"; "") | sub("^\\|[^|]*\\| +"; "") | split(" > ") as $p
+  | {file: ($p[0] | sub(" +\\[ .*$"; "") | sub("(:[0-9]+)+$"; "")), name: ($p[1:] | join(" > "))};
+def flush: .rows += [.names[] + {text: (.body | join("\n")), code}] | .names = [] | .body = [] | .code = null;
+split("\n") as $L
+# what the GitHub annotations say about the code; the console may leave it out
+| (reduce ($L[] | select(startswith("::error ")) | capture("[ ,]title=(?<t>[^,:]*)[^:]*::(?<b>.*)")) as $a ({};
+    .[$a.t | gsub("%2C"; ",") | gsub("%3A"; ":") | gsub("%25"; "%")] += [$a.b | [capture("Serialized Error: (?<s>.*)").s | code][0]])) as $codes
+| reduce $L[] as $l ({rows: [], names: [], body: [], code: null, mode: "", frame: false, of: []};
+    if $l | test("^ *FAIL  ") then (if .mode == "names" then . else flush end) | .names += [$l | heading] | .mode = "names" | .frame = false
+    elif .names == [] then .
+    elif $l | test("^\u23af+\\[[0-9]+/[0-9]+\\]\u23af+$") then .of += [$l | capture("/(?<n>[0-9]+)").n | tonumber] | flush | .mode = ""
+    elif $l | startswith("Caused by: ") then .body += [$l] | .mode = "text"
+    elif .mode == "props" or ($l | startswith("Serialized Error: ")) then .mode = "props" | .code = (.code // ($l | code))
+    elif .mode == "stack" or ($l | test("^ \u276f .*:[0-9]+:[0-9]+$|^\u23af+$")) then .mode = "stack"
+    elif $l | test("^\\s*$") then .
+    elif .frame and ($l | test("^(\u2192|\\s)\\s*[0-9]+(\\s|$)")) then . # the source excerpt inside a Prisma message
+    else .body += [$l | sub("\\s+$"; "")] | .mode = "text" | .frame = (($l | test(" invocation in\\s*$")) or (.frame and ($l | test(":[0-9]+:[0-9]+$")))) end)
+| . as $s | ($s.rows | map(. as $r | ($r.file + (if $r.name == "" then "" else " > " + $r.name end)) as $t
+    | (.code // (($codes[$t] // []) | unique | if length == 1 then .[0] else null end)) as $c
+    | {file, name, error: ((.text | stable) + (if $c then "\ncode: " + $c else "" end)), bare: ($c == null and (.text | test("^\\s*[A-Za-z_$][A-Za-z0-9_$.]*:?\\s*$|^$")))})) as $rows
+| {rows: ($rows | map(del(.bare))),
+   complete: (($rows | length) > 0 and ($s.names == [])
+     and ([$L[] | select(test("^ *Test Files  "))] | length == 1 and (.[0] | [capture("(?<n>[0-9]+) failed").n | tonumber][0] // 0) == ($rows | map(.file) | unique | length))
+     and ([$L[] | select(test("^ *Tests  "))] | length == 1 and (.[0] | [capture("(?<n>[0-9]+) failed").n | tonumber][0] // 0) == ([$L[] | capture("^\u23af+ Failed Tests (?<n>[0-9]+) \u23af+$").n | tonumber] | add // 0))
+     and ([$L[] | select(test("^ *Errors  +[1-9]"))] == [])
+     and (($s.of | unique) == [$rows | length])
+     and all($rows[]; (.bare | not) and (.file | test("[^ /]\\.[A-Za-z0-9]+$"))))}'
+cr_failures() { # <log> <root>
+  local raw sums=""
+  raw="$(sed $'s/\033\\[[0-9;:?]*[A-Za-z]//g; s/\r$//' "$1" 2>/dev/null | jq -Rsc --arg root "$2" --arg phys "$(cd "$2" 2>/dev/null && pwd -P)" "$CR_JQ" 2>/dev/null)" && [ -n "$raw" ] || raw='{"rows":[],"complete":false}'
+  sums="$(printf '%s\n' "$raw" | jq -c '.rows[] | [.name, .error]' | while IFS= read -r row; do printf '%s' "$row" | git hash-object --stdin; done)"
+  printf '%s\n' "$raw" | jq -c --arg sums "$sums" '($sums | split("\n")) as $h | .complete as $ok
+    | [.rows | to_entries[] | {file: .value.file, name: .value.name, error: "\($h[.key][:16]) \(.value.error | gsub("\n"; " | ") | .[:200])"}] as $r
+    | (reduce $r[] as $x ([]; if any(.[]; . == $x.file) then . else . + [$x.file] end)) as $f
+    | {files: [$f[] | . as $n | {file: $n, failures: [$r[] | select(.file == $n) | {name, error}]}], failing_files_count: ($f | length), complete: $ok}'
+}
+if [ "${1:-}" = failures ]; then
+  [ $# -eq 5 ] && [ "$2" = --log ] && [ "$4" = --root ] && [ -f "$3" ] || cr_die "usage: failures --log <file> --root <absolute checkout path>"
+  case "$5" in /*) ;; *) cr_die "--root must be an absolute path" ;; esac
+  cr_failures "$3" "${5%/}"; exit
+fi
+# what a failed entry adds to the receipt
+cr_facts() { # <log>
+  tail -n 1 "$1" | jq -ce 'select(type == "object" and (.failing_files | type == "array") and has("failing_files_complete")) | {failing_files, failing_files_count, failing_files_complete}' 2>/dev/null \
+    || cr_failures "$1" "${WT%/}" | jq -c '{failing_files: [.files[].file], failing_files_count, failing_files_complete: .complete} + (if (.files | length) == 1 then {failures: .files[0].failures} else {} end)'
+}
+
 SPEC=""; WT=""; OUT=""
 while [ $# -gt 0 ]; do
   case "$1" in --spec|--cwd|--out) [ $# -ge 2 ] || cr_die "$1 needs a value" ;; *) cr_die "unknown argument: $1" ;; esac
@@ -69,16 +137,16 @@ for ((n = 0; n < N; n++)); do
     [ "$before" != "$STOPPED" ] || break # a trapped signal makes wait return early
   done
   PID=""
-  [ "$code" -eq 0 ] || ALL=1
-  ROWS="$ROWS$code $(( $(date +%s) - start ))"$'\n'
+  took=$(( $(date +%s) - start )); facts='{}'
+  [ "$code" -eq 0 ] || { ALL=1; facts="$(cr_facts "$OUT/$((n + 1)).log")"; [ -n "$facts" ] || facts='{"failing_files_complete":false}'; }
+  ROWS="$ROWS$(printf '%s' "$facts" | jq -c --argjson code "$code" --argjson s "$took" '{exit_code: $code, seconds: $s} + .')"$'\n'
 done
 [ -z "$STOPPED" ] || exit "$STOP_CODE"
 
 HEAD1="$(cr_head)"; CLEAN1="$(cr_clean)"
-printf '%s' "$SPEC_JSON" | jq --arg cwd "$WT" --arg h0 "$HEAD0" --arg h1 "$HEAD1" --argjson c0 "$CLEAN0" --argjson c1 "$CLEAN1" --arg out "$OUT" --arg rows "$ROWS" '
-  ($rows | split("\n") | map(split(" "))) as $r
-  | {cwd: $cwd, head_before: $h0, head_after: $h1, clean_before: $c0, clean_after: $c1,
-     entries: [to_entries[] | .value + {exit_code: ($r[.key][0] | tonumber), seconds: ($r[.key][1] | tonumber), log: "\($out)/\(.key + 1).log"}]}' \
+printf '%s' "$SPEC_JSON" | jq --arg cwd "$WT" --arg h0 "$HEAD0" --arg h1 "$HEAD1" --argjson c0 "$CLEAN0" --argjson c1 "$CLEAN1" --arg out "$OUT" --slurpfile r <(printf '%s' "$ROWS") '
+  {cwd: $cwd, head_before: $h0, head_after: $h1, clean_before: $c0, clean_after: $c1,
+     entries: [to_entries[] | .value + $r[.key] + {log: "\($out)/\(.key + 1).log"}]}' \
   > "$OUT/receipt.json.tmp" && mv "$OUT/receipt.json.tmp" "$OUT/receipt.json" || { echo 'gstack-check-run: could not write the receipt' >&2; exit 1; }
 cat "$OUT/receipt.json"
 [ "$ALL" = 0 ] && [ "$HEAD0" = "$HEAD1" ] && [ "$HEAD0" != none ] && [ "$CLEAN0$CLEAN1" = truetrue ]

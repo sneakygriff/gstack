@@ -634,6 +634,13 @@ if [ "$1" = commit ]; then git -C "$3" add -A && git -C "$3" -c user.name=t -c u
       expect(session(w, false)).toBe('BLOCKED'); expect(w.forge().creates).toBe(0)
     })
   }, 60_000)
+  test('ordinary repository paths never make a generated command look like a credential', async () => {
+    for (const [file, ctl] of [['src/app/@modal/(.)photo/[id]/page.test.ts', 'src/app/@side/ok.test.ts'], ['test/a@2x.test.ts', 'packages/@scope/x/ok.test.ts'], ['test/with space, and+more=1.test.ts', 'test/%5Bok%5D~1.test.ts']]) for (const args of [{}, { privtest: '/tools/privtest.sh' }]) {
+      scenarios.__paths = { args, suite: { suite_failing: [file], suite_control: ctl }, exit: (id: string) => (/^(full suite|alone|at base)/.test(id) ? 1 : 0), expect: (r: any) => r.status === 'READY_TO_PUBLISH' }
+      const r = await runScenario('__paths', SCRIPT); delete scenarios.__paths
+      expect(r.detail).toContain('READY_TO_PUBLISH'); expect(r.ok).toBe(true)
+    }
+  })
   test('the late documentation path takes exactly the file types the script calls prose', () => {
     const exts = [...steps.match(/every edited file ends in ([^]*?) and is not generated/)![1].matchAll(/`\.([a-z]+)`/g)].map(m => m[1])
     const src = loadScript(SCRIPT).src, re = (name: string) => new Function(`return ${src.match(new RegExp(`^const ${name} = (.*)$`, 'm'))![1]}`)() as RegExp
