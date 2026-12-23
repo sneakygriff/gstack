@@ -389,7 +389,7 @@ const RECEIPT = { type: 'object', properties: { cwd: STR, head_before: STR, head
 const ENV = { type: 'object', properties: { status: STR, head: STR, receipt: RECEIPT, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
-const SUITE_PROPS = { suite_failing: STRS, suite_control: STR }
+const SUITE_PROPS = { suite_control: STR }
 const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt'] }
 const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, notes: STR }, required: ['receipt'] }
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['status', 'head', 'prod_loc', 'test_loc', 'linear', 'files', 'receipt'] }
@@ -508,7 +508,7 @@ const ID_MAP_KEYS = new Set(['prs']) // objects keyed by a unit directory (safe(
 const ID_MAPKEY_RE = /^[A-Za-z0-9._-]{1,60}$/
 // OUTPUT (ids=true): a repo-path list under a path key shows a credential-shaped path as <path:ID> (round 23: never the
 // scrubbed config/<token>.ts form, which still names its structure)
-const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'].concat('suite_failing', 'failing_files'))
+const OUT_PATH_KEYS = new Set(['files', 'files_since_base', 'files_since_prev', 'files_since', 'tree_delta'].concat('failing_files'))
 function scrubDeep(x, seen = new WeakSet(), ids = false, key = '') {
   if (ids && OUT_PATH_KEYS.has(key) && Array.isArray(x)) x = x.map(v => typeof v === 'string' && pathSecret(v) ? `<path:${pathId(v)}>` : typeof v === 'string' && SCRUBBED.test(v) ? '<path:credential-shaped>' : v)
   if (typeof x === 'string') return ids && ID_KEYS.has(key) && ID_VAL_RE.test(x) ? x : scrubText(x)
@@ -532,7 +532,7 @@ const strictSchema = s => s === IDL || s === LINE
 // scrubber would rewrite config/sk-<...>.ts or a user:pass@host-shaped path before the classifier sees it); like strict-
 // schema data they are kept verbatim and validated against PATH_OK by the consumer, which BLOCKs on a failure
 // (invalid_path:<field>, the value never echoed). Every other field of these envelopes is scrubbed as usual.
-const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files', 'suite_failing']], [SUITE, ['files', 'suite_failing']]])
+const PATH_FIELDS = new Map([[FILES, ['files']], [GS, ['files_since_base', 'files_since_prev']], [GUARD, ['files_since', 'tree_delta']], [INT, ['files']], [SUITE, ['files']]])
 // Logical requests include Workflow replay: these are NOT billable-call or token counters.
 // Only string lengths/counts persist. No prompts, reports, paths or provider credentials.
 const measurement = { version: 1, logical_dispatches: 0, prompt_chars: 0, response_chars: 0, null_results: 0, thrown_calls: 0, by_model: {}, by_phase: {} }
@@ -742,7 +742,7 @@ function suiteSpec() {
   const same = [project.full_suite_command].concat(has(A.privtest) ? ['vitest run', 'npx vitest run', 'bunx vitest run'].concat(['run', 1, 2, 3, 4, 5, 6].map(n => `${A.privtest} ${DB_TOK} ${WT_TOK} ${n === 'run' ? n : `shards ${n}`}`)) : [])
   return toSpec(suiteDemands().filter(c => !same.includes(c.command)), `${DB}_own`, LANE, 1, 'suite ').concat(suiteEntry())
 }
-const SUITE_NOTE = `The entry "${SUITE_ID}" is the unit's one full-suite run. suite_failing = failing_files of that entry in the receipt, every path as it stands in the file, none left out; no such list = leave it out. When it failed, suite_control = one test file that passed in this run, that git -C ${LANE} diff --name-only ${BASE}...HEAD does not list and that needs the same setup as the failed ones (a database test when they are): it shows whether the base can run tests at all. None = leave it out. Never re-run a failed file: the script orders that itself.`
+const SUITE_NOTE = `The entry "${SUITE_ID}" is the unit's one full-suite run. When it failed, suite_control = one test file that passed in this run, that git -C ${LANE} diff --name-only ${BASE}...HEAD does not list and that needs the same setup as the failed ones (a database test when they are): it shows whether the base can run tests at all. None = leave it out. Never re-run a failed file: the script orders that itself.`
 
 // The agent that committed runs the helper on the final clean HEAD and returns the receipt. `more` = text after the spec.
 const proofText = (spec, cwd, tag, more = '') => `PROOF RUN: the last thing you do in ${cwd}, on the committed HEAD with a clean tree (git -C ${cwd} status --porcelain prints nothing). D=${RUN}/attempts/${safe(`${U}-proof-${tag}`)}/$(date -u +%Y%m%dT%H%M%SZ)-$$; mkdir -p "$D"; write the JSON of the SPEC line below, byte for byte, to "$D/spec.json" with a quoted heredoc; start once in the background: ${SK}/bin/gstack-check-run --spec "$D/spec.json" --cwd ${cwd} --out "$D/run" > "$D/log" 2>&1. It runs each command once, as given. Poll for "$D/run/receipt.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. receipt = the content of that file, copied field by field, failures included. Never change, wrap, add or leave out an entry yourself. Any edit or commit afterwards makes the receipt worthless: then do a whole new PROOF RUN in a new D.
@@ -781,14 +781,17 @@ function sameFailure(f, here, there) {
   return !!x && !!y && x.every(k => times(x, k) <= times(y, k))
 }
 async function suiteGap(r, changed, head, ph) {
-  const suite = entryIn(r.receipt, SUITE_ID), code = suite.exit_code, failing = arr(r.suite_failing), distinct = uniq(failing).length
+  const suite = entryIn(r.receipt, SUITE_ID), code = suite.exit_code, failing = arr(suite.failing_files), distinct = uniq(failing).length
   if (code === 0) return failing.length ? 'the full suite exited 0 but failing files are named' : ''
   if (!failing.length) return `the full suite exited ${code} and no failing file is named`
   if (suite.failing_files_complete !== true) return 'the log of the full suite does not name every failure (failing_files_complete)'
-  if (failing.length !== suite.failing_files_count || distinct !== failing.length) return `suite_failing is not the list of the receipt: ${distinct} file(s) named, ${suite.failing_files_count ?? 'none'} counted`
+  if (failing.length !== suite.failing_files_count || distinct !== failing.length) return `the receipt's failing_files are not the whole list the program counted: ${distinct} file(s) named, ${suite.failing_files_count ?? 'none'} counted`
+  const held = failing.filter(f => SCRUBBED.test(f)) // a credential-shaped name; the receipt arrives scrubbed
+  const bad = badPaths({ failing_files: failing.filter(f => !held.includes(f)) }, ['failing_files'], 'full-suite run')
+  if (bad) return bad
   const own = failing.filter(f => arr(changed).includes(f))
   if (own.length) return `failed test file(s) this unit changed: ${showPaths(own)}`
-  if (failing.length > MAX_RED || failing.some(pathSecret)) return `full-suite failures that are not explained one by one (over ${MAX_RED}, or a credential-shaped name): ${showPaths(failing.slice(0, 5))}`
+  if (failing.length > MAX_RED || held.length) return `full-suite failures that are not explained one by one (over ${MAX_RED}, or a credential-shaped name): ${showPaths(failing.slice(0, 5).map(f => (held.includes(f) ? '<path:credential-shaped>' : f)))}`
   const run = async (tag, spec, cwd, at, before, more) => {
     const label = `proof ${tag} ${UNIT}`
     const p = await ask(`Check-only run for ${UNIT}: the full suite failed in some files and these runs show why. Edit nothing, commit nothing, fix nothing; a failure is a result. ${before}${proofText(spec, cwd, tag, more)} Return the envelope.`, { label, phase: ph, model: 'sonnet', effort: 'high', schema: PROOF })
@@ -1866,7 +1869,7 @@ async function lateSuite(integ, want) {
   const c = await callChain(label, ['claude-opus-5-6', 'claude-opus-4-8'], p, { label, phase: curPhase, effort: 'high', schema: SUITE })
   const r = c.r
   if (!r) return `BLOCKED: the full-suite run failed (${c.class})`
-  const bad = badPaths(r, ['files', 'suite_failing'], 'full-suite run')
+  const bad = badPaths(r, ['files'], 'full-suite run')
   if (bad) return `BLOCKED: ${bad}`
   const no = unbound(r.receipt, spec, LANE, want)
   if (no) return `BLOCKED: the full-suite run proves nothing: ${no}`
@@ -1952,7 +1955,7 @@ async function unitFlow() {
   if (!integ) return finish({ stopped: `BLOCKED: integration agent failed (${ic.class})`, failure_class: ic.class, refresh, built })
   if (integ.status !== 'GREEN') return finish({ stopped: 'integration RED', refresh, built, integ })
   if (!Number.isFinite(Number(integ.prod_loc)) || !Number.isFinite(Number(integ.test_loc)) || Number(integ.prod_loc) < 0 || Number(integ.test_loc) < 0 || !Array.isArray(integ.files) || typeof integ.linear !== 'boolean') return finish({ stopped: 'SHIP_METER STOP: the integration envelope lacks a meter reading, the file list or the linear flag (fail closed)', refresh, built, integ })
-  const ib = badPaths(integ, ['files', 'suite_failing'], 'integration file list')
+  const ib = badPaths(integ, ['files'], 'integration file list')
   if (ib) return finish({ stopped: `BLOCKED: ${ib}`, refresh, built, failure_class: 'error' })
   const sg = receiptGap(integ.receipt, spec, LANE, integ.head, needsSuite ? SUITE_ID : '') || (needsSuite ? await suiteGap(integ, integ.files, integ.head, 'Integrate') : '')
   if (sg) return finish({ stopped: `integration RED: ${sg}`, refresh, built, integ })

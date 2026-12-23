@@ -81,7 +81,7 @@ const receiptOf = (L, p, head, sc, extra = []) => {
   return (sc.damage && sc.damage(L, r)) || r
 }
 // what gstack-check-run reads from the log of a failed entry: one failing test in the file the entry runs, unless sc.facts
-// says otherwise; the full suite counts the files the scenario names
+// says otherwise; for the full suite it is the list the scenario names (suite.suite_failing; the script reads only the receipt)
 function factsOf(id, sc, L) {
   const f = (id.match(/^(?:alone|at base|control): (.*)$/) || [])[1], suite = arrOf((/^full suite /.test(L) ? sc.late : sc.suite || {})?.suite_failing)
   const facts = f ? { failing_files: [f], failing_files_count: 1, failing_files_complete: true, failures: pairs('s > old') } : { failing_files: suite, failing_files_count: suite.length, failing_files_complete: id === 'full suite' }
@@ -1122,7 +1122,7 @@ const scenarios = {
   // ---- a red full suite: the script orders the runs that could explain it ----
   suiteRedOther: RED({ suite: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1, '3 T-A: unit': 1 }), why: /failed check\(s\): 3 T-A: unit/ }), // the suite entry excuses nothing else
   suiteFailNoFile: RED({ exit: codes({ 'full suite': 2 }), why: /no failing file is named/ }),
-  suiteFailZeroExit: RED({ suite: { suite_failing: REDFILE }, why: /exited 0 but/ }),
+  suiteFailZeroExit: RED({ damage: on(/^integrate/, x => { x.entries.find(e => e.id === 'full suite').failing_files = REDFILE }), why: /exited 0 but/ }),
   suiteFlakyOwnFile: RED({ ...FLAKY(APART), files: ['src/a.ts', 'test/a.test.ts'], why: /this unit changed/ }),
   suiteFlakyElsewhere: PASSES(FLAKY(APART)),
   suiteFlakyCoverageMissing: RED(FLAKY(undefined)),
@@ -1137,11 +1137,13 @@ const scenarios = {
   suiteListIncomplete: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_complete: false } : {}), why: /does not name every failure/ }),
   suiteListUnread: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_complete: undefined } : {}), why: /does not name every failure/ }),
   // the agent copied fewer files, or one twice, than the program counted
-  suiteFileDropped: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_count: 2 } : {}), why: /not the list of the receipt: 1 file\(s\) named, 2 counted/ }),
-  suiteFileTwice: RED({ ...FLAKY(APART), suite: { suite_failing: ['test/a.test.ts', 'test/a.test.ts'] }, why: /not the list of the receipt: 1 file\(s\) named, 2 counted/ }),
-  suiteNoCount: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_count: undefined } : {}), why: /not the list of the receipt/ }),
+  suiteListFromReceipt: { ...FLAKY([{ ...APART[0], file: 'test/new.test.ts' }]), facts: id => (id === 'full suite' ? { failing_files: ['test/new.test.ts'] } : {}), // an envelope that names another file changes nothing
+    expect: (r, c) => { const p = promptOf(c, /^proof alone/); return r.status === 'READY_TO_PUBLISH' && p.includes('test/new.test.ts') && !p.includes('test/a.test.ts') && !c.some(x => /suite_failing/.test(x.prompt)) } },
+  suiteFileDropped: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_count: 2 } : {}), why: /not the whole list the program counted: 1 file\(s\) named, 2 counted/ }),
+  suiteFileTwice: RED({ ...FLAKY(APART), suite: { suite_failing: ['test/a.test.ts', 'test/a.test.ts'] }, why: /not the whole list the program counted: 1 file\(s\) named, 2 counted/ }),
+  suiteNoCount: RED({ ...FLAKY(APART), facts: id => (id === 'full suite' ? { failing_files_count: undefined } : {}), why: /not the whole list the program counted/ }),
   suiteTooMany: RED({ suite: { suite_failing: Array.from({ length: 21 }, (_, i) => `test/f${i}.test.ts`) }, exit: codes({ 'full suite': 1 }), why: /not explained one by one/ }),
-  suiteTokenPath: RED({ suite: { suite_failing: [TOK_PATH] }, exit: codes({ 'full suite': 1 }), secrets: [TOK], why: /credential-shaped name\): <path:/ }),
+  suiteTokenPath: RED({ facts: () => ({ failing_files: [TOK_PATH], failing_files_count: 1 }), exit: codes({ 'full suite': 1 }), secrets: [TOK], why: /credential-shaped name\): <path:credential-shaped>/ }),
   suitePreexisting: PASSES(OLD(1, 0)),
   suitePreexistingSpec: { ...OLD(1, 0), expect: (r, c) => { const p = promptOf(c, /^proof base/); return JSON.stringify(specOf(p)) === JSON.stringify([
     { id: 'control in base: test/ok.test.ts', command: "git --literal-pathspecs ls-files --error-unmatch -- 'test/ok.test.ts'" },
@@ -1171,7 +1173,7 @@ const scenarios = {
   suiteNoPairs: RED({ ...OLD(1, 0), facts: BOTH([], []), why: SAMEWAY }),
   suiteOtherFileRead: RED({ ...OLD(1, 0), facts: id => (/^at base/.test(id) ? { failing_files: ['test/b.test.ts'] } : {}), why: SAMEWAY }),
   suiteTwoFilesRead: RED({ ...OLD(1, 0), facts: id => (/^at base/.test(id) ? { failing_files_count: 2 } : {}), why: SAMEWAY }),
-  suiteNobodyReadsLogs: { ...OLD(1, 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !c.some(x => /entry in failures|setup_error|suite_failing_complete/.test(x.prompt)) },
+  suiteNobodyReadsLogs: { ...OLD(1, 0), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !c.some(x => /entry in failures|setup_error|suite_failing/.test(x.prompt)) },
   suiteControlBadPath: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE, suite_control: '../x.test.ts' } }), why: /no usable control/ }),
   suiteControlTokenPath: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE, suite_control: TOK_PATH } }), secrets: [TOK], why: /no usable control/ }),
   suiteControlMissing: RED({ ...OLD(1, 0, { suite: { suite_failing: REDFILE } }), why: /no usable control/ }),
@@ -1192,7 +1194,7 @@ const scenarios = {
   suiteLateLoc: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && specOf(late(c)[0].prompt).map(e => e.id).join() === 'full suite' && c.indexOf(late(c)[0]) < c.findIndex(x => /^r1 /.test(x.label)) },
   suiteLateLocMovedHead: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], damage: on(/^full suite/, x => { x.head_after = SHA('9') }), expect: (r, c) => r.status === 'BLOCKED' && /proves nothing: .*not about the head/.test(r.stopped) && !has(c, /^r1 /) },
   suiteLateSensitive: { args: LITE1, wt: [], prod: 100, files: ['prisma/schema.prisma'], exit: codes({ 'full suite': 1 }), late: { suite_failing: REDFILE }, expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /^r1 /) },
-  suiteLateFileDropped: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], late: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }), facts: id => (id === 'full suite' ? { failing_files_count: 2 } : {}), expect: r => r.status === 'STOPPED' && /^full suite RED: .*not the list of the receipt/.test(r.stopped) },
+  suiteLateFileDropped: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], late: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }), facts: id => (id === 'full suite' ? { failing_files_count: 2 } : {}), expect: r => r.status === 'STOPPED' && /^full suite RED: .*not the whole list the program counted/.test(r.stopped) },
   suiteLateGate: { ...LATE_GATE({}), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 1 && c.indexOf(late(c)[0]) > c.findLastIndex(x => /^r\d+ consolidate/.test(x.label)) },
   suiteLateGateRed: { ...LATE_GATE({ late: { suite_failing: REDFILE }, exit: codes({ 'full suite': 1 }) }), expect: (r, c) => r.status === 'STOPPED' && /^full suite RED: /.test(r.stopped) && late(c).length === 1 && !has(c, /\/ship prepare|^push|ledger/) },
   suiteLateGateOtherHead: { ...LATE_GATE({ damage: on(/^full suite/, x => { x.head_before = x.head_after = SHA('9') }) }), expect: (r, c) => r.status === 'BLOCKED' && /not about the head/.test(r.stopped) && !has(c, /\/ship prepare|ledger/) },
@@ -1200,7 +1202,7 @@ const scenarios = {
   suiteLateGateNoFiles: { ...LATE_GATE({ late: { files: [] } }), expect: r => r.status === 'BLOCKED' && /no changed files/.test(r.stopped) },
   suiteLateGateDead: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (/r1 consolidate/.test(L)) return CONS_P1; if (/^full suite/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && /full-suite run failed/.test(r.stopped) && !has(c, /\/ship prepare/) },
   suiteNeverTwice: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 0 },
-  suiteBadPath: { suite: { suite_failing: ['../x.test.ts'] }, exit: codes({ 'full suite': 1 }), expect: r => r.status === 'BLOCKED' && /invalid_path:suite_failing/.test(r.stopped) },
+  suiteBadPath: { suite: { suite_failing: ['../x.test.ts'] }, exit: codes({ 'full suite': 1 }), expect: r => /^integration RED: invalid_path:failing_files/.test(r.stopped) },
   waveBaseStateFail: { override(L) { if (/^state: Build wave 1/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^build/) },
 }
 

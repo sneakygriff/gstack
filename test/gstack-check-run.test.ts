@@ -174,6 +174,33 @@ test('a bare class with a code is enough; output of another runner is not', () =
   for (const text of ['', 'src/a.ts(1,2): error TS2304\n', 'test/a.test.ts:\n(fail) adds [0.1ms]\n\n 0 pass\n 1 fail\n']) expect(read(text, '/srv/lane')).toEqual({ files: [], failing_files_count: 0, complete: false });
 });
 
+// two failures of one title; the console shows no code, the annotations do
+const pair = (...codes: (string | null)[]) => (s: string) => {
+  const line = s.match(/::error [^\n]*\n/)![0], as = (c: string | null) => line.replace('s > coded', 's > caused').replace(/Serialized Error: \{[^}]*\}/, c ? `Serialized Error: { code: '${c}' }` : '');
+  return swap(line, line + codes.map(as).join(''))(s);
+};
+test('annotation codes that differ under one title are never dropped silently', () => {
+  const of = (...codes: (string | null)[]) => read(log('mix', '/srv/lane', undefined, pair(...codes)), '/srv/lane');
+  const err = (r: ReturnType<typeof read>) => r.files.flatMap((f) => f.failures).find((e) => e.name === 's > caused')!.error;
+  expect(of('23505', '23503').complete).toBe(false); expect(of('23505', null).complete).toBe(false);
+  const same = of('23505', '23505'); expect(same.complete).toBe(true); expect(err(same)).toContain('code: 23505');
+  // a code in the console text needs no annotation
+  const own = read(log('mix', '/srv/lane', undefined, (s) => pair('23505', '23503')(swap('Caused by: TypeError: inner x', "Serialized Error: { code: '23505' }\nCaused by: TypeError: inner x")(s))), '/srv/lane');
+  expect(own.complete).toBe(true); expect(err(own)).toContain('code: 23505');
+});
+
+test('the vitest project is part of the name, the file stays the plain path', () => {
+  const at = (label: string, title: string) => read(log('mix', '/srv/lane', undefined, (s) => swap('title=test/mix.test.ts > s > coded', `title=${title}test/mix.test.ts > s > coded`)(swap(' FAIL  test/mix.test.ts > s > coded', ` FAIL  ${label} test/mix.test.ts > s > coded`)(s))), '/srv/lane');
+  const none = read(log('mix', '/srv/lane'), '/srv/lane'), node = at('|node|', '[node] '), browser = at('|browser|', '[browser] ');
+  const coded = (r: typeof none) => r.files.find((f) => f.file === 'test/mix.test.ts')!.failures.find((e) => e.name.endsWith('s > coded'))!;
+  expect(node.files.map((f) => f.file)).toEqual(none.files.map((f) => f.file)); expect([coded(node).name, coded(browser).name]).toEqual(['[node] s > coded', '[browser] s > coded']);
+  expect(coded(node).error).toContain('code: ECONNREFUSED'); expect(coded(node).error).not.toBe(coded(browser).error);
+  expect(at(' node ', '[node] ')).toEqual(node); // the label of a coloured log, colours removed
+  // vitest counts a file once per project it fails in
+  const both = read(log('mix', '/srv/lane', undefined, (t) => swap('Test Files  3 failed', 'Test Files  4 failed')(swap(' FAIL  test/mix.test.ts > s > string', ' FAIL  |node| test/mix.test.ts > s > string')(t))), '/srv/lane');
+  expect([both.complete, both.failing_files_count]).toEqual([true, 3]);
+});
+
 test('the receipt carries what the logs of failed entries say, with the checkout as the root', () => {
   const f = fixture(), cat = (n: string, name: string) => { fs.writeFileSync(`${f.dir}/${n}.txt`, log(name, f.wt)); return `cat '${f.dir}/${n}.txt' && exit 1`; };
   const shards = JSON.stringify({ ok: false, failing_files: ['test/a.test.ts', 'test/b.test.ts'], failing_files_count: 2, failing_files_complete: true, wall_seconds: 3 });

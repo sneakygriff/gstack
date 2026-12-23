@@ -21,18 +21,19 @@
 # ran. 129/130/143 = interrupted by HUP/INT/TERM, which go to the running command's process group; then there is no receipt.
 #
 # failures prints {files: [{file, failures: [{name, error}]}], failing_files_count, complete} for a vitest log, one pair per
-# FAIL heading. error = 16 hex digits over the name and the whole signature, then its first 200 characters. The signature is
-# the error's class and message (all lines up to the stack, "Caused by" too) and its code where the log has one. Only three
-# things are neutralised: the checkout root, <file>:line:column, and a random hex suffix (_ or -, then 8 or more digits, both
-# letters and numbers); the last two stay as they are in an error that shows expected or received values.
+# FAIL heading; name starts with "[project]" where vitest names one. error = 16 hex digits over the name and the whole
+# signature, then its first 200 characters. The signature is the error's class and message (all lines up to the stack,
+# "Caused by" too) and its code where the log has one. Only three things are neutralised: the checkout root,
+# <file>:line:column, and a random hex suffix (_ or -, then 8 or more digits, both letters and numbers); the last two stay
+# as they are in an error that shows expected or received values.
 # complete is false when anything could not be read: no or several summaries, counts that do not add up, an error outside a
-# test, a bare class without message or code, any other runner's output.
+# test, a bare class without message or code, annotations with different codes for one title, any other runner's output.
 set -u
 export LC_ALL=C
 unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE
 
 cr_die() { printf 'gstack-check-run: %s\n' "$1" >&2; exit 2; }
-case "${1:-}" in -h|--help) sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+case "${1:-}" in -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
 
 # ---- reading a log (vitest) ----
 CR_JQ='
@@ -43,8 +44,9 @@ def stable: root($phys) | root($root)
   | if test("\\b([Ee]xpected|[Rr]eceived)\\b|^AssertionError") then .
     else gsub("(?<f>\\.[A-Za-z][A-Za-z0-9]*):[0-9]+:[0-9]+"; "\(.f):L:C")
       | gsub("(?<=[_-])(?=[0-9]*[a-f])(?=[a-f]*[0-9])[0-9a-f]{8,}(?![0-9A-Za-z_])"; "<hex>") end;
-def heading: sub("^ *FAIL +"; "") | sub("^\\|[^|]*\\| +"; "") | split(" > ") as $p
-  | {file: ($p[0] | sub(" +\\[ .*$"; "") | sub("(:[0-9]+)+$"; "")), name: ($p[1:] | join(" > "))};
+# "FAIL  |project| file > suite > test"; colours print the project as " project " instead. Annotations write "[project] file > ..."
+def heading: capture("^ *FAIL  (\\|(?<a>[^|]*)\\| +| (?<b>[^ >].*?)  )?(?<r>.*)$") as $h | ($h.r | sub("^ +"; "") | split(" > ")) as $p
+  | {project: (($h.a // $h.b) | if . then "[" + . + "]" else null end), file: ($p[0] | sub(" +\\[ .*$"; "") | sub("(:[0-9]+)+$"; "")), name: ($p[1:] | join(" > "))};
 def flush: .rows += [.names[] + {text: (.body | join("\n")), code}] | .names = [] | .body = [] | .code = null;
 split("\n") as $L
 # what the GitHub annotations say about the code; the console may leave it out
@@ -60,16 +62,16 @@ split("\n") as $L
     elif $l | test("^\\s*$") then .
     elif .frame and ($l | test("^(\u2192|\\s)\\s*[0-9]+(\\s|$)")) then . # the source excerpt inside a Prisma message
     else .body += [$l | sub("\\s+$"; "")] | .mode = "text" | .frame = (($l | test(" invocation in\\s*$")) or (.frame and ($l | test(":[0-9]+:[0-9]+$")))) end)
-| . as $s | ($s.rows | map(. as $r | ($r.file + (if $r.name == "" then "" else " > " + $r.name end)) as $t
-    | (.code // (($codes[$t] // []) | unique | if length == 1 then .[0] else null end)) as $c
-    | {file, name, error: ((.text | stable) + (if $c then "\ncode: " + $c else "" end)), bare: ($c == null and (.text | test("^\\s*[A-Za-z_$][A-Za-z0-9_$.]*:?\\s*$|^$")))})) as $rows
-| {rows: ($rows | map(del(.bare))),
+| . as $s | ($s.rows | map(([.project // empty, .file + (if .name == "" then "" else " > " + .name end)] | join(" ")) as $t
+    | (($codes[$t] // []) | unique) as $a | (.code // $a[0]) as $c
+    | {project, file, name: ([.project // empty, (.name | select(. != ""))] | join(" ")), vague: (.code == null and ($a | length) > 1), error: ((.text | stable) + (if $c then "\ncode: " + $c else "" end)), bare: ($c == null and (.text | test("^\\s*[A-Za-z_$][A-Za-z0-9_$.]*:?\\s*$|^$")))})) as $rows
+| {rows: ($rows | map({file, name, error})),
    complete: (($rows | length) > 0 and ($s.names == [])
-     and ([$L[] | select(test("^ *Test Files  "))] | length == 1 and (.[0] | [capture("(?<n>[0-9]+) failed").n | tonumber][0] // 0) == ($rows | map(.file) | unique | length))
+     and ([$L[] | select(test("^ *Test Files  "))] | length == 1 and (.[0] | [capture("(?<n>[0-9]+) failed").n | tonumber][0] // 0) == ($rows | map([.project, .file]) | unique | length))
      and ([$L[] | select(test("^ *Tests  "))] | length == 1 and (.[0] | [capture("(?<n>[0-9]+) failed").n | tonumber][0] // 0) == ([$L[] | capture("^\u23af+ Failed Tests (?<n>[0-9]+) \u23af+$").n | tonumber] | add // 0))
      and ([$L[] | select(test("^ *Errors  +[1-9]"))] == [])
      and (($s.of | unique) == [$rows | length])
-     and all($rows[]; (.bare | not) and (.file | test("[^ /]\\.[A-Za-z0-9]+$"))))}'
+     and all($rows[]; (.bare or .vague | not) and (.file | test("[^ /]\\.[A-Za-z0-9]+$"))))}'
 cr_failures() { # <log> <root>
   local raw sums=""
   raw="$(sed $'s/\033\\[[0-9;:?]*[A-Za-z]//g; s/\r$//' "$1" 2>/dev/null | jq -Rsc --arg root "$2" --arg phys "$(cd "$2" 2>/dev/null && pwd -P)" "$CR_JQ" 2>/dev/null)" && [ -n "$raw" ] || raw='{"rows":[],"complete":false}'
