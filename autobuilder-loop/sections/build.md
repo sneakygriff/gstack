@@ -97,6 +97,8 @@ ready tasks into the script's `waves`.
   The unit script relies on that during build: a lane wrapper takes over the coder's own passing checks
   (`source: coder`) and runs only the unreported, failed and DB-backed ones; Integrate must then record
   every named check itself or the unit is RED. Fixes, escalations and PATCH get the wrapper's full re-check.
+  There and at Integrate a check counts only as the owed command: same runner, every path, filter and flag; only the
+  private database, the worktree path and quoting may differ. A check with no usable record gets one check-only run.
 
 A failing task: re-query ground truth via a fresh subagent before re-dispatching; 2 failed
 re-dispatches of the SAME task → `BLOCKED` with its last envelope.

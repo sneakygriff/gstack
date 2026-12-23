@@ -259,7 +259,7 @@ describe.skipIf(!POSIX)('autobuilder-unit.js literal pathspecs (real git)', () =
     const is = new Function('has', 'A', 'LANE', `${fn}; return isFullSuite`)((x: unknown) => !!x, { privtest: '/t/privtest.sh' }, '/lane')
     const c = (command: string, scope?: string) => is({ name: 'x', command, scope })
     for (const cmd of ['bun test', 'bun run test', 'npm test', 'npm run test', 'pnpm test', 'yarn test', 'vitest', 'vitest run', 'npx vitest run', 'bunx jest', 'jest --ci', 'npm test -- --run', 'CI=true npm test',
-      'bun run test --coverage', 'pytest', 'pytest -q', 'python -m pytest', 'go test ./...', 'go test ./... -v', 'cargo test --workspace', 'make test', ' cd /lane && bun run test ', '/t/privtest.sh db /lane run']) expect([cmd, c(cmd)]).toEqual([cmd, true])
+      'bun run test --coverage', 'pytest', 'pytest -q', 'python -m pytest', 'go test ./...', 'go test ./... -v', 'cargo test --workspace', 'make test', ' cd /lane && bun run test ', '/t/privtest.sh db /lane run', '/t/privtest.sh db /lane shards 4']) expect([cmd, c(cmd)]).toEqual([cmd, true])
     for (const cmd of ['', 'bun run typecheck', 'bun run lint', 'bun run build', 'bun test a', 'bun test test/a.test.ts', 'bun run test src/a.test.ts', 'bun run test:unit', 'vitest run src/a.test.ts', 'npx vitest run -t "adds"',
       'vitest run --project unit', 'vitest run --shard=1/4', 'vitest run --changed', 'jest --findRelatedTests a.ts', 'jest -t name', 'pytest tests/test_a.py', 'pytest -k name', 'go test ./pkg/...', 'cargo test parser', 'make test-unit',
       'npm test -- a.test.ts', 'bun run test && bun run lint', 'bun run test | tail', 'bun test; true', 'cd packages/a && bun test', 'echo bun test', 'bun run test --reporter dot src/a.test.ts',
@@ -459,13 +459,15 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
   })
   const shells = hasZsh() ? ['bash', 'zsh'] : ['bash']
   test('gh pr create receives the exact title, whatever it contains', async () => {
-    const tpl = span(/^env .*gh pr create /)
+    const tpl = span(/^env .*gh pr create /), edit = span(/^env .*gh pr edit /)
     for (const title of TITLES) {
       const p = await packetFor(title)
       expect(p.pr_title).toBe(title)
       const line = tpl.replace('<repo>', () => p.repo).replace('<default branch>', () => 'main').replace('<branch>', () => p.branch).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
       expect(line).not.toMatch(/<[a-z_ ]+>/)
       for (const sh of shells) expect(argv(line, sh)).toEqual(['gh', 'pr', 'create', '--repo', p.repo, '--base', 'main', '--head', p.branch, '--title', title, '--body-file', p.pr_body_file])
+      const upd = edit.replace('<n>', '12').replace('<repo>', () => p.repo).replace('<pr_title_sh>', () => p.pr_title_sh).replace('<pr_body_file>', () => p.pr_body_file)
+      for (const sh of shells) expect(argv(upd, sh)).toEqual(['gh', 'pr', 'edit', '12', '--repo', p.repo, '--title', title, '--body-file', p.pr_body_file])
       const scan = span(/^NEW_TITLE=/).replace('<pr_title_sh>', () => p.pr_title_sh)
       for (const sh of shells) expect(argv(`${scan}; gh "$NEW_TITLE"`, sh)).toEqual(['gh', title])
     }
@@ -478,6 +480,7 @@ describe.skipIf(!POSIX)('publish procedure: packet values in the documented comm
     const fill = (s: string) => s.replace(/<(lane|head|branch|host|owner|base|pr_body_file|n|record_pr)>/g, (_, k) => (({ host, owner, n: '12', record_pr: json }) as Record<string, string>)[k] ?? p[k])
     const cases: [RegExp, string[], string][] = [
       [/^git -C <lane> push /, ['git', '-C', p.lane, 'push', 'origin', `${p.head}:refs/heads/${p.branch}`], ''],
+      [/^env .*gh pr list /, ['gh', 'pr', 'list', '--repo', p.repo, '--head', p.branch, '--state', 'open', '--json', 'number,isCrossRepository,headRefOid'], p.repo],
       [/^git hash-object /, ['git', 'hash-object', '--no-filters', p.pr_body_file], ''],
       [/^gstack-lane scan /, ['gstack-lane', 'scan', '--cwd', p.lane, '--base', p.base], ''],
       [/^env .*gh api /, ['gh', 'api', '--hostname', host, `repos/${owner}/${repo}/git/ref/heads/${p.branch}`], repo],

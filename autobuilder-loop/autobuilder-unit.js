@@ -287,28 +287,31 @@ const synChain = first => uniq([first].concat(SYN_CHAIN))
 // ---------- shared prompt fragments -------------------------------------------------------------------
 const PRIV = (db, wt) => opt(A.privtest, p => ` DB-backed tests run on a private database via ${p} ${db} ${wt} reset|run <files> (each file single-quoted; your own database; never another agent's).`)
 // The unit's ONE full-suite run (Integrate). Its result comes back in the suite_* fields, which suiteGap() checks.
-function suiteText() {
+function suiteText(d) {
   const dir = `${RUN}/attempts/${U}-suite`
   const run = has(A.privtest)
     ? `the FULL test suite exactly once, sharded on private databases: ODIR=${dir}/$(date -u +%Y%m%dT%H%M%SZ)-$$; ${SK}/bin/gstack-suite-shards run --runner ${A.privtest} --db-prefix ${DB}_full --worktree ${LANE} --shards ${SHARDS} --out "$ODIR". It can outlast one Bash call: start it once in the background, then poll for "$ODIR/result.json" in Bash calls under 10 minutes each (use the literal path); never start a second run while it is alive and never end your turn before it finishes. result.json is one JSON object; only ok:true is a pass. suite_failing_complete = its failing_files_complete, copied as it is: false means something failed without naming a file (a crash, a hook, an unhandled error), which is RED`
-    : `the FULL test suite exactly once, with the project's own full-suite command. suite_failing_complete = true only when the output attributes every failure to a file you list (a crash, a hook failure or an unhandled error outside a file = false, which is RED)`
+    : `the FULL test suite exactly once, with the project's own full-suite command${d.kind ? ` (${d.covered[0].command})` : ''}. suite_failing_complete = true only when the output attributes every failure to a file you list (a crash, a hook failure or an unhandled error outside a file = false, which is RED)`
   const again = has(A.privtest) ? `${A.privtest} ${DB}_rerun ${LANE} run <the failed files, each single-quoted>` : 'the project\'s test runner on the failed files'
-  return `${run}. Run it last, on the committed HEAD with a clean tree. Record it in checks[] as "full suite" and set suite_exit to its exit code. If it fails: re-run ONLY the failed files (${again}), one command per file and never the whole suite, record each in checks[] as exactly "alone: <file>", list every failed file in suite_failing (repo-relative path) and report both results in notes. A failed file that passes alone goes in suite_flaky and is named FLAKY in notes; it still makes the unit RED when this unit's diff touches that test or the code it covers. A failure counts as pre-existing only with proof, and never for a file this unit changed: for each such file record in checks[] exactly "in base: <file>" (git -C ${LANE} cat-file -e '${BASE}:<file>') and exactly "at base: <file>", that file run on its own at ${BASE} in a detached worktree (${GL} worktree add --run-dir ${RUN} --task ${safe(`${U}-suite-base`)} --base ${BASE} --detach --repo ${REPO}; worktree rm it afterwards) and list it in suite_preexisting only when it exists there and fails there too. Every other failed file is RED.`
+  return `${run}. Run it last, on the committed HEAD with a clean tree. Record it in checks[] as "full suite" and set suite_exit to its exit code; suite_failing_complete is always set (a pass in which nothing errored = true). If it fails: re-run ONLY the failed files (${again}), one command per file and never the whole suite, record each in checks[] as exactly "alone: <file>", list every failed file in suite_failing (repo-relative path) and report both results in notes. A failed file that passes alone goes in suite_flaky and is named FLAKY in notes; it still makes the unit RED when this unit's diff touches that test or the code it covers. So give each one an entry in suite_flaky_evidence: {file, covers_changed, evidence}. covers_changed = does the test reach any file of git -C ${LANE} diff --name-only ${BASE}...HEAD: follow its imports, direct and transitive (dynamic imports and mocks too), and count routes, SQL, schema and config it exercises without importing them; with vitest, a file listed by vitest list --filesOnly --changed ${BASE} (where supported) does. evidence = what you followed or ran and what it showed. Leave covers_changed out when you cannot tell: unknown is RED. A failure counts as pre-existing only with proof, and never for a file this unit changed: for each such file record in checks[] exactly "in base: <file>" (git -C ${LANE} cat-file -e '${BASE}:<file>') and exactly "at base: <file>", that file run on its own at ${BASE} in a detached worktree (${GL} worktree add --run-dir ${RUN} --task ${safe(`${U}-suite-base`)} --base ${BASE} --detach --repo ${REPO}; worktree rm it afterwards) and list it in suite_preexisting only when it exists there and fails there too. Every other failed file is RED.${d.covered.length ? ` The briefs ask for the full suite as ${J(d.covered)}: this one run satisfies them.` : ''}${d.apart.length ? ` The briefs also ask for these whole-suite commands of another configuration, which this run does not cover. Run each once as well and record it under exactly the name given here: ${J(d.apart)}. ${CMD_NOTE}` : ''}`
 }
 // '' when the reported full-suite run supports GREEN, else the reason it does not (fail closed)
-function suiteGap(r) {
+function suiteGap(r, kind) {
   if (!Number.isInteger(r.suite_exit)) return 'the envelope records no full-suite run (suite_exit)'
   const rec = arr(r.checks).filter(c => c && c.name === 'full suite')
   if (!rec.length || rec.some(c => c.exit_code !== r.suite_exit)) return 'checks[] does not record the full-suite run with the same exit code'
+  if (kind && !rec.some(c => suiteKind(c.command) === kind)) return 'the "full suite" entry is not the suite command the briefs ask for'
+  if (r.suite_failing_complete !== true) return 'the list of full-suite failures is not confirmed complete (suite_failing_complete)'
   const failing = arr(r.suite_failing), flaky = arr(r.suite_flaky), old = arr(r.suite_preexisting)
   if (r.suite_exit === 0 && !failing.length) return ''
   if (!failing.length) return `the full suite exited ${r.suite_exit} and no failing file is named`
-  if (r.suite_failing_complete !== true) return 'the list of full-suite failures is not confirmed complete (suite_failing_complete)'
   const own = failing.filter(f => arr(r.files).includes(f))
   if (own.length) return `failed test file(s) this unit changed: ${showPaths(own)}`
   // the excuses need their evidence: at least one check of exactly this name, and every one with the expected result
   const ran = (name, ok) => { const cs = arr(r.checks).filter(c => c && c.name === name); return cs.length > 0 && cs.every(c => Number.isInteger(c.exit_code) && (c.exit_code === 0) === ok) }
-  const open = failing.filter(f => !(flaky.includes(f) && ran(`alone: ${f}`, true)) && !(old.includes(f) && ran(`in base: ${f}`, true) && ran(`at base: ${f}`, false)))
+  // and a flaky file must be shown not to cover what this unit changed
+  const unrelated = f => { const ev = arr(r.suite_flaky_evidence).filter(e => e && e.file === f); return ev.length > 0 && ev.every(e => e.covers_changed === false && String(e.evidence || '').trim() !== '') }
+  const open = failing.filter(f => !(flaky.includes(f) && ran(`alone: ${f}`, true) && unrelated(f)) && !(old.includes(f) && ran(`in base: ${f}`, true) && ran(`at base: ${f}`, false)))
   return open.length ? `full-suite failure(s) without an explanation and its evidence: ${showPaths(open)}` : ''
 }
 // Repeats are for proof, not for progress: once while building, 5x where nothing re-checks afterwards (Integrate, fixes).
@@ -329,7 +332,7 @@ function isFullSuite(c) {
   if (c && c.scope === 'full_suite') return true
   let cmd = String((c && c.command) || '').trim().replace(/\s+/g, ' ')
   if (cmd.startsWith(`cd ${LANE} && `)) cmd = cmd.slice(`cd ${LANE} && `.length)
-  if (has(A.privtest) && cmd.startsWith(`${A.privtest} `)) return /^\S+ \S+ run$/.test(cmd.slice(String(A.privtest).length + 1))
+  if (has(A.privtest) && cmd.startsWith(`${A.privtest} `)) return /^\S+ \S+ (?:run|shards \d)$/.test(cmd.slice(String(A.privtest).length + 1))
   return SUITE_CMD_RE.test(cmd)
 }
 const EDIT_NOTE = 'File edits: make every edit through Bash (python3 or a heredoc) inside your worktree; a session hook may block the Write/Edit tools for sibling worktrees.' // retro-2026-10-19 item 10(a)
@@ -416,8 +419,9 @@ const CHECKS = { type: 'array', items: { type: 'object', properties: { name: STR
 const ENV = { type: 'object', properties: { status: STR, head: STR, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
-const SUITE_PROPS = { suite_exit: { type: 'integer' }, suite_failing: STRS, suite_failing_complete: { type: 'boolean' }, suite_flaky: STRS, suite_preexisting: STRS }
-const SUITE = { type: 'object', properties: Object.assign({ start_head: STR, head: STR, clean: { type: 'boolean' }, files: STRS, checks: CHECKS, notes: STR }, SUITE_PROPS), required: ['start_head', 'head', 'clean', 'files', 'checks', 'suite_exit'] }
+const SUITE_PROPS = { suite_exit: { type: 'integer' }, suite_failing: STRS, suite_failing_complete: { type: 'boolean' }, suite_flaky: STRS, suite_flaky_evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, suite_preexisting: STRS }
+const SUITE = { type: 'object', properties: Object.assign({ start_head: STR, head: STR, clean: { type: 'boolean' }, files: STRS, checks: CHECKS, notes: STR }, SUITE_PROPS), required: ['start_head', 'head', 'clean', 'files', 'checks', 'suite_exit', 'suite_failing_complete'] }
+const RECHECK = { type: 'object', properties: { start_head: STR, head: STR, clean: { type: 'boolean' }, checks: CHECKS, notes: STR }, required: ['start_head', 'head', 'clean', 'checks'] }
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, checks: CHECKS, ...SUITE_PROPS, notes: STR }, required: ['status', 'prod_loc', 'test_loc', 'linear', 'files'] }
 const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR }, required: ['name', 'command'] } }
@@ -703,6 +707,134 @@ async function finish(res0) {
   return out
 }
 
+// ---------- is this recorded command the owed check? --------------------------------------------------
+// A check counts under its owed name only when the command still runs the same thing. What may differ between the brief and
+// the run is where it ran: the private database, the lane path (or its placeholder), quoting, output redirections and
+// harmless environment. A dropped or swapped file, another runner, an extra filter or a summary ("<8 files>") is no evidence.
+const TEST_FILE_RE = /^[^-].*(?:\.(?:test|spec)\.[cm]?[jt]sx?|_test\.(?:go|py|rb)|(?:^|\/)test_[^/]*\.py)$/
+const NEUTRAL_ENV_RE = /^(?:CI|NO_COLOR|FORCE_COLOR|GITHUB_ACTIONS|AI_AGENT|CLAUDECODE|NEXT_TELEMETRY_DISABLED|TEST_DB_DISPOSABLE|DIRECT_URL|(?:[A-Z]+_)*DATABASE_URL|PG[A-Z]+|AUTH_SECRET|AUTH_URL)$/
+const ROOT_WORD_RE = /^(?:\$\{?(?:WT|LANE|CWD|PWD|WORKTREE)\}?|WT|\u0001(?:wt|cwd|lane|worktree|task worktree|your worktree)\u0002|\.)$/i
+// shell words, quotes removed; operators as {op}; redirections dropped; \u0001name\u0002 = a <placeholder>. null = unreadable
+function shellWords(cmd) {
+  const s = String(cmd || '').replace(/\$\(pwd\)/g, '$PWD').replace(/<([A-Za-z0-9][^<>|&;]*)>/g, '\u0001$1\u0002'), out = []
+  let cur = null, quote = '', drop = false, hold = false
+  const end = () => { if (cur !== null) { if (!drop) out.push(cur); drop = false; cur = null } }
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]
+    if (quote) { if (ch === quote) quote = ''; else if (ch === '\\' && quote === '"' && /["\\$`]/.test(s[i + 1] || '')) cur += s[++i]; else cur += ch; continue }
+    if (ch === '\u0001') hold = true
+    if (hold) { cur = (cur === null ? '' : cur) + ch; if (ch === '\u0002') hold = false; continue }
+    if (ch === "'" || ch === '"') { quote = ch; if (cur === null) cur = ''; continue }
+    if (ch === '\\') { if (s[i + 1] === '\n') { i++; continue } cur = (cur === null ? '' : cur) + (s[++i] || ''); continue }
+    if (ch === '>' || ch === '<' || (ch === '&' && s[i + 1] === '>')) {
+      if (cur !== null && !/^\d$/.test(cur)) end(); else cur = null
+      while (/[<>&]/.test(s[i + 1] || '')) i++
+      drop = true; continue
+    }
+    if (/[;|&()\n]/.test(ch)) { end(); const two = (ch === '&' || ch === '|') && s[i + 1] === ch; if (two) i++; out.push({ op: ch === '\n' ? ';' : two ? ch + ch : ch }); continue }
+    if (/\s/.test(ch)) { end(); continue }
+    if (ch === '#' && cur === null) { while (i + 1 < s.length && s[i + 1] !== '\n') i++; continue }
+    cur = (cur === null ? '' : cur) + ch
+  }
+  if (quote || hold) return null
+  end()
+  return out
+}
+const privName = w => { const b = String(w).split('/').pop(); return /^privtest(?:\.sh)?$/.test(b) || (has(A.privtest) && b === String(A.privtest).split('/').pop()) }
+// `mine` = the command was reported as RUN: then only the lane is the right place. A brief may also name the repo or a task worktree.
+function relWord(w, mine) {
+  if (ROOT_WORD_RE.test(w)) return '.'
+  const m = w.match(/^(\$\{?(?:WT|LANE|CWD|PWD|WORKTREE)\}?)\/(.+)$/)
+  if (m) return m[2]
+  const roots = [LANE].concat(mine ? [] : [REPO]), wt = `${RUN}/wt/`
+  if (!mine && w.startsWith(wt)) return w.slice(wt.length).split('/').slice(1).join('/') || '.'
+  for (const r of roots) { if (w === r || w === `${r}/`) return '.'; if (w.startsWith(`${r}/`)) return w.slice(r.length + 1) }
+  return w.replace(/^\.\/(?=.)/, '').replace(new RegExp(`(^|=)${DB}[a-z0-9_]*$`), '$1<db>')
+}
+// one simple command -> its canonical words ([] = only sets the place or the database up)
+function canonSegment(ws, mine) {
+  let w = ws.slice()
+  const env = [], lead = []
+  while (/^(?:do|then|else)$/.test(w[0])) lead.push(w.shift())
+  for (;;) {
+    const a = String(w[0]).match(/^([A-Za-z_][A-Za-z0-9_]*)=/)
+    if (w[0] === 'env') { w.shift(); while (w[0] === '-u') { if (!NEUTRAL_ENV_RE.test(w[1] || '')) env.push(`-u ${w[1]}`); w.splice(0, 2) } }
+    else if (a) { const x = w.shift(); if (!NEUTRAL_ENV_RE.test(a[1]) && !/^PATH=.*\$\{?PATH\}?$/.test(x) && !(w.length === 0 && /^(?:WT|LANE|CWD)$/.test(a[1]))) env.push(x) }
+    else if (w[0] === 'timeout' && /^\d+[smh]?$/.test(w[1] || '')) w.splice(0, 2)
+    else break
+    if (!w.length) return lead.concat(env.sort())
+  }
+  w = w.filter(x => x !== '--').map(x => relWord(x, mine))
+  if (w[0] === 'bash' && privName(w[1])) w.shift()
+  if (/^(?:npx|bunx)$/.test(w[0]) && /^[^-]/.test(w[1] || '')) w.shift()
+  else if (/^(?:bun x|(?:pnpm|yarn|npm) exec)$/.test(`${w[0]} ${w[1]}`) && w.length > 2) w.splice(0, 2)
+  if (w[0] === 'node_modules/.bin/vitest') w[0] = 'vitest'
+  if (w[0] === 'cd' && w[1] === '.' && w.length === 2) w = []
+  else if (privName(w[0]) && w.length > 3 && w[2] === '.' && w[3] === 'run') w = ['vitest', 'run'].concat(w.slice(4))
+  else if (privName(w[0]) && w.length === 4 && w[2] === '.' && w[3] === 'reset') w = ['private-db', 'reset']
+  else if (privName(w[0])) w = ['privtest'].concat(w.slice(1))
+  else if (w[0] === 'vitest' && !/^(?:run|list|bench|related|watch)$/.test(w[1] || '')) w.splice(1, 0, 'run')
+  else if (/^(?:npm|pnpm|yarn)$/.test(w[0]) && w[1] === 'test') w.splice(0, 1, 'run')
+  else if (/^(?:npm|pnpm|yarn|bun)$/.test(w[0]) && w[1] === 'run') w.shift()
+  if (has(A.privtest) && w[0] === 'run' && w[1] === 'test') w = ['vitest', 'run'].concat(w.slice(2)) // the private runner is this project's vitest
+  return lead.concat(env.sort(), w)
+}
+// canonical words of a whole command, operators kept as ' && ' etc.; null = unreadable
+function canonCheck(cmd, mine) {
+  const text = String(cmd || '').trim().replace(/([^\s;|&(])\s+\([^()]*\)(?=\s*(?:&&|;|$))/g, (all, last, at) => (mine && (!/\((?:(?:run |final )?x?\d[\d\s/+,=a-z]*|empty|in (?:the )?(?:task )?(?:worktree|lane))\)$/.test(all.trim()) || /\b(?:of|only|first|without|except)\b/.test(all.slice(all.lastIndexOf('(')))) ? all : last)) // a count such as "(12/311)"; in a brief any prose
+  const words = shellWords(text)
+  if (!words) return null
+  const segs = [[]], ops = []
+  for (const x of words) { if (x && x.op) { ops.push(x.op); segs.push([]) } else segs[segs.length - 1].push(x) }
+  if (segs.length > 1 && ops[ops.length - 1] === ';' && segs[segs.length - 1][0] === 'echo' && segs[segs.length - 1].join(' ').includes('$?')) { segs.pop(); ops.pop() }
+  const out = []
+  let pipefail = false
+  segs.forEach((s, i) => {
+    const op = ops[i], prev = ops[i - 1]
+    if (/^set -[a-z]*o pipefail$/.test(s.join(' ')) && (op === ';' || op === '&&')) { pipefail = true; return }
+    if (pipefail && prev === '|' && op === undefined && /^(?:tail|tee)$/.test(s[0])) { out.pop(); return } // output trimming that keeps the exit code
+    const c = s.length ? canonSegment(s, mine) : []
+    if (s.length && (op === '&&' || op === ';') && (!c.length || c.join(' ') === 'private-db reset')) return
+    out.push(...c)
+    if (op) out.push(` ${op} `)
+  })
+  return out
+}
+// the owed files are all there, everything else is the same in the same order; more test files or a reporter are harmless
+function sameCheck(owedCmd, ranCmd) {
+  if (String(owedCmd || '').trim() === String(ranCmd || '').trim()) return true
+  const o = canonCheck(owedCmd, false), r = canonCheck(ranCmd, true)
+  if (!o || !r || !o.length || !r.length) return false
+  const split = ws => { const paths = [], rest = []; let seg = 0; ws.forEach((w, i) => { if (/^ \S+ $/.test(w)) seg++; const flagValue = i > 0 && /^-[^=]*$/.test(ws[i - 1]); ((!flagValue && !/^[-:!\u0001]/.test(w) && (TEST_FILE_RE.test(w) || /[^\s/]\/[^\s]/.test(w))) ? paths : rest).push(w); if (paths.length && typeof paths[paths.length - 1] === 'string') paths.push({ seg, p: paths.pop() }) }); return { paths, rest } }
+  const quiet = (ws, keep) => ws.filter((w, i) => keep.includes(w) || !(/^--(?:reporter=\S+|reporter|no-color|color)$/.test(w) || (ws[i - 1] === '--reporter')))
+  const O = split(o), Rn = split(r)
+  Rn.rest = quiet(Rn.rest, O.rest)
+  if (O.rest.length !== Rn.rest.length || !O.rest.every((w, i) => w === Rn.rest[i] || (/^\u0001[^\u0002]*\u0002$/.test(w) && /^[^-\u0001 ]/.test(Rn.rest[i])))) return false
+  const at = (list, x) => list.some(y => y.seg === x.seg && y.p === x.p)
+  return O.paths.every(x => at(Rn.paths, x)) && Rn.paths.every(x => at(O.paths, x) || (TEST_FILE_RE.test(x.p) && O.paths.some(y => y.seg === x.seg)))
+}
+// one record proves one owed check: the identical command, or the owed name over the same check
+const proves = (owed, c) => (has(owed.command) && String(c.command || '').trim() === String(owed.command).trim()) || (c.name === owed.name && (!has(owed.command) || sameCheck(owed.command, c.command)))
+// A default whole-suite command -> which runner's suite it is ('' = not one). With a private runner the default is vitest.
+const SUITE_KINDS = [['vitest', /^(?:vitest run|privtest \S+ \. shards [1-8])$/], ['script', /^run test$/], ['jest', /^jest$/], ['bun', /^bun test$/], ['pytest', /^(?:python3? -m )?pytest$/], ['go', /^go test \.\/\.\.\.$/], ['cargo', /^cargo test(?: --workspace| --all)?$/], ['make', /^make test$/]]
+function suiteKind(cmd) {
+  const w = canonCheck(cmd, false)
+  if (!w) return ''
+  const s = w.join(' ').replace(/(?: --?(?:run|ci|silent|quiet|q|verbose|v|coverage|no-coverage|bail|runInBand))+$/, '').replace(/^go test \.\.\.$/, 'go test ./...')
+  const k = SUITE_KINDS.find(([, re]) => re.test(s))
+  return k ? k[0] : ''
+}
+// Full-suite demands of the briefs: `covered` = the default suite, which the one sharded run is; `apart` = another
+// configuration, which needs its own passing record. `kind` = the runner the "full suite" record must name (no privtest).
+function suiteDemands() {
+  const all = IDS.flatMap(id => arr(refreshTasks[id] && refreshTasks[id].suite_checks).map(c => ({ name: `${id}: ${c.name}`, command: c.command })))
+  const def = has(A.privtest) ? 'vitest' : (all.map(c => suiteKind(c.command)).find(Boolean) || '')
+  const covered = all.filter(c => def && suiteKind(c.command) === def)
+  return { all, covered, apart: all.filter(c => !covered.includes(c)).filter((c, i, xs) => xs.findIndex(y => y.command.trim() === c.command.trim()) === i), kind: has(A.privtest) || !covered.length ? '' : def }
+}
+// how a check must be recorded, wherever nothing re-runs it later
+const CMD_NOTE = 'In checks[], command = the complete command you ran: the same runner with every test path, filter and flag spelled out. Only the private database name and the worktree path may differ from the command given; a summary ("6 files"), a shortened path, another file set or output piped into another command counts as not run.'
+
 // ---------- build helpers -----------------------------------------------------------------------------
 const namedChecks = id => arr(refreshTasks[id] && refreshTasks[id].named_checks)
 // Full-suite checks leave the task here and are owed by Integrate instead (refreshTasks[id].suite_checks).
@@ -720,12 +852,24 @@ function integrateGap(r, owed) {
   const cs = arr(r.checks).filter(c => c && c.source !== 'coder')
   if (!cs.length) return 'no check is recorded'
   const pass = list => list.length > 0 && list[list.length - 1].exit_code === 0
-  const missing = owed.filter(n => !pass(cs.filter(c => c.name === n.name || String(c.command || '').trim() === n.command.trim())))
+  const missing = owed.filter(n => !pass(cs.filter(c => proves(n, c))))
   if (missing.length) return `named check(s) not run and passed here: ${missing.map(n => n.name).join(', ')}`
   const failed = uniq(cs.map(c => c.name)).filter(n => !/^(?:full suite$|alone: |in base: |at base: )/.test(n) && !pass(cs.filter(c => c.name === n)))
   return failed.length ? `failed check(s): ${failed.join(', ')}` : ''
 }
-const suiteDemands = () => IDS.flatMap(id => arr(refreshTasks[id] && refreshTasks[id].suite_checks).map(c => ({ task: id, name: c.name, command: c.command })))
+// Owed checks without a usable record (not run, or recorded as a summary or as another command) and without any failure
+// under their name: a failure is a result, never something to run again until it passes.
+const unproven = (owed, checks) => { const cs = arr(checks).filter(c => c && c.source !== 'coder'); return arr(owed).filter(n => has(n.command) && !cs.some(c => proves(n, c)) && !cs.some(c => c.name === n.name && c.exit_code !== 0)) }
+// ONE check-only run of exactly those, so a badly recorded check costs minutes and not the unit. It returns new records or
+// nothing: a dead agent, a moved HEAD or a dirty tree proves nothing and the caller's gap stands.
+async function recheck(owed, tag, ph, at) {
+  const pin = SHA_RE.test(String(at || '')) ? at : ''
+  const p = `Missing-check run for ${UNIT} (${tag}) in lane ${LANE} (branch ${BR}). These checks have no usable record. Check only: edit nothing, commit nothing, fix nothing; a failure is reported as it is. start_head = git -C ${LANE} rev-parse HEAD${pin ? `; it must be ${pin}, otherwise run nothing and return` : ''}. Run each command in ${LANE} exactly as given and record it in checks[] under exactly this name: ${J(owed)}. ${CMD_NOTE}${PRIV(DB, LANE)} ${CONC(ph)} At the end: head = git -C ${LANE} rev-parse HEAD, clean = (git -C ${LANE} status --porcelain prints nothing). Return the envelope.`
+  const r = await ask(p, { label: `recheck ${tag}`, phase: ph, model: 'sonnet', effort: 'low', schema: RECHECK })
+  const ok = r && SHA_RE.test(String(r.start_head || '')) && r.head === r.start_head && (!pin || r.head === pin) && r.clean === true
+  incidents.push({ step: `recheck ${tag}`, class: 'check', note: `no usable record of ${owed.map(n => n.name).join(', ')}: ${ok ? 'run once more' : 'the extra run proves nothing'}` })
+  return ok ? arr(r.checks).filter(c => c && Number.isInteger(c.exit_code)).map(c => ({ name: c.name, command: c.command, exit_code: c.exit_code })) : []
+}
 
 // v1.8 decision D-C + retro-2026-10-19 item 12: a failed check, or a named check missing from checks[], escalates once
 // A result the lane's coder reported itself (source coder) counts only in the Build phase, where Integrate re-runs every
@@ -736,17 +880,25 @@ function checkGap(job, env, ph) {
   if (!cs.length) return 'checks[] missing'
   const failed = cs.filter(c => Number(c.exit_code) !== 0).map(c => c.name)
   if (failed.length) return `failed check(s): ${failed.join(', ')}`
-  const missing = arr(job.named).filter(n => !cs.some(c => c.name === n.name || (n.command && c.command && String(c.command).trim() === String(n.command).trim())))
+  const missing = arr(job.named).filter(n => !cs.some(c => (ph === 'Build' && c.name === n.name) || proves(n, c)))
   if (missing.length) return `missing named check(s): ${missing.map(n => n.name).join(', ')}`
   if (!/^DONE/.test(String(env.status || ''))) return `status ${env.status}`
   return ''
+}
+// checkGap where nothing re-runs the checks later: checks that merely lack a usable record get the one extra run first
+async function provenGap(job, env, ph) {
+  const gap = checkGap(job, env, ph)
+  if (!gap || !env || ph === 'Build' || !/^missing named check/.test(gap)) return gap
+  const owed = unproven(job.named, env.checks)
+  if (owed.length) env.checks = arr(env.checks).concat(await recheck(owed, `${job.tag || ph} ${job.id}`, ph, env.head))
+  return checkGap(job, env, ph)
 }
 
 function claudePrompt(job, where, from, m, why, ph) {
   const loc = where.kind === 'lane' ? `the lane ${LANE} on branch ${BR}` : `task worktree ${where.cwd} (gstack-lane task ${where.task}, base_sha ${where.base})`
   // ruling R9: every commit goes through gstack-lane's secret/filter guard (never a raw git commit)
   const commit = where.kind === 'lane' ? `${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>"` : `${GL} commit --run-dir ${RUN} --task ${where.task} --base ${where.base} -m "<summary>"`
-  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${CONC(ph)} ${NO_SUITE(ph)} Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task. Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}. Return the envelope${['T2', 'T3'].includes(job.tier) ? ' (actual_model = the literal model id you are running as, from your own system context, never the name you were asked for)' : ''}.`
+  return `${job.text} Work in ${loc}${from ? ` (HEAD ${from})` : ''} at ${m.effort} effort.${why ? ` ${why}.` : ''} Other tasks of this wave run in separate worktrees; do not touch their files.${PRIV(`${DB}_${slug(job.id)}`, where.cwd)} ${CONC(ph)} ${NO_SUITE(ph)} Run every named check and record each as {name, command, exit_code} in checks[]; a named check you did not run counts as missing and escalates the task.${ph === 'Build' ? '' : ` ${CMD_NOTE}`} Commit via ${commit} (it stages everything; the message ends with the trailer line "${TRAILER}"; a secret_path= / filter_path= refusal is reported verbatim as status BLOCKED, never worked around). ${EDIT_NOTE} Write ${job.report}. Return the envelope${['T2', 'T3'].includes(job.tier) ? ' (actual_model = the literal model id you are running as, from your own system context, never the name you were asked for)' : ''}.`
 }
 
 // CLI-lane implementation (L3 Codex or L2 second Claude account) through gstack-lane, inside a Sonnet wrapper.
@@ -758,7 +910,7 @@ async function laneImpl(o) {
   const coderChecks = split ? ' End with a CHECKS block about your final code, one line for typecheck, for lint and for each named check of the JOB: CHECK <name> | <exact command> | exit <code> for one you ran, NOT_RUN <name> | <reason> for one you could not. Report what happened, failures included.' : ''
   const verify = split
     ? `Verify what the coder could not. Read the CHECKS block at the end of the output of the LAST run. Take over an entry (source "coder") only when it is a CHECK line with exit 0 whose command is exactly the JOB's command, and the check needs no database or Docker. Run every other one yourself in cwd (source "wrapper"): not reported, NOT_RUN, non-zero, a different command, database-backed, or no readable CHECKS block; typecheck and lint follow the same rule.`
-    : `Verify what the sandbox could not: the changes in cwd, typecheck, lint, every named check of the JOB, each run by you whatever the coder reports.`
+    : `Verify what the sandbox could not: the changes in cwd, typecheck, lint, every named check of the JOB, each run by you whatever the coder reports. ${CMD_NOTE}`
   const effort = lane === 'l3' ? l3Effort(o.effort) : (o.effort || 'high')
   const atask = safe(`${U}-${job.id}-${tag}`)
   const laneName = lane === 'l3' ? 'Codex (L3)' : 'second-account Claude (L2)'
@@ -813,7 +965,7 @@ async function claudeImpl(job, where, from, m, why, ph) {
     } else env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: m.model, effort: m.effort, schema: ENV })
   }
   if (/haiku/.test(ran)) { // v1.8 decision D-C: Haiku dev dispatches must prove their checks
-    const gap = checkGap(job, env, ph)
+    const gap = await provenGap(job, env, ph)
     if (gap) env = await escalate(job, where, env, gap, ph)
   }
   return env
@@ -1039,7 +1191,13 @@ For each mutant: apply exactly that temporary mutation through Bash (python3 or 
 }
 
 // ---------- fix pass + scoped delta review ------------------------------------------------------------
-const byName = xs => xs.filter((x, i) => x && x.name && xs.findIndex(y => y && y.name === x.name) === i)
+// one entry per check; two different commands under one name are two checks (the later one gets a number), never one dropped
+const byName = xs => xs.filter(x => x && x.name).reduce((out, x) => {
+  if (out.some(y => y.command === x.command && (has(x.command) || y.name === x.name))) return out
+  let name = x.name
+  for (let n = 2; out.some(y => y.name === name); n++) name = `${x.name} (${n})`
+  return out.concat([Object.assign({}, x, { name })])
+}, [])
 function fixText(owner, tag, items, findings, named) {
   return `Fix ${tag} for ${UNIT}, owner ${owner}. Briefs: ${BRIEFS || B}. Findings: ${findings}. Fix exactly: ${J(items.map(f => ({ severity: f.severity, item: f.item, mutants: arr(f.mutants) })))}, each with a test that fails without the fix (where a finding names a mutant, re-run exactly that mutant: apply it through Bash, run its test, restore the file from the index, confirm git status --porcelain is empty). Re-run typecheck, lint and the affected tests. Named checks (each MUST appear in checks[] as {name, command, exit_code}; a missing or failing one fails the fix): ${J(named)}.`
 }
@@ -1070,7 +1228,7 @@ async function fixPass(fixes, tag, findings, ph) {
     else env = await claudeImpl(job, where, '', HAIKU, '', ph)
     out[owner] = env
     if (!env || !/^DONE/.test(String(env.status || ''))) return { stop: { stopped: `fix ${tag} owner ${owner} not DONE${env && env.failure_class ? ` (${env.failure_class})` : ''}`, fix: env, failure_class: env && env.failure_class } }
-    const gap = checkGap(job, env, ph) // after any escalation: an unverified fix never counts as DONE
+    const gap = await provenGap(job, env, ph) // after any escalation: an unverified fix never counts as DONE
     if (gap) return { stop: { stopped: `fix ${tag} owner ${owner} not verified: ${gap}`, fix: env, failure_class: 'check' } }
   }
   return { out }
@@ -1658,7 +1816,7 @@ async function shipPhase(g, integ) {
 
   // ledger + hardening rows (v1.8 decision D-E): rote, content decided by the consolidator
   const seen = new Set(), items = []
-  const addItem = (d, sev) => { const k = String(d.finding || ''); if (!k || seen.has(k)) return; seen.add(k); const t = byId[d.owner]; items.push({ finding: k, files: arr(d.files), severity: sev, owner_tier: t ? tierOf(t) : 'T1', ruling: d.ruling || 'deferred by the gate consolidator', target: d.target || '', cost_if_wrong: d.cost_if_wrong || '' }) }
+  const addItem = (d, sev) => { const k = String(d.finding || ''); if (!k || seen.has(k)) return; seen.add(k); const t = byId[d.aparter]; items.push({ finding: k, files: arr(d.files), severity: sev, owner_tier: t ? tierOf(t) : 'T1', ruling: d.ruling || 'deferred by the gate consolidator', target: d.target || '', cost_if_wrong: d.cost_if_wrong || '' }) }
   arr(g.deferred).forEach(d => addItem(d, 'P2'))
   if (shippedOpen) arr(cons.fixes).forEach(f => addItem({ finding: f.item, files: f.files, owner: f.owner, ruling: 'unapplied at the round cap' }, f.severity))
   // every row has an id fixed here: the deferred items first, then the P1s the operator ships open
@@ -1754,8 +1912,8 @@ ${INV_SH}`
 // (the gated head after the gate; before the gate, whatever HEAD Integrate left). '' = GREEN, else why the unit stops.
 // It changes nothing: a run that moved HEAD or left the tree dirty is a stop, so nothing ungated can ship.
 async function lateSuite(integ, want) {
-  const label = `full suite ${UNIT}`
-  const p = `Full-suite check of ship-unit ${UNIT} in lane ${LANE} (branch ${BR}); the unit became FULL after its LITE integration, so this run is still missing. Check only: edit nothing, commit nothing, fix nothing; a failure is reported, not repaired. start_head = git -C ${LANE} rev-parse HEAD before the run${want ? ` (it must be ${want}; otherwise run nothing and return what you see)` : ''}. files = git -C ${LANE} diff --name-only ${BASE}...HEAD. Run ${suiteText()} At the end: head = git -C ${LANE} rev-parse HEAD, clean = (git -C ${LANE} status --porcelain prints nothing). Append the result to ${R}/${U}-integration.md. Return the envelope.`
+  const label = `full suite ${UNIT}`, demands = suiteDemands()
+  const p = `Full-suite check of ship-unit ${UNIT} in lane ${LANE} (branch ${BR}); the unit became FULL after its LITE integration, so this run is still missing. Check only: edit nothing, commit nothing, fix nothing; a failure is reported, not repaired. start_head = git -C ${LANE} rev-parse HEAD before the run${want ? ` (it must be ${want}; otherwise run nothing and return what you see)` : ''}. files = git -C ${LANE} diff --name-only ${BASE}...HEAD. Run ${suiteText(demands)} At the end: head = git -C ${LANE} rev-parse HEAD, clean = (git -C ${LANE} status --porcelain prints nothing). Append the result to ${R}/${U}-integration.md. Return the envelope.`
   const c = await callChain(label, ['claude-opus-5-6', 'claude-opus-4-8'], p, { label, phase: curPhase, effort: 'high', schema: SUITE })
   const r = c.r
   if (!r) return `BLOCKED: the full-suite run failed (${c.class})`
@@ -1763,7 +1921,7 @@ async function lateSuite(integ, want) {
   if (bad) return `BLOCKED: ${bad}`
   if (!SHA_RE.test(String(r.start_head || '')) || r.head !== r.start_head || r.clean !== true || (want && r.head !== want)) return `BLOCKED: the full-suite run did not leave the lane exactly as it found it${want ? ` at the gated head ${want}` : ''}`
   if (!arr(r.files).length) return 'BLOCKED: the full-suite run reports no changed files of the unit'
-  const gap = suiteGap(Object.assign({}, r, { files: uniq(arr(r.files).concat(arr(integ.files))) }))
+  const gap = suiteGap(Object.assign({}, r, { files: uniq(arr(r.files).concat(arr(integ.files))) }), demands.kind) || (demands.apart.length ? integrateGap(r, demands.apart) : '')
   return gap ? `full suite RED: ${gap}` : ''
 }
 
@@ -1830,9 +1988,9 @@ async function unitFlow() {
   await writeState('Integrate')
   // retro-2026-10-19 item 6: SHIP_METER on production LOC, the skill's step-f meter (METER) + the R7 linear rule (LINEAR)
   // LITE runs targeted tests, unless a brief of a built task demanded the full suite
-  const owed = suiteDemands(), named = owedChecks()
-  const needsSuite = flow !== 'LITE' || owed.length > 0
-  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test. Run each of these named checks yourself, whatever an earlier step reported, and record it in checks[] under exactly this name: ${J(named)}.${PRIV(DB, LANE)} ${CONC('Integrate')} ${!needsSuite ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any. Then run ' + suiteText()}${owed.length ? ` The briefs ask for the full suite as ${J(owed)}: this one run satisfies them; only a command that covers tests this run does not (another test configuration) runs once as well.` : ''} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
+  const demands = suiteDemands(), named = owedChecks()
+  const needsSuite = flow !== 'LITE' || demands.all.length > 0
+  const intP = `Unit verification for ${UNIT} (flow ${flow}) in lane ${LANE} (branch ${BR}: ${IDS.join(' + ') || 'prebuilt'}${opt(A.prebuilt, x => `; prebuilt: ${x}`)}). Unit rule: 0 typecheck errors, 0 red tests. Verify: any codegen step the project needs, typecheck, lint, every brief-named test. Run each of these named checks yourself, whatever an earlier step reported, and record it in checks[] under exactly this name: ${J(named)}. ${CMD_NOTE}${PRIV(DB, LANE)} ${CONC('Integrate')} ${!needsSuite ? 'Targeted tests only: the briefs\' tests plus the tests of touched modules (no full suite).' : 'Migrations apply cleanly and idempotently on a fresh private database when the unit adds any. Then run ' + suiteText(demands)} Record every check in checks[]. Fix only seams; commit seam fixes via ${GL} commit --cwd ${LANE} --base ${BASE} -m "<summary>" (message ending with the trailer line "${TRAILER}"; a refusal = RED with the lines in notes); a task's own bug = RED naming it. ${EDIT_NOTE} Size meter, run exactly: ${METER} — prod_loc and test_loc from its SHIP_METER line, loc = their sum; a "SHIP_METER FAIL" line or a non-zero exit = prod_loc -1 and test_loc -1 (never 0). linear: run exactly ${LINEAR} — linear = (LINEAR=true). files = git -C ${LANE} diff --name-only ${BASE}...HEAD plus git -C ${LANE} ls-files --others --exclude-standard. Write ${R}/${U}-integration.md. Return the envelope.`
   const ic = await callChain(`integrate ${UNIT}`, ['claude-opus-5-6', 'claude-opus-4-8'], intP, { label: `integrate ${UNIT}`, phase: 'Integrate', effort: 'high', schema: INT })
   const integ = ic.r
   if (!integ) return finish({ stopped: `BLOCKED: integration agent failed (${ic.class})`, failure_class: ic.class, refresh, built })
@@ -1840,7 +1998,9 @@ async function unitFlow() {
   if (!Number.isFinite(Number(integ.prod_loc)) || !Number.isFinite(Number(integ.test_loc)) || Number(integ.prod_loc) < 0 || Number(integ.test_loc) < 0 || !Array.isArray(integ.files) || typeof integ.linear !== 'boolean') return finish({ stopped: 'SHIP_METER STOP: the integration envelope lacks a meter reading, the file list or the linear flag (fail closed)', refresh, built, integ })
   const ib = badPaths(integ, ['files'].concat(SUITE_PATHS), 'integration file list')
   if (ib) return finish({ stopped: `BLOCKED: ${ib}`, refresh, built, failure_class: 'error' })
-  const sg = integrateGap(integ, named) || (needsSuite ? suiteGap(integ) : '')
+  const owed = named.concat(demands.apart), unproved = arr(integ.checks).length ? unproven(owed, integ.checks) : []
+  if (unproved.length) integ.checks = integ.checks.concat(await recheck(unproved, 'integrate', 'Integrate', integ.head))
+  const sg = integrateGap(integ, owed) || (needsSuite ? suiteGap(integ, demands.kind) : '')
   if (sg) return finish({ stopped: `integration RED: ${sg}`, refresh, built, integ })
   if (meterStop) integ.meter_stop = meterStop
   const prod = Number(integ.prod_loc), test = Number(integ.test_loc)

@@ -81,8 +81,12 @@ test('READY_TO_PUBLISH: every consumer hands the packet to the session, and the 
  const all=['SKILL.md','sections/build.md','sections/contracts.md','sections/release.md','sections/workflow-reference.md'].map(read).join('\n');
  expect(all).not.toMatch(/shipAttempt|script returns READY \(|returns `PUBLISHED/);
  const release=read('sections/release.md');const steps=release.split('**Publish the packet')[1].split('**After publication')[0];
- const order=['**Authority.**','`pr_body_blob`','Step 14.5','gstack-lane scan --cwd','redaction scans','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','gh pr create','headRefOid','record_pr','gstack-ci-state --pr'];
+ const order=['**Authority.**','`pr_body_blob`','Step 14.5','**plain prose only**','gstack-lane commit --cwd','--name-status <packet head> HEAD','gstack-lane scan --cwd','gh pr list --repo','"Known issues (shipped open)"','redaction scans','gh pr edit <n>','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','gh pr create','headRefName,headRefOid','record_pr','gstack-ci-state --pr'];
  const at=order.map(x=>steps.indexOf(x));expect(at).not.toContain(-1);expect([...at].sort((a,b)=>a-b)).toEqual(at);
+ const audit=steps.split('**Documentation audit')[1].split('4. **PR text.**')[0].replace(/\s+/g,' ');
+ expect(audit).toContain('ends in `.md`, `.txt`, `.rst` or `.adoc` and is not generated output');expect(audit).toMatch(/Any other edit — a `\.tmpl` or `\.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing/);
+ expect(audit).toContain('each `M` or `A`');expect(audit).not.toContain('permitted doc paths');
+ expect(steps.replace(/\s+/g,' ')).toContain('a stacked unit carries over every entry of its "Known issues (shipped open)" section that the new text lacks');
  expect(steps).not.toMatch(/push (?:-f\b|--force)|--no-verify/);expect(steps).toMatch(/never reword,\s+wrap or reroute/);
  for(const bin of ['gstack-lane','gstack-ci-state','gstack-autobuilder-ops'])expect(fs.existsSync(path.join(import.meta.dir,'..','bin',bin))).toBe(true);
 });

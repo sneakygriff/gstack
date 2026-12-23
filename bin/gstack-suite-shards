@@ -12,15 +12,16 @@
 # so a runner that adds its own short prefix still fits PostgreSQL's 63-byte limit.
 #
 # Output: one JSON line on stdout, also written to <out>/result.json; logs in <out>/shard-<i>.log.
-# Exit: 0 only when every shard exited 0 AND reports at least one test file that ran and none that
-# failed. 1 = a shard failed, ran nothing or printed no readable summary. 2 = bad arguments, or a
+# Exit: 0 only when every shard exited 0 AND reports at least one test file that ran, none that
+# failed and no error outside a test. 1 = a shard failed, ran nothing or printed no readable summary,
+# or its log could not be read to the end. 2 = bad arguments, or a
 # run on the same --out is still alive. 130/143 = interrupted; INT/TERM go to the process groups of
 # the shards this run started and to nothing else.
 set -u
 export LC_ALL=C
 
 ss_die() { printf 'gstack-suite-shards: %s\n' "$1" >&2; exit 2; }
-ss_usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; }
+ss_usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; }
 
 case "${1:-}" in
   run) shift ;;
@@ -114,12 +115,13 @@ while [ "$i" -le "$N" ]; do
 done
 WALL=$(( $(date +%s) - START ))
 
-# Read each log: the LAST summary counts, colours stripped. Tab-separated, one shard per line.
+# Read each log: the LAST summary counts, colours stripped. Tab-separated: S = the shard, F = a failing
+# file, C = its counts (always the parser's last line), X = the parser itself failed.
 i=1
 while [ "$i" -le "$N" ]; do
   log="$OUT/shard-$i.log"; [ -f "$log" ] || : > "$log"
   printf 'S\t%s\t%s\t%s\t%s\n' "$i" "$(ss_db "$i")" "${CODES[$i]}" "$log"
-  sed $'s/\033\\[[0-9;:?]*[A-Za-z]//g; s/\r$//; s/\t/ /g' "$log" | awk '
+  sed $'s/\033\\[[0-9;:?]*[A-Za-z]//g; s/\r$//; s/\t/ /g' "$log" | awk -v id="$i" '
     function counts(s,   n, parts, k, a) {
       p = f = o = 0; bad = 0; sub(/ *\([0-9]+\) *$/, "", s); n = split(s, parts, / *\| */)
       for (k = 1; k <= n; k++) {
@@ -127,38 +129,48 @@ while [ "$i" -le "$N" ]; do
         split(parts[k], a, " "); if (a[2] == "passed") p += a[1]; else if (a[2] == "failed") f += a[1]; else o += a[1]
       }
     }
-    /^ *Test Files  / { s = $0; sub(/^ *Test Files +/, "", s); counts(s); files = bad ? "" : p "\t" f "\t" o; tests = "" }
+    /^ *Test Files  / { s = $0; sub(/^ *Test Files +/, "", s); counts(s); files = bad ? "" : p "\t" f "\t" o; tests = ""; loose = 0 }
     /^ *Tests  / { s = $0; sub(/^ *Tests +/, "", s); if (s ~ /^no tests *$/) tests = "0\t0\t0"; else { counts(s); tests = bad ? "" : p "\t" f "\t" o } }
-    /^ *Errors  +[0-9]+ error/ { print "E" } # vitest: errors outside any test, so no file is named
+    /^ *Errors  +[1-9][0-9]* error/ { loose = 1 } # vitest: errors outside any test, so no file is named
     /^ *FAIL  / {
       s = $0; sub(/^ *FAIL +/, "", s); sub(/^\|[^|]*\| +/, "", s); sub(/ > .*$/, "", s); sub(/ +\[ .*$/, "", s); sub(/ +$/, "", s)
       if (s != "" && !(s in seen)) { seen[s] = 1; print "F\t" s }
     }
-    END { print "C\t" ((files != "" && tests != "") ? files "\t" tests : "none") }'
+    END { print "C\t" id "\t" (loose + 0) "\t" ((files != "" && tests != "") ? files "\t" tests : "none") }'
+  case "${PIPESTATUS[*]}" in '0 0') ;; *) printf 'X\t%s\n' "$i" ;; esac
   i=$((i + 1))
-done | awk -F'\t' -v wall="$WALL" -v stopped="$STOPPED" '
+done | awk -F'\t' -v want="$N" -v wall="$WALL" -v stopped="$STOPPED" '
   function q(s) { gsub(/\\/, "\\\\", s); gsub(/"/, "\\\"", s); gsub(/[\001-\037]/, "?", s); return "\"" s "\"" }
   function obj(a, b, c) { return "{\"passed\":" a ",\"failed\":" b ",\"skipped\":" c "}" }
-  $1 == "S" { id = $2; db = $3; code = $4; log_ = $5; named = 0; loose = 0 }
-  $1 == "E" { loose = 1 }
-  $1 == "F" { named++; if (!($2 in seen)) { seen[$2] = 1; fl = fl (fl == "" ? "" : ",") q($2) } }
-  $1 == "C" {
-    n++; why = ""; have = ($2 != "none")
-    if (have) { for (k = 2; k <= 7; k++) t[k] += $k }
-    if (code == -1) why = "not started"
-    else if (code != 0) why = "exit " code
-    else if (!have) why = "no readable test summary"
-    else if ($2 + $3 < 1) why = "ran no test file"
-    else if ($3 > 0 || $6 > 0) why = "summary reports failures"
-    if (why != "") allbad = 1
-    # A red shard explains itself only when it names every failed file and nothing failed outside a file.
-    if (why != "" && (!have || named == 0 || named < $3 || loose)) partial = 1
-    sh = sh (sh == "" ? "" : ",") "{\"shard\":" id ",\"ok\":" (why == "" ? "true" : "false") ",\"exit\":" code ",\"reason\":" q(why) \
-      ",\"db\":" q(db) ",\"files\":" (have ? obj($2, $3, $4) : "null") ",\"tests\":" (have ? obj($5, $6, $7) : "null") ",\"log\":" q(log_) "}"
+  $1 == "S" { id = $2; db[id] = $3; code[id] = $4; log_[id] = $5 }
+  $1 == "F" { named[id]++; if (!($2 in seen)) { seen[$2] = 1; fl = fl (fl == "" ? "" : ",") q($2) } }
+  $1 == "X" { broken[$2] = 1 }
+  $1 == "C" && $2 == id {
+    records[id]++; loose[id] = $3; have[id] = 0
+    if ($4 != "none") { have[id] = (NF == 9); for (k = 4; k <= 9; k++) if ($k !~ /^[0-9]+$/) have[id] = 0; for (k = 1; k <= 6; k++) c[id, k] = $(k + 3) }
+    else if (NF != 4) broken[id] = 1
   }
   END {
-    ok = (n > 0 && !allbad && stopped == "")
-    print "{\"ok\":" (ok ? "true" : "false") ",\"shards\":[" sh "],\"total\":{\"files\":" obj(t[2] + 0, t[3] + 0, t[4] + 0) ",\"tests\":" obj(t[5] + 0, t[6] + 0, t[7] + 0) "}" \
+    # Every shard needs exactly one complete record: a log nobody finished reading is a failed shard, not a missing row.
+    for (i = 1; i <= want; i++) {
+      why = ""; if (!(i in code)) code[i] = -1
+      if (records[i] != 1 || broken[i]) { have[i] = 0; lost = 1 } else lost = 0
+      if (have[i]) for (k = 1; k <= 6; k++) t[k] += c[i, k]
+      if (code[i] == -1) why = "not started"
+      else if (code[i] != 0) why = "exit " code[i]
+      else if (lost) why = "log parser failed"
+      else if (!have[i]) why = "no readable test summary"
+      else if (c[i, 1] + c[i, 2] < 1) why = "ran no test file"
+      else if (c[i, 2] > 0 || c[i, 5] > 0) why = "summary reports failures"
+      else if (loose[i]) why = "errors outside a test"
+      if (why != "") allbad = 1
+      # A red shard explains itself only when it names every failed file and nothing failed outside a file.
+      if (why != "" && (!have[i] || named[i] + 0 == 0 || named[i] < c[i, 2] || loose[i])) partial = 1
+      sh = sh (sh == "" ? "" : ",") "{\"shard\":" i ",\"ok\":" (why == "" ? "true" : "false") ",\"exit\":" code[i] ",\"reason\":" q(why) \
+        ",\"db\":" q(db[i]) ",\"files\":" (have[i] ? obj(c[i, 1], c[i, 2], c[i, 3]) : "null") ",\"tests\":" (have[i] ? obj(c[i, 4], c[i, 5], c[i, 6]) : "null") ",\"log\":" q(log_[i]) "}"
+    }
+    ok = (!allbad && stopped == "")
+    print "{\"ok\":" (ok ? "true" : "false") ",\"shards\":[" sh "],\"total\":{\"files\":" obj(t[1] + 0, t[2] + 0, t[3] + 0) ",\"tests\":" obj(t[4] + 0, t[5] + 0, t[6] + 0) "}" \
       ",\"failing_files\":[" fl "],\"failing_files_complete\":" (partial || stopped != "" ? "false" : "true") ",\"interrupted\":" q(stopped) ",\"wall_seconds\":" wall "}"
   }' > "$OUT/result.json.tmp" && mv "$OUT/result.json.tmp" "$OUT/result.json" || { echo 'gstack-suite-shards: could not write the result' >&2; exit 1; }
 cat "$OUT/result.json"

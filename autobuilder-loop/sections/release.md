@@ -68,20 +68,31 @@ answers nothing or answers something else stops the publication.**
    `git hash-object --no-filters <pr_body_file>` = `pr_body_blob`.
 3. **Documentation audit (ship units; a PATCH skips it).** Run ship's Step 14.5
    (`ship/sections/documentation.md`) on the lane, base `base` — it needs the Agent tool, which workflow agents
-   lack. `blocked` follows its Blocked recovery. If it edited docs: commit with `gstack-lane commit --cwd <lane>
-   --base <base> -m "docs: <what>"`, then `git diff --name-only <packet head> HEAD` must list exactly the audit's
-   validated `files_updated`, all permitted doc paths; anything else is `BLOCKED`. Re-run `gstack-lane scan --cwd
+   lack. `blocked` follows its Blocked recovery. Nothing after this point is regenerated, tested or reviewed, so this late path takes
+   **plain prose only**: every edited file ends in `.md`, `.txt`, `.rst` or `.adoc` and is not generated output (no
+   template such as `<file>.tmpl` beside it, no generated-file header, not `linguist-generated`). Any other edit — a
+   `.tmpl` or `.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing; it goes back
+   through a reviewed change of its own (PATCH-style: regenerate, delta review, fact-check, new packet). If the edits are
+   all prose: commit with `gstack-lane commit --cwd <lane> --base <base> -m "docs: <what>"`, then `git -C <lane> diff
+   --no-renames --name-status <packet head> HEAD` must list exactly the audit's validated `files_updated`, each `M` or `A` and
+   each passing that test; anything else is `BLOCKED`. Re-run `gstack-lane scan --cwd
    <lane> --base <base>` and use its `scanned_head` as the head from here on (it must print `scan=clean`). Put the
    audit's outcome under `## Documentation` in the body file.
-4. **PR text.** Run the redaction scans of ship's Step 19 (`ship/sections/pr-body.md`) on the body file and the title,
+4. **PR text.** First find the PR it belongs to: a PATCH has the packet's `pr`; for a ship unit run `env -u GH_REPO -u GH_HOST
+   gh pr list --repo <repo> --head <branch> --state open --json number,isCrossRepository,headRefOid`. No PR: step 7 creates
+   it. One that is not cross-repository: the unit is stacked on it. Anything else stops here. Read an existing PR's body
+   (`env -u GH_REPO -u GH_HOST gh pr view <n> --repo <repo> --json body`) and finish the body file BEFORE the scan: a stacked unit carries over every
+   entry of its "Known issues (shipped open)" section that the new text lacks; a PATCH takes the whole current body plus
+   its follow-up section. Then run the redaction scans of ship's Step 19 (`ship/sections/pr-body.md`) on the body file and the title,
    as `NEW_TITLE=<pr_title_sh>`. If a scan changes the title, quote the new one by the same rule.
-   PATCH: add the packet's follow-up section to the open PR's body now, before the push — editing a PR after a push
-   can cancel its running CI.
+   An existing PR gets exactly those scanned bytes now, before the push — editing a PR after a push can cancel its running
+   CI: `env -u GH_REPO -u GH_HOST gh pr edit <n> --repo <repo> --title <pr_title_sh> --body-file <pr_body_file>` (a PATCH leaves
+   out `--title`: the PR keeps its own).
 5. **Push** exactly that commit, never forced: `git -C <lane> push origin <head>:refs/heads/<branch>`. A rejected push
    (non-fast-forward) is `BLOCKED`, not a reason to force.
 6. **Verify through the forge API**, never over git (a redirected remote would fool both): `env -u GH_REPO -u GH_HOST
    gh api --hostname <host> repos/<owner>/<repo>/git/ref/heads/<branch>` must name `refs/heads/<branch>` and `head`.
-7. **PR.** A PATCH, or a unit stacked on its open PR, keeps that PR. Otherwise `env -u GH_REPO -u GH_HOST gh pr create
+7. **PR.** A PATCH, or a unit stacked on its open PR, keeps that PR (step 4 updated its text). Otherwise `env -u GH_REPO -u GH_HOST gh pr create
    --repo <repo> --base '<default branch>' --head <branch> --title <pr_title_sh> --body-file <pr_body_file>` —
    `pr_title_sh` is already quoted: paste it as is, so the repository's hooks see the title in a plain command. Then `gh pr view <n> --repo <repo> --json
    number,state,isCrossRepository,headRepository,headRepositoryOwner,headRefName,headRefOid`: OPEN, not

@@ -20,8 +20,8 @@ function fixture(body: string) {
 }
 const argv = (f: ReturnType<typeof fixture>, n = '4', prefix = 'ab_u1') =>
   ['run', '--runner', f.runner, '--db-prefix', prefix, '--worktree', f.wt, '--shards', n, '--out', f.out];
-function run(args: string[]) {
-  const r = spawnSync(helper, args, { encoding: 'utf8', timeout: 30_000 });
+function run(args: string[], bin = '') {
+  const r = spawnSync(helper, args, { encoding: 'utf8', timeout: 30_000, env: bin ? { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}` } : process.env });
   return { code: r.status, err: r.stderr, res: r.stdout.startsWith('{') ? JSON.parse(r.stdout) : null, out: r.stdout };
 }
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -79,6 +79,35 @@ for (const [name, body] of Object.entries(LOOSE)) test(`the failing list is inco
   const f = fixture(`if [ "$I" = 2 ]; then ${body}; fi\n${PASS}`), r = run(argv(f));
   expect(r.code).toBe(1); expect(r.res.shards[1]).toMatchObject({ ok: false, exit: 1 });
   expect(r.res.failing_files_complete).toBe(false);
+}, 30_000);
+
+test('an unhandled error fails the shard on its own, even with exit 0 and passing totals', () => {
+  const f = fixture(`if [ "$I" = 2 ]; then ${PASS}; printf '     Errors  2 errors\\n   Duration  3s\\n'; exit 0; fi\n${PASS}`), r = run(argv(f));
+  expect(r.code).toBe(1); expect(r.res.ok).toBe(false);
+  expect(r.res.shards.map((s: any) => s.ok)).toEqual([true, false, true, true]);
+  expect(r.res.shards[1]).toMatchObject({ exit: 0, reason: 'errors outside a test' });
+  expect(r.res.failing_files_complete).toBe(false);
+}, 30_000);
+
+test('an "Errors" line before the last summary belongs to something else', () => {
+  expect(run(argv(fixture(`printf '     Errors  1 error\\n'; ${PASS}`))).code).toBe(0);
+}, 30_000);
+
+// The log parser of one shard dies or stutters: that shard has no evidence, so the run is not a pass.
+const PARSER: Record<string, string> = {
+  'dies before its record': 'exit 1',
+  'dies silently with exit 0': 'exit 0',
+  'dies after its record': '"$REAL" "$@"; exit 1',
+  'prints its record twice': 'out="$("$REAL" "$@")"; printf "%s\\n%s\\n" "$out" "$out"; exit 0',
+  'prints half a record': '"$REAL" "$@" | cut -f1-6; exit 0',
+};
+for (const [name, body] of Object.entries(PARSER)) test(`one parser ${name}: that shard fails`, () => {
+  const f = fixture(PASS), bin = path.join(f.dir, 'bin'); fs.mkdirSync(bin);
+  const real = spawnSync('sh', ['-c', 'command -v awk'], { encoding: 'utf8', timeout: 5000 }).stdout.trim();
+  fs.writeFileSync(path.join(bin, 'awk'), `#!/bin/bash\nREAL='${real}'\ncase "$*" in *'id=3 '*) ${body} ;; esac\nexec "$REAL" "$@"\n`, { mode: 0o755 });
+  const r = run(argv(f), bin);
+  expect(r.code).toBe(1); expect(r.res.ok).toBe(false); expect(r.res.shards.map((s: any) => [s.shard, s.ok])).toEqual([[1, true], [2, true], [3, false], [4, true]]);
+  expect(r.res.shards[2].reason).toMatch(/log parser failed|no readable test summary/); expect(r.res.failing_files_complete).toBe(false);
 }, 30_000);
 
 test('failures it cannot name are reported as an incomplete list', () => {

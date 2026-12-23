@@ -69,18 +69,27 @@ const WRONG_MODEL = id => (r, c) => r.status === 'STOPPED' && new RegExp(`wave 1
 
 // a full-suite failure the integrator reported while still claiming GREEN: the script, not the claim, decides
 // Integrate's own run of the named checks the prompt lists; sc.integDrop / sc.integExtra change what it reports
-const integChecks = (prompt, sc) => [{ name: 'typecheck', command: 'tsc', exit_code: 0 }].concat(JSON.parse(prompt.match(/under exactly this name: (\[.*?\])\./)[1]).filter(n => !(sc.integDrop || []).includes(n.name)).map(n => ({ ...n, exit_code: 0 })), sc.integExtra || [])
+const askedFor = prompt => ['under exactly this name: ', 'under exactly the name given here: '].flatMap(k => { const i = prompt.indexOf(k); return i < 0 ? [] : JSON.parse(prompt.slice(i + k.length).match(/^\[.*?\](?=\. )/)[0]) })
+const integChecks = (prompt, sc) => [{ name: 'typecheck', command: 'tsc', exit_code: 0 }].concat(askedFor(prompt).filter(n => !(sc.integDrop || []).includes(n.name)).map(n => ({ ...n, exit_code: 0, ...((sc.integAs || {})[n.name] || {}) })), sc.integExtra || [])
 // the suite fields plus the matching "full suite" entry (sc.*.record: null = not recorded, a number = that exit code)
-const suiteEnv = ({ checks = [], record, ...s } = {}, own = []) => { const e = { suite_exit: 0, ...s }; const code = record === undefined ? e.suite_exit : record; return { ...e, checks: own.concat(code == null ? [] : [ck('full suite', code)], checks) } }
+const suiteEnv = ({ checks = [], record, ...s } = {}, own = []) => { const e = { suite_exit: 0, suite_failing_complete: true, ...s }; const code = record === undefined ? e.suite_exit : record; return { ...e, checks: own.concat(code == null ? [] : [{ ...ck('full suite', code), command: 'bun run test' }], checks) } }
 const ck = (name, exit_code) => ({ name, command: 'x', exit_code })
 const SUITE = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: (r, c) => r.status === 'STOPPED' && /^integration RED: /.test(r.stopped) && !has(c, /^r1 /) })
 const SUITE_OK = suite => ({ suite: Object.assign({ suite_exit: 1, suite_failing_complete: true }, suite), expect: r => r.status === 'READY_TO_PUBLISH' })
+const ALONE = (evidence, code = 0) => ({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: evidence, checks: [ck('alone: test/a.test.ts', code)] })
+const APART = [{ file: 'test/a.test.ts', covers_changed: false, evidence: 'imports only src/z.ts, unchanged' }]
 const OLD = (atBase, inBase) => ({ suite_failing: ['test/old.test.ts'], suite_preexisting: ['test/old.test.ts'], checks: [ck('in base: test/old.test.ts', inBase), ck('at base: test/old.test.ts', atBase)] })
 const late = c => c.filter(x => /^full suite /.test(x.label))
 const LATE_GATE = result => ({ args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: result, override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 } })
 // full-suite demands: by scope under an unusual command, by command although declared targeted, by command with no scope
 const T_A = (...named_checks) => ({ status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }, ...named_checks], mutation_targets: [] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] })
 const WIDE = [{ name: 'whole-by-scope', command: 'bin/everything', scope: 'full_suite' }, { name: 'whole-by-command', command: 'bun run test', scope: 'targeted' }, { name: 'whole-no-scope', command: 'npx vitest run' }]
+const OWN = (o, ok) => ({ ...o, override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: (r, c) => (ok ? r.status === 'READY_TO_PUBLISH' && has(c, /^recheck integrate/) : r.status === 'STOPPED' && /not run and passed here: T-A: whole-by-scope/.test(r.stopped) && !has(c, /^r1 /)) })
+// the owed check `unit` of T-A as `owed`, reported by Integrate as `ran`
+const DB_ARGS = { privtest: '/tools/privtest.sh' }
+const PAIR = (owed, ran, ok, o = {}) => ({ args: DB_ARGS, integAs: { 'T-A: unit': { command: ran } }, ...o, override(L) { if (L.startsWith('refresh')) { const r = T_A(); r.tasks[0].named_checks[1].command = owed; return r } }, expect: o.expect || ((r, c) => (ok ? r.status === 'READY_TO_PUBLISH' && !has(c, /^recheck/) : r.status === 'STOPPED' && /not run and passed here: T-A: unit$/.test(r.stopped) && has(c, /^recheck integrate/) && !has(c, /^r1 /))) })
+// a fix whose only named check is `race`, reported as `ran`; nothing re-runs it later
+const FIX_AS = (ran, ok, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command: 'bun test test/race.test.ts' }] }] }, ...o, expect: (r, c) => (ok ? r.status === 'READY_TO_PUBLISH' : r.status === 'STOPPED' && /not verified: missing named check\(s\): race/.test(r.stopped)) && (!o.probe || o.probe(c)), override(L) { if (/^(fix|esc)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: (L.match(/\(l[23] ([^)]+)\)/) || [])[1] || 'haiku', checks: [{ name: 'race', command: ran, exit_code: 0 }] } } })
 const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
 const FIXED = source => ({ status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: 'gpt-6-astra', checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0, source: 'wrapper' }, { name: 'race', command: 'bun test race', exit_code: 0, source }] })
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
@@ -109,6 +118,7 @@ function makeAgent(sc, calls, ctx) {
     if (/^(build|fix|esc|spill)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: ranModel(L, opts), checks: [{ name: 'typecheck', command: 'bun run typecheck', exit_code: 0 }, { name: 'unit', command: 'bun test a', exit_code: 0 }] }
     if (L.startsWith('merge wave')) return { status: 'GREEN', head: SHA('c') }
     if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: sc.prod || 300, test_loc: 200, linear: sc.linear !== false, files: sc.files || ['src/a.ts'], ...suiteEnv(sc.suite, integChecks(prompt, sc)) }
+    if (/^recheck /.test(L)) return { start_head: (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1], head: (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1], clean: true, checks: [], ...(sc.recheck ? sc.recheck(askedFor(prompt)) : {}) }
     if (/^full suite /.test(L)) { const h = (prompt.match(/it must be ([0-9a-f]{40})/) || [])[1] || SHA('c'); return { start_head: h, head: h, clean: true, files: sc.files || ['src/a.ts'], ...suiteEnv(sc.late) } }
     if (/gate start/.test(L) && /frozen SHA ([0-9a-f]{40})/.test(prompt)) { const fz = prompt.match(/frozen SHA ([0-9a-f]{40})/)[1]; st.gated = fz; return { guard_exit: 0, guard_lines: [], reviewed_sha: fz, files_since_base: sc.files || ['src/a.ts'], files_since_prev: [], rulings: 0 } }
     if (/gate start/.test(L)) { st.headN++; st.gated = SHA(String(st.headN % 10)); return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: st.gated, files_since_base: sc.files || ['src/a.ts'], files_since_prev: ['src/a.ts'], rulings: 0 } }
@@ -938,10 +948,17 @@ const scenarios = {
   suiteRouting: {
     override(L) { if (L.startsWith('refresh')) return T_A(...WIDE) },
     expect: (r, c) => r.status === 'READY_TO_PUBLISH' && beforeIntegrate(c).length >= 3 && !beforeIntegrate(c).some(x => /whole-by|whole-no|bin\/everything|vitest run/.test(x.prompt)) && beforeIntegrate(c).every(x => /Do not run the whole test suite here/.test(x.prompt))
-      && WIDE.every(w => intPrompt(c).includes(w.name)) && /this one run satisfies them/.test(intPrompt(c)) && !has(c, /^esc-/) && c.some(x => /^build T-A/.test(x.label) && /bun test a/.test(x.prompt)),
+      && /ask for the full suite as \[\{"name":"T-A: whole-by-command"[^\]]*\]: this one run satisfies them/.test(intPrompt(c)) && /under exactly the name given here: \[\{"name":"T-A: whole-by-scope","command":"bin\/everything"\},\{"name":"T-A: whole-no-scope"/.test(intPrompt(c)) && !has(c, /^recheck/) && !has(c, /^esc-/) && c.some(x => /^build T-A/.test(x.label) && /bun test a/.test(x.prompt)),
   },
   suiteRoutingLiteDemand: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && /the FULL test suite exactly once/.test(intPrompt(c)) && late(c).length === 0 },
   suiteRoutingLiteDemandNotRun: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], suite: { suite_exit: undefined }, override(L) { if (L.startsWith('refresh')) return T_A(WIDE[0]) }, expect: r => r.status === 'STOPPED' && /no full-suite run/.test(r.stopped) },
+  // every demand of another configuration needs its own passing record; the default suite is covered by "full suite"
+  suiteOwnNotRun: OWN({ integDrop: ['T-A: whole-by-scope'] }, false),
+  suiteOwnFailed: OWN({ integAs: { 'T-A: whole-by-scope': { exit_code: 1 } } }, false),
+  suiteOwnOtherCommand: OWN({ integAs: { 'T-A: whole-by-scope': { command: 'bun run test' } } }, false),
+  suiteOwnRechecked: OWN({ integDrop: ['T-A: whole-by-scope'], recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }) }, true),
+  suiteOwnWithPrivtest: { args: { privtest: '/tools/privtest.sh' }, override(L) { if (L.startsWith('refresh')) return T_A(...WIDE) }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /this one run satisfies them/.test(intPrompt(c)) && /given here: \[\{"name":"T-A: whole-by-scope","command":"bin\/everything"\}\]/.test(intPrompt(c)) },
+  suiteDefaultOtherRunner: { override(L) { if (L.startsWith('refresh')) return T_A({ name: 'py', command: 'pytest -q' }) }, expect: r => r.status === 'STOPPED' && /not the suite command the briefs ask for/.test(r.stopped) },
   // a demand of a task the meter stop deferred is not owed by this unit
   suiteRoutingDeferredTask: {
     args: { flow: 'LITE', liteLocCap: 5000, waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }], [{ id: 'T-D', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], waveProd: 2600, prod: 100, files: ['src/x.ts'],
@@ -992,6 +1009,42 @@ const scenarios = {
   checksIntegrateByCommand: { integDrop: ['T-A: unit'], integExtra: [{ name: 'unit tests', command: ' bun test a ', exit_code: 0 }], expect: r => r.status === 'READY_TO_PUBLISH' },
   checksIntegrateFailedLast: { integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 1 }], expect: r => r.status === 'STOPPED' && /T-A: unit/.test(r.stopped) },
   checksIntegrateFixedBySeam: { integDrop: ['T-A: unit'], integExtra: [{ name: 'T-A: unit', command: 'bun test a', exit_code: 1 }, { name: 'T-A: unit', command: 'bun test a', exit_code: 0 }], expect: r => r.status === 'READY_TO_PUBLISH' },
+  // the owed name over another command is not the owed check; database, lane path and quoting may differ
+  cmdSwappedFile: PAIR('bun test test/a.test.ts', 'bun test test/b.test.ts', false),
+  cmdDroppedFile: PAIR('bun test test/a.test.ts test/b.test.ts', 'bun test test/a.test.ts', false),
+  cmdDroppedFilter: PAIR('bun test test/a.test.ts -t "adds one"', 'bun test test/a.test.ts', false),
+  cmdOtherFilter: PAIR('bun test test/a.test.ts -t adds', 'bun test test/a.test.ts -t drops', false),
+  cmdAddedFilter: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts -t adds', false),
+  cmdNarrowed: PAIR('bun run test:unit', 'bun run test:unit test/a.test.ts', false),
+  cmdOtherRunner: PAIR('bun test test/a.test.ts', 'npx jest test/a.test.ts', false),
+  cmdHidesExit: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts || true', false),
+  cmdPiped: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts | tail -5', false),
+  cmdSummary: PAIR('bun test test/a.test.ts test/b.test.ts', 'bun test <2 named files>', false),
+  cmdFilesTradePlaces: PAIR('bunx eslint src/a.ts && bunx tsx src/b.ts', 'bunx eslint src/b.ts && bunx tsx src/a.ts', false),
+  cmdOtherLane: PAIR("/tools/privtest.sh ab_u1 /lane run 'test/a.test.ts'", '/tools/privtest.sh ab_u1 /repo run test/a.test.ts', false),
+  cmdOtherDb: PAIR("/tools/privtest.sh ab_brief /lane run 'test/a.test.ts'", '/tools/privtest.sh ab_u1_other "/lane" run test/a.test.ts', true),
+  cmdTaskWorktree: PAIR('cd /run/wt/u1-T-A && bun test ./test/a.test.ts', 'cd /lane && bun test test/a.test.ts', true),
+  cmdLanePrefix: PAIR('bun test test/a.test.ts', 'cd "/lane" && bun test /lane/test/a.test.ts 2>&1', true),
+  cmdBracketPath: PAIR("bun test 'src/app/[id]/a.test.tsx'", 'bun test "src/app/[id]/a.test.tsx"', true),
+  cmdResetFirst: PAIR('/tools/privtest.sh ab_u1 $WT run test/a.test.ts', '/tools/privtest.sh ab_u1 /lane reset && /tools/privtest.sh ab_u1 /lane run test/a.test.ts', true),
+  cmdExtraFile: PAIR('bun test test/a.test.ts', 'bun test test/a.test.ts test/b.test.ts', true),
+  // a record that proves nothing gets one check-only run of exactly that check; a failure never does
+  cmdRechecked: PAIR('bun test test/a.test.ts', 'bun test <1 file>', true, { recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && c.filter(x => /^recheck/.test(x.label)).length === 1 && /Check only: edit nothing/.test(c.find(x => /^recheck/.test(x.label)).prompt) }),
+  cmdRecheckFails: PAIR('bun test test/a.test.ts', 'bun test <1 file>', false, { recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 1 })) }) }),
+  cmdRecheckMoved: PAIR('bun test test/a.test.ts', 'bun test <1 file>', false, { recheck: owed => ({ start_head: SHA('9'), head: SHA('9'), checks: owed.map(n => ({ ...n, exit_code: 0 })) }) }),
+  cmdRecheckDirty: PAIR('bun test test/a.test.ts', 'bun test <1 file>', false, { recheck: owed => ({ clean: false, checks: owed.map(n => ({ ...n, exit_code: 0 })) }) }),
+  cmdFailureNotRechecked: { integAs: { 'T-A: unit': { command: 'bun test <a>', exit_code: 1 } }, recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }), expect: (r, c) => r.status === 'STOPPED' && /T-A: unit/.test(r.stopped) && !has(c, /^recheck/) },
+  fixCmdSwapped: FIX_AS('bun test test/other.test.ts', false),
+  fixCmdEscalates: FIX_AS('bun test test/other.test.ts', false, { probe: c => has(c, /^esc-Fix/) }),
+  fixCmdSame: FIX_AS("cd /lane && bun test 'test/race.test.ts'", true, { probe: c => !has(c, /^recheck/) }),
+  fixCmdRechecked: FIX_AS('bun test <race file>', true, { recheck: owed => ({ checks: owed.map(n => ({ ...n, exit_code: 0 })) }), probe: c => c.filter(x => /^recheck/.test(x.label)).length === 1 && !has(c, /^esc-/) }),
+  fixCmdNote: FIX_AS('bun test test/race.test.ts', true, { probe: c => /the same runner with every test path, filter and flag spelled out/.test(c.find(x => /^fix/.test(x.label)).prompt) }),
+  fixSameNameTwoCommands: { // two findings, one check name, two commands: both are owed
+    args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'one', checks: [{ name: 'race', command: 'bun test test/a.test.ts' }] }, { owner: 'T-A', item: 'two', checks: [{ name: 'race', command: 'bun test test/b.test.ts' }] }] },
+    override(L) { if (/^(fix|esc)/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', actual_model: (L.match(/\(l[23] ([^)]+)\)/) || [])[1] || 'haiku', checks: [{ name: 'race', command: 'bun test test/a.test.ts', exit_code: 0 }] } },
+    expect: r => r.status === 'STOPPED' && /missing named check\(s\): race \(2\)/.test(r.stopped),
+  },
+  buildCmdLoose: { override(L) { if (/^build T-A/.test(L)) return { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: [{ name: 'typecheck', command: 'tsc', exit_code: 0 }, { name: 'unit', command: 'bun test <a>', exit_code: 0 }] } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-|^recheck/) },
   checksIntegrateOtherFailed: { integExtra: [{ name: 'lint', command: 'eslint', exit_code: 2 }], expect: r => r.status === 'STOPPED' && /failed check\(s\): lint/.test(r.stopped) },
   checksIntegrateNone: { args: { prebuilt: 'yes' }, override(L) { if (/^integrate/.test(L)) return { status: 'GREEN', head: SHA('c'), prod_loc: 300, test_loc: 200, linear: true, files: ['src/a.ts'], suite_exit: 0, checks: [] } }, expect: r => r.status === 'STOPPED' && /no check is recorded/.test(r.stopped) },
   checksMergeWave: { expect: (r, c) => { const p = c.find(x => /^merge wave/.test(x.label)).prompt; return /only those tasks whose merge had a conflict or needed a seam edit/.test(p) && /"task":"T-A","checks":\[\{"name":"typecheck"/.test(p) } },
@@ -999,12 +1052,22 @@ const scenarios = {
   suiteUnexplained: SUITE({ suite_failing: ['test/a.test.ts', 'test/b.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }),
   suiteFailNoFile: SUITE({ suite_exit: 2 }),
   suiteFailZeroExit: SUITE({ suite_exit: 0, suite_failing: ['test/a.test.ts'] }),
-  suiteFlakyOwnFile: Object.assign(SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }), { files: ['src/a.ts', 'test/a.test.ts'] }),
-  suiteFlakyElsewhere: SUITE_OK({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0)] }),
-  suiteFlakyNoEvidence: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/b.test.ts', 0)] }),
-  suiteFlakyFailedAlone: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], checks: [ck('alone: test/a.test.ts', 0), ck('alone: test/a.test.ts', 1)] }),
-  suiteListIncomplete: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: false, checks: [ck('alone: test/a.test.ts', 0)] }),
-  suiteListUnconfirmed: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: undefined, checks: [ck('alone: test/a.test.ts', 0)] }),
+  suiteFlakyOwnFile: Object.assign(SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0)] }), { files: ['src/a.ts', 'test/a.test.ts'] }),
+  suiteFlakyElsewhere: SUITE_OK(ALONE(APART)),
+  suiteFlakyCoverageMissing: SUITE(ALONE(undefined)),
+  suiteFlakyCoverageUnknown: SUITE(ALONE([{ file: 'test/a.test.ts', evidence: 'could not tell' }])),
+  suiteFlakyCoverageTrue: SUITE(ALONE([{ file: 'test/a.test.ts', covers_changed: true, evidence: 'imports src/a.ts' }])),
+  suiteFlakyCoverageContradicted: SUITE(ALONE(APART.concat([{ file: 'test/a.test.ts', covers_changed: true, evidence: 'mocks src/a.ts' }]))),
+  suiteFlakyCoverageNoReason: SUITE(ALONE([{ file: 'test/a.test.ts', covers_changed: false, evidence: ' ' }])),
+  suiteFlakyCoverageOtherFile: SUITE(ALONE([{ ...APART[0], file: 'test/b.test.ts' }])),
+  suiteFlakyCoverageAsked: { expect: (r, c) => ['suite_flaky_evidence: {file, covers_changed, evidence}', 'vitest list --filesOnly --changed ' + SHA('0'), 'direct and transitive', 'unknown is RED'].every(t => intPrompt(c).includes(t)) },
+  suitePassUnconfirmed: { suite: { suite_failing_complete: undefined }, expect: r => r.status === 'STOPPED' && /not confirmed complete/.test(r.stopped) },
+  suitePassIncomplete: { suite: { suite_failing_complete: false }, expect: r => r.status === 'STOPPED' && /not confirmed complete/.test(r.stopped) },
+  suiteLatePassUnconfirmed: { args: LITE1, wt: [], prod: 900, files: ['src/x.ts'], suite: { suite_exit: undefined }, late: { suite_failing_complete: undefined }, expect: r => r.status === 'STOPPED' && /^full suite RED: .*not confirmed complete/.test(r.stopped) },
+  suiteFlakyNoEvidence: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: APART, checks: [ck('alone: test/b.test.ts', 0)] }),
+  suiteFlakyFailedAlone: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0), ck('alone: test/a.test.ts', 1)] }),
+  suiteListIncomplete: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: false, suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0)] }),
+  suiteListUnconfirmed: SUITE({ suite_failing: ['test/a.test.ts'], suite_flaky: ['test/a.test.ts'], suite_failing_complete: undefined, suite_flaky_evidence: APART, checks: [ck('alone: test/a.test.ts', 0)] }),
   suitePreexisting: SUITE_OK(OLD(1, 0)),
   suitePreexistingOwnFile: Object.assign(SUITE(OLD(1, 0)), { files: ['src/a.ts', 'test/old.test.ts'] }),
   suitePreexistingPassesAtBase: SUITE(OLD(0, 0)),
