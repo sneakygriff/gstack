@@ -196,9 +196,9 @@ const DOCKER_RES = DOCKER_GLOBS.map(globToRe)
 const SENSITIVE_TOKEN_RE = /(^|[\/_.\-])(o?auth(?!or)[a-z]*|authn|authz|authori[sz]|authenticat|session|permissions?|rbac|acl|payments?|billing|checkout|stripe|secrets?|crypto|migrations?|pii|gdpr|erasure|anonymi[sz]|privacy|consent|sar(?![a-z])|webhooks?|cron|security|log[\/_.\-]?in|sign[\/_.\-]?(?:in|up)|passwords?|passwd|credentials?|tokens?|jwt|oidc|saml|sso|cookies?|csrf|xsrf|cors|admin(?=[^\/]*$)|admin\/(?:.*[\/_.\-])?(?:guard|gates?(?![a-z])|staff|users?(?![a-z])|access|bearer|scoped)|roles?|privileg|keys?|certs?|tls|ssl)/
 // Measured over a real repository and its last 40 PRs: `admin` alone caused most matches. A folder called admin is now not
 // enough; a file NAMED admin, an admin page or layout (where role checks live), guards, staff and access under admin/, and
-// server actions are. LOGIC tokens (money, customer data, writes under admin/, *-actions.ts) skip UI and prose files, which
-// show such values but do not compute them.
-const SENSITIVE_LOGIC_RE = /(^|[\/_.\-])(?:pric(?:e|ing)|invoic|refund|discount|vouchers?|coupon|gift[\/_.\-]?card|rates?(?![a-z])|tax(?!on)|vat(?![a-z])|fees?(?![a-z])|totals?(?![a-z])|deposit|balance|ledger|payout|money|currency|quote|customers?|actions?\.[cm]?[jt]s$|admin\/(?:.*[\/_.\-])?(?:write|create|update|edit(?!or)|delete|remove|save|merge|cancel|approve|grant|revoke|impersonat|export|import(?!ant)))/
+// server actions are. LOGIC tokens (customer data, *-actions.ts, and under admin/ also money and writes) skip UI and prose
+// files, which show such values but do not compute them. Money and price names outside admin/ are light by the user's choice.
+const SENSITIVE_LOGIC_RE = /(^|[\/_.\-])(?:customers?|actions?\.[cm]?[jt]s$|admin\/(?:.*[\/_.\-])?(?:pric(?:e|ing)|invoic|refund|discount|vouchers?|coupon|gift[\/_.\-]?card|rates?(?![a-z])|tax(?!on)|vat(?![a-z])|fees?(?![a-z])|totals?(?![a-z])|deposit|balance|ledger|payout|money|currency|quote|write|create|update|edit(?!or)|delete|remove|save|merge|cancel|approve|grant|revoke|impersonat|export|import(?!ant)))/
 const DISPLAY_RE = /\.(tsx|jsx|vue|svelte|css|scss|md|txt|rst)$/i
 // a test file alone is never sensitive by default (credential-shaped names still are); under pages/ or routes/ a router may serve it
 const TEST_FILE_RE = /^(?!(?:.*\/)?(?:pages|routes)\/).*\.(test|spec)\.[cm]?[jt]sx?$/i

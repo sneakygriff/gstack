@@ -873,7 +873,8 @@ const scenarios = {
   // the narrowed defaults: an admin folder, a UI component or a test file alone keeps LITE / PATCH; the real thing does not
   adminUiAndTestsStayLite: { args: LITE1, wt: [], files: ['app/admin/day/day-board.tsx', 'app/admin/day/day-drag.ts', 'src/auth/session.test.ts', 'app/api/orders/route.test.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && !(r.flow_upgrades || []).length },
   adminUiPatchDoesNotEscalate: { args: PATCH, patchFiles: ['app/admin/day/day-board.tsx'], expect: (r) => r.status === 'READY_TO_PUBLISH' && !r.escalate },
-  pricingLogicSensitive: { args: LITE1, wt: [], files: ['app/admin/day/day-board.tsx', 'lib/pricing.ts'], expect: (r) => r.flow === 'FULL' && r.flow_upgrades[0].why === 'sensitive path(s) lib/pricing.ts' },
+  pricingLogicSensitive: { args: LITE1, wt: [], files: ['app/admin/day/day-board.tsx', 'lib/admin/pricing.ts'], expect: (r) => r.flow === 'FULL' && r.flow_upgrades[0].why === 'sensitive path(s) lib/admin/pricing.ts' },
+  pricingOutsideAdminStaysLite: { args: LITE1, wt: [], files: ['lib/pricing.ts', 'lib/invoices/send.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' },
   adminGuardSensitive: { args: PATCH, patchFiles: ['lib/admin/page-gates.ts'], expect: (r) => r.escalate === 'FULL' },
   tokenPathTestFileStillSensitive: { args: PATCH, patchFiles: [`src/${TOK}.test.ts`], secrets: [TOK], expect: (r) => r.escalate === 'FULL' },
   sensitiveGlobsReplaceDefaults: { args: Object.assign({}, LITE1, { sensitiveGlobs: ['**/secret-sauce/**'] }), wt: [], files: ['lib/pricing.ts', 'src/auth/session.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' },
