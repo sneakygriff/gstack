@@ -6,7 +6,7 @@ export const meta = {
     { title: 'Refresh', detail: 'brief refresh vs base; named checks + mutation targets per task' },
     { title: 'Build', detail: 'waves: Claude in the lane (Haiku max for T0/T1, checks[] enforced), Codex via gstack-lane in per-task worktrees' },
     { title: 'Integrate', detail: 'unit verification, SHIP_METER prod/test split, LITE size check' },
-    { title: 'Gate', detail: 'Seat C (Fable high) || Seat X (Codex Astra high) || Docker-if-triggered; mutation after; consolidate with the rulings register' },
+    { title: 'Gate', detail: 'Seat C (Fable high) || Seat X (Codex Astra high) || mutation || Docker-if-triggered; consolidate with the rulings register' },
     { title: 'Fix', detail: 'owner-routed; P2 fix-now -> scoped delta review; P1 -> re-run only failed/invalidated members' },
     { title: 'Ship', detail: 'ledger + hardening rows, /ship prepare with skip list, CHANGELOG fact-check, PR text, guard scan, READY_TO_PUBLISH (never pushes or merges)' },
   ],
@@ -697,7 +697,7 @@ const pathRe = p => new RegExp(`(?<![A-Za-z0-9_.@/-])${p.replace(/[.*+?^${}()|[\
 // -> { command } with the known checkouts replaced by the token, or { why } it could not run anywhere else
 function placeFree(cmd) {
   let c = String(cmd || '').trim()
-  for (const root of [LANE].concat(TASKS.map(t => `${RUN}/wt/${safe(`${U}-${t.id}`)}`))) c = c.replace(pathRe(root), WT_TOK)
+  for (const root of [LANE].concat(mutTrees, TASKS.map(t => `${RUN}/wt/${safe(`${U}-${t.id}`)}`))) c = c.replace(pathRe(root), WT_TOK)
   const rest = has(A.privtest) ? c.split(A.privtest).join('') : c
   const plain = fill(c, 'db', '/wt').split(FILE_TOK).join('f') // agent text and receipts are scrubbed on intake: such a command would run changed, or compare equal to another
   const why = !c ? 'it has no command'
@@ -715,6 +715,7 @@ const fill = (cmd, db, wt) => cmd.split(DB_TOK).join(db).split(WT_TOK).join(wt)
 // checks -> spec entries for one place. The number keeps ids unique whatever the names are.
 const toSpec = (checks, db, wt, times = 5, pre = '') => uniqCmd(checks).flatMap((c, i) => Array.from({ length: c.concurrency ? times : 1 }, (_, n) => ({ id: `${pre}${i + 1} ${c.name}${n ? ` (repeat ${n + 1})` : ''}`, command: fill(c.command, db, wt) })))
 
+const mutTrees = [] // the mutation worktrees of this gate: a check command may name one
 const namedChecks = id => arr(refreshTasks[id] && refreshTasks[id].named_checks)
 // plain text, no shell reading: any quote, escape or comment sign in the command is refused
 const fileWord = c => { const w = c.split(/\s+/).filter(x => x.includes(FILE_TOK)); return w.length > 0 && w.every(x => x === FILE_TOK) && !/['"`\\#]/.test(c) }
@@ -1108,8 +1109,8 @@ async function seatX(round, gs) {
   return e
 }
 
-function memberCtx(round, sha) { // only the reviewed SHA: no envelope (and so no path list) reaches the prompt
-  return `Ship-unit ${UNIT} = ${IDS.join(', ') || 'see the briefs'}.${opt(A.gateFocus, f => ' ' + f)} Briefs: ${BRIEFS || B}. Worktree ${LANE} (branch ${BR}) at ${sha}, RANGE=${BASE}...${sha}. Gate round ${round}. Never commit; leave git -C ${LANE} status --porcelain empty.`
+function memberCtx(round, sha, wt = LANE) { // only the reviewed SHA: no envelope (and so no path list) reaches the prompt
+  return `Ship-unit ${UNIT} = ${IDS.join(', ') || 'see the briefs'}.${opt(A.gateFocus, f => ' ' + f)} Briefs: ${BRIEFS || B}. Worktree ${wt} (${wt === LANE ? `branch ${BR}` : 'detached'}) at ${sha}, RANGE=${BASE}...${sha}. Gate round ${round}. Never commit; leave git -C ${wt} status --porcelain empty.`
 }
 
 async function dockerMember(round, gs) { // retro-2026-10-19 item 3: Docker only when triggered
@@ -1121,22 +1122,37 @@ Docker verification (member=docker). ${A.dockerFocus || DOCKER_DEFAULT} Use the 
   return Object.assign({}, e, { member: 'docker' })
 }
 
-// retro-2026-10-19 item 3: mutation probe runs AFTER the parallel members, scoped per round
+// retro-2026-10-19 item 3: the mutation probe, scoped per round. It runs beside the seats, in a throwaway worktree at the
+// reviewed SHA with dependencies and a database of its own; nothing ever mutates the lane.
 async function mutationMember(round, gs, mode, named, delta, deltaRange) {
-  const label = `r${round} mutation`
+  const label = `r${round} mutation`, sha = gs.reviewed_sha
+  const task = safe(`mut-r${round}-${U}`), wt = `${RUN}/wt/${task}` // the round comes first: safe() cuts long names at the end
+  const setup = `${GL} worktree add --run-dir ${RUN} --task ${task} --base ${sha} --detach --repo ${REPO}, then install the project's dependencies there without changing a tracked file (lockfile included)`
+  if (!mutTrees.includes(wt)) mutTrees.push(wt)
   const probe = mode === 'full'
     ? 'Round probe per SECTION F: EVERY brief-named mutation target plus AT MOST 10 own mutants.'
     : (mode === 'brief'
       ? 'LITE probe: ONLY the brief-named mutation targets (no own mutants).'
-      : `Scoped probe: ONLY these fix-named mutants ${J(named)} plus every brief-named mutant whose target file is in ${renderPaths(delta, { range: deltaRange })}. When that set is empty, return status PRESENT, verdict SKIPPED.`)
+      : `Scoped probe: ONLY these fix-named mutants ${J(named)} plus every brief-named mutant whose target file is in ${renderPaths(delta, { range: deltaRange })}. When that set is empty, return status PRESENT, verdict SKIPPED, and create nothing.`)
   const conc = mode === 'scoped'
     ? `Re-run a multi-connection / concurrency suite 5x only when a file in ${renderPaths(delta, { range: deltaRange })} has one.`
     : 'Integrate already ran the concurrency suites the briefs name 5x on this code; run one here only as a mutant\'s named test.'
-  const p = `${memberCtx(round, gs.reviewed_sha)}
-Mutation probe (member=mutation) in ${LANE}. ${probe} ${conc}
-For each mutant: apply exactly that temporary mutation through Bash (python3 or a heredoc), run its named test${PRIV(`${DB}_gate`, LANE)} and record killed yes/no; then restore every modified file from the index (every path single-quoted and literal: git -C ${LANE} --literal-pathspecs checkout -- '<path>', or git -C ${LANE} show ':<path>' > '<path>') and confirm git -C ${LANE} status --porcelain is empty before the next mutant. Never commit. Judge survivors by ${SECF} Report ${R}/gate-${U}-r${round}-mutation.md. Return the envelope (member=mutation; mutants[] with brief_named; final_clean yes/no; p1 only per SECTION F).`
+  const p = `${memberCtx(round, sha, wt)}
+Mutation probe (member=mutation) in ${wt}, a worktree of your own; the reviewers read the lane ${LANE} meanwhile, so change nothing there. ${probe} ${conc}
+First ${setup}. Run every named test once unmutated: it must pass here. A test that cannot start, times out or finds a port busy is no result, never a kill: repeat it.
+For each mutant: apply exactly that temporary mutation through Bash (python3 or a heredoc), run its named test${PRIV(`${DB}_gate`, wt)} and record killed yes/no; then restore every modified file from the index (every path single-quoted and literal: git -C ${wt} --literal-pathspecs checkout -- '<path>', or git -C ${wt} show ':<path>' > '<path>') and confirm git -C ${wt} status --porcelain is empty before the next mutant. Never commit; leave the worktree in place. Judge survivors by ${SECF} Report ${R}/gate-${U}-r${round}-mutation.md. Return the envelope (member=mutation; mutants[] with brief_named; final_clean yes/no; p1 only per SECTION F).`
   let e = await ask(p, { label, phase: 'Gate', model: 'sonnet', effort: 'high', schema: GATE })
   if (!e) e = { status: 'ABSENT', verdict: 'ABSENT', class: await classify('sonnet', label, 'Gate'), notes: 'the mutation member died; not a probe result' }
+  if (String(e.verdict).toUpperCase() === 'SKIPPED') return Object.assign({}, e, { member: 'mutation' })
+  // A PASS needs the receipt of the unit's named checks in that worktree, clean at the reviewed SHA: it shows that tests can
+  // pass there (else every mutant looks killed) and that each mutation was undone. A FAIL stands without one. The same
+  // dispatch removes the worktree, whatever became of the probe.
+  const passed = String(e.status).toUpperCase() === 'PRESENT' && String(e.verdict).toUpperCase() === 'PASS'
+  const own = IDS.flatMap(namedChecks), spec = passed ? toSpec(own.length ? own : project.checks, `${DB}_gate`, wt, 1) : []
+  const wl = `${label} worktree`
+  const w = await ask(`Close the mutation worktree ${wt} of ${UNIT} (edit nothing, fix nothing). ${passed ? `If ${wt} does not exist (a resumed run), first ${setup}. ${proofText(spec, wt, `r${round}-mutation`, 'Only if an entry failed: one whole new PROOF RUN in a new D, and that receipt counts.')} Then` : `If ${wt} exists:`} ${GL} worktree rm --run-dir ${RUN} --task ${task} --force. Return the envelope${passed ? '' : ' (receipt = {})'}.`, { label: wl, phase: 'Gate', model: passed ? 'sonnet' : 'haiku', effort: 'low', schema: PROOF })
+  const gap = !passed ? '' : w ? receiptGap(w.receipt, spec, wt, sha) : `the proof agent died (${await classify('sonnet', wl, 'Gate')})`
+  if (gap) e = Object.assign({}, e, { status: 'ABSENT', verdict: 'ABSENT', class: 'check', notes: `the probe's PASS is not proven: ${gap}. ${e.notes || ''}` })
   return Object.assign({}, e, { member: 'mutation' })
 }
 
@@ -1579,6 +1595,8 @@ async function gateLoop() {
 
     const names = [], thunks = []
     if (sched.seat_c) { names.push('seat_c'); thunks.push(() => seatC(round, scopeNow, gs, prev)) }
+    // before Seat X: a resume with a new gateAttempt re-runs what was dispatched after it
+    if (sched.mutation) { names.push('mutation'); thunks.push(() => mutationMember(round, gs, mutMode, fixMutants, delta, deltaRange)) }
     if (sched.seat_x) { names.push('seat_x'); thunks.push(() => seatX(round, gs)) }
     if (sched.docker) { names.push('docker'); thunks.push(() => dockerMember(round, gs)) }
     const got = await parallel(thunks)
@@ -1602,13 +1620,8 @@ async function gateLoop() {
       return { stop: { stopped: `BLOCKED: both gate seats ABSENT in round ${round} (seat C ${envs.seat_c.class || 'error'}, seat X ${envs.seat_x.class || 'error'}); a member failure, not a gate verdict`, failure_class: envs.seat_x.class || envs.seat_c.class || 'error', wait_until: envs.seat_x.reset_at || '' } }
     }
 
-    if (sched.mutation) {
-      const m = await mutationMember(round, gs, mutMode, fixMutants, delta, deltaRange)
-      if (up(m.verdict) !== 'SKIPPED') {
-        envs.mutation = m
-        if (mutMode === 'full' && up(m.status) === 'PRESENT') mutFullDone = true
-      }
-    }
+    if (envs.mutation && up(envs.mutation.verdict) === 'SKIPPED') delete envs.mutation // nothing to probe: no member this round
+    if (envs.mutation && mutMode === 'full' && up(envs.mutation.status) === 'PRESENT') mutFullDone = true
     forceFullMut = false
     // INVALID is sticky within the gate (rulings R3/R4): a later ABSENT for the same seat (a retry, a substitute, a quota)
     // never overwrites it, so invalidPrev catches INVALID -> ABSENT and DEGRADED acceptance stays unreachable

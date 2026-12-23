@@ -117,6 +117,7 @@ const HIDES = /anything else can hide a failure/
 const PLACED = (command, args, want) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^integrate/, /T-A: odd$/).command === want })
 const FIXCMD = (command, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command }] }] }, ...o })
 const CONS_FIX = (...fixes) => ({ verdict: 'FAIL', members_present: {}, p1: ['x'], fixes, deferred_p2: [], members: 'x' })
+const MUT_UNPROVEN = (answer, why) => ({ override(L) { if (/^r1 mutation worktree/.test(L) && answer) return answer() }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && r.final.members_present.mutation === 'ABSENT' && why.test(promptOf(c, /^r1 consolidate/)) })
 const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
 function makeAgent(sc, calls, ctx) {
@@ -126,6 +127,9 @@ function makeAgent(sc, calls, ctx) {
     const L = opts.label || ''
     calls.push({ label: L, model: opts.model, effort: opts.effort, required: (opts.schema && opts.schema.required) || [], prompt })
     if (typeof prompt !== 'string' || /undefined|\[object Object\]/.test(prompt)) throw new Error(`prompt leak in: ${L}`)
+    // sc.needs(label) = the label that must have STARTED before this call may return: only calls in flight together pass
+    const want = sc.needs && sc.needs(L)
+    for (let i = 0; want && !calls.some(c => want.test(c.label)); i++) { if (i > 200) throw new Error(`${L} waited in vain for ${want}`); await new Promise(f => setTimeout(f, 0)) }
     const o = sc.override && sc.override(L, opts, prompt, calls, st)
     let r = o !== undefined ? o : base(L, prompt, opts)
     if (/^(fix|(esc|spill)-(?!Build))/.test(L) && r && /^DONE/.test(r.status) && !('receipt' in r)) { // a fix commits, then proves the new head
@@ -158,6 +162,7 @@ function makeAgent(sc, calls, ctx) {
     if (/seat C/.test(L)) return SEATC_OK
     if (/seat X/.test(L)) return SEATX_OK
     if (/docker/.test(L)) return { member: 'docker', status: 'PRESENT', verdict: 'PASS' }
+    if (/mutation worktree/.test(L)) return { receipt: receiptOf(L, prompt, (prompt.match(/--base ([0-9a-f]{40})/) || [])[1], sc) }
     if (/mutation/.test(L)) return { member: 'mutation', status: 'PRESENT', verdict: 'PASS' }
     if (/consolidate/.test(L)) return CONS_CLEAN
     if (/delta head/.test(L)) { st.fixed = false; st.gated = head(); return { head: head(), files: ['src/a.ts'] } }
@@ -1019,6 +1024,43 @@ const scenarios = {
         && /Integrate already ran the concurrency suites/.test(promptOf(c, /^r1 mutation/)) && /5x only when a file/.test(promptOf(c, /^r2 mutation/))
     },
   },
+  // the mutation probe: a worktree and a database of its own, in flight with the reviewers, never in the lane
+  mutationOwnWorktree: {
+    args: DB_ARGS, needs: L => (L === 'r1 mutation' ? /^r1 seat C/ : /^r1 seat C/.test(L) ? /^r1 mutation$/ : null),
+    expect: (r, c) => {
+      const p = promptOf(c, /^r1 mutation$/), w = promptOf(c, /^r1 mutation worktree/), wt = '/run/wt/mut-r1-u1'
+      return r.status === 'READY_TO_PUBLISH' && r.final.verdict === 'CLEAN' && p.includes(`worktree add --run-dir /run --task mut-r1-u1 --base ${SHA('2')} --detach --repo /repo`) && p.includes(`/tools/privtest.sh ab_u1_gate ${wt} `)
+        && p.includes(`git -C ${wt} --literal-pathspecs checkout`) && p.includes(`Worktree ${wt} (detached) at ${SHA('2')}`) && !/(?:in|Worktree|git -C) \/lane\b/.test(p.replace(/resolve ids locally with .*?; refer/g, ''))
+        && cwdOf(w) === wt && specOf(w).map(e => e.command).join() === 'bun run typecheck,bun test a' && w.indexOf('SPEC [') < w.indexOf('worktree rm --run-dir /run --task mut-r1-u1 --force')
+        && w.includes(`If ${wt} does not exist`) && [p, w].every(x => /install the project's dependencies there without changing a tracked file/.test(x))
+        && c.findIndex(x => x.label === 'r1 mutation') < c.findIndex(x => /^r1 seat X/.test(x.label)) /* a gateAttempt resume re-runs what comes after Seat X */ && !c.some(x => x.label !== 'r1 mutation' && !/^r1 mutation worktree/.test(x.label) && x.prompt.includes('mut-r1-u1'))
+    },
+  },
+  // dead: ABSENT as before, never a pass; the worktree still goes, and nothing is proven for it
+  mutationDead: { override(L) { if (L === 'r1 mutation') return null }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && /DEGRADED/.test(r.stopped) && r.final.members_present.mutation === 'ABSENT' && /worktree rm/.test(promptOf(c, /^r1 mutation worktree/)) && !specOf(promptOf(c, /^r1 mutation worktree/)) && /died; not a probe result/.test(promptOf(c, /^r1 consolidate/)) },
+  // a PASS counts only with the receipt of the named checks in that worktree: else "killed" may mean "could not start"
+  mutationNoReceipt: MUT_UNPROVEN(() => null, /no receipt|did not answer|error/),
+  mutationChecksFailThere: { ...MUT_UNPROVEN(undefined, /failed check\(s\): 2 unit/), exit: (id, L) => (/mutation worktree/.test(L) && /unit/.test(id) ? 1 : 0) },
+  mutationLeftDirty: { ...MUT_UNPROVEN(undefined, /tree was not clean/), damage: (L, r) => (/mutation worktree/.test(L) ? { ...r, clean_before: false } : undefined) },
+  mutationProvenInLane: { ...MUT_UNPROVEN(undefined, /another worktree/), damage: (L, r) => (/mutation worktree/.test(L) ? { ...r, cwd: '/lane' } : undefined) },
+  mutationProvenElsewhere: { ...MUT_UNPROVEN(undefined, /not about the head/), damage: (L, r) => (/mutation worktree/.test(L) ? { ...r, head_before: SHA('0'), head_after: SHA('0') } : undefined) },
+  // a survivor is never weakened into ABSENT by a missing receipt; its worktree goes too
+  mutationSurvivorKept: {
+    override(L) { if (L === 'r1 mutation') return { member: 'mutation', status: 'PRESENT', verdict: 'FAIL', p1: ['m1 survived'], mutants: [{ name: 'm1', killed: false, brief_named: true }] }; if (/^r1 mutation worktree/.test(L)) return null; if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'kill m1', severity: 'P1', mutants: ['m1'], checks: [{ name: 'unit', command: 'bun test a' }] }) },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /"verdict":"FAIL"/.test(promptOf(c, /^r1 consolidate/)) && has(c, /^fix-r1/) && /mut-r2-u1/.test(promptOf(c, /^r2 mutation$/)) && /worktree rm .*mut-r1-u1/.test(promptOf(c, /^r1 mutation worktree/)) && !specOf(promptOf(c, /^r1 mutation worktree/)),
+  },
+  mutationDeadOwedInFull: { // round 1's full probe died: round 2 owes the full one, not a scoped one
+    override(L) { if (L === 'r1 mutation') return null; if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: ['m1'], checks: [{ name: 'unit', command: 'bun test a' }] }) },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /Round probe per SECTION F/.test(promptOf(c, /^r2 mutation$/)),
+  },
+  mutationScopedEmpty: { // nothing to probe: no worktree is made, so none is removed
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: [], checks: [{ name: 'unit', command: 'bun test a' }] }); if (L === 'r2 mutation') return { member: 'mutation', status: 'PRESENT', verdict: 'SKIPPED' } },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /empty, return status PRESENT, verdict SKIPPED, and create nothing/.test(promptOf(c, /^r2 mutation$/)) && !/"mutation"/.test(promptOf(c, /^r2 consolidate/).split('Carried members')[0]) && !has(c, /^r2 mutation worktree/),
+  },
+  mutationStopsWithSeatX: { args: { gateClass: 'critical' }, override(L) { if (/seat X/.test(L)) return { member: 'seat_x', status: 'ABSENT', verdict: 'ABSENT', class: 'quota', reset_at: 'x' } }, expect: (r, c) => r.status === 'BLOCKED' && /critical gate requires/.test(r.stopped) && /worktree rm/.test(promptOf(c, /^r1 mutation worktree/)) },
+  mutationPrebuiltProof: { args: { prebuilt: 'yes', waves: [] }, wt: [], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && specOf(promptOf(c, /^r1 mutation worktree/)).map(e => e.command).join() === 'bun run typecheck,bun run lint' },
+  // a check command copied from the probe's report names its worktree: placed like any other checkout
+  mutationPathInFixCheck: { override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: ['m1'], checks: [{ name: 'cfg', command: 'bun test --cwd /run/wt/mut-r1-u1 a' }] }) }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^fix-r1/, /cfg$/).command === 'bun test --cwd /lane a' },
   concurrencyOneRepeatFails: RED({ override: REFRESHED({ name: 'race', command: 'bun test race', concurrency: true }), exit: id => (/race \(repeat 4\)/.test(id) ? 1 : 0), why: /race \(repeat 4\)/ }),
   // ---- who ran a check: coder and wrapper while building; everything after that is proven by a receipt ----
   checksSplitBuild: {

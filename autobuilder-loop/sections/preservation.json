@@ -71,8 +71,8 @@
       "source_start_line": 497,
       "source_sha256": "5e24ea011cb3bc2bdfb070bb2e5fc57c9ef41b4fe936e804e7fb8a06db9929cf",
       "target": "sections/gate.md.tmpl",
-      "target_sha256": "a35086223974a7fe6ac9adbfc5d80ce6206a01aaa21fc057e474be4987e9807b",
-      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references. The consolidator fallback and the scoped delta review seat move from Opus 5.5 to Opus 5.6. Round 1 does not repeat the concurrency suites Integrate ran 5x. Pre-push guard scan is the read-only gstack-lane scan."
+      "target_sha256": "775366bb9636648a11253929e55877adc7af7df25fd2834d7b488941d63ec864",
+      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references. The consolidator fallback and the scoped delta review seat move from Opus 5.5 to Opus 5.6. Round 1 does not repeat the concurrency suites Integrate ran 5x. Pre-push guard scan is the read-only gstack-lane scan. The mutation probe runs beside the seats in its own worktree and proves its PASS with a receipt."
     },
     {
       "id": "round1-7",
