@@ -414,7 +414,8 @@ const SUITE_PROPS = { suite_control: STR }
 const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt'] }
 const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, notes: STR }, required: ['receipt'] }
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['status', 'head', 'prod_loc', 'test_loc', 'linear', 'files', 'receipt'] }
-const GATE = { type: 'object', properties: { member: STR, status: { type: 'string', enum: ['PRESENT', 'ABSENT', 'INVALID'] }, verdict: { type: 'string', enum: ['PASS', 'FAIL', 'SKIPPED', 'INVALID', 'ABSENT'] }, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
+const GATE = { type: 'object', properties: { member: STR, status: { type: 'string', enum: ['PRESENT', 'ABSENT', 'INVALID'] }, verdict: { type: 'string', enum: ['PASS', 'FAIL', 'INVALID', 'ABSENT'] }, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
+const GATE_OR_SKIP = { ...GATE, properties: { ...GATE.properties, verdict: { type: 'string', enum: GATE.properties.verdict.enum.concat('SKIPPED') } } } // a mutation probe that may be empty
 // scope: full_suite = the whole suite (absent = targeted); concurrency: a multi-connection / race suite, repeated 5x as proof
 const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, scope: { type: 'string', enum: ['targeted', 'full_suite'] }, concurrency: { type: 'boolean' } }, required: ['name', 'command'] } }
 const PROJECT = { type: 'object', properties: { checks: NAMED, full_suite_command: STR, test_file_command: STR }, required: ['checks', 'full_suite_command', 'test_file_command'] }
@@ -1145,11 +1146,12 @@ async function mutationMember(round, gs, mode, named, delta, deltaRange) {
   const task = safe(`mut-r${round}-${U}`), wt = `${RUN}/wt/${task}` // the round comes first: safe() cuts long names at the end
   const setup = `${GL} worktree add --run-dir ${RUN} --task ${task} --base ${sha} --detach --repo ${REPO}, then install the project's dependencies there without changing a tracked file (lockfile included)`
   if (!mutTrees.includes(wt)) mutTrees.push(wt)
+  const maySkip = mode === 'scoped' && !arr(named).length // a fix-named mutant is always something to probe
   const probe = mode === 'full'
     ? 'Round probe per SECTION F: EVERY brief-named mutation target plus AT MOST 10 own mutants.'
     : (mode === 'brief'
       ? 'LITE probe: ONLY the brief-named mutation targets (no own mutants).'
-      : `Scoped probe: ONLY these fix-named mutants ${J(named)} plus every brief-named mutant whose target file is in ${renderPaths(delta, { range: deltaRange })}. When that set is empty, return status PRESENT, verdict SKIPPED, and create nothing.`)
+      : `Scoped probe: ONLY these fix-named mutants ${J(named)} plus every brief-named mutant whose target file is in ${renderPaths(delta, { range: deltaRange })}.${maySkip ? ' When that set is empty, return status PRESENT, verdict SKIPPED, and create nothing.' : ''}`)
   const conc = mode === 'scoped'
     ? `Re-run a multi-connection / concurrency suite 5x only when a file in ${renderPaths(delta, { range: deltaRange })} has one.`
     : 'Integrate already ran the concurrency suites the briefs name 5x on this code; run one here only as a mutant\'s named test.'
@@ -1157,11 +1159,11 @@ async function mutationMember(round, gs, mode, named, delta, deltaRange) {
 Mutation probe (member=mutation) in ${wt}, a worktree of your own; the reviewers read the lane ${LANE} meanwhile, so change nothing there. ${probe} ${conc}
 First ${setup}. Run every named test once unmutated: it must pass here. A test that cannot start, times out or finds a port busy is no result, never a kill: repeat it.
 For each mutant: apply exactly that temporary mutation through Bash (python3 or a heredoc), run its named test${PRIV(`${DB}_gate`, wt)} and record killed yes/no; then restore every modified file from the index (every path single-quoted and literal: git -C ${wt} --literal-pathspecs checkout -- '<path>', or git -C ${wt} show ':<path>' > '<path>') and confirm git -C ${wt} status --porcelain is empty before the next mutant. Never commit; leave the worktree in place. Judge survivors by ${SECF} Report ${R}/gate-${U}-r${round}-mutation.md. Return the envelope (member=mutation; status PRESENT when the probe ran to a result, survivors included, ABSENT when it could not (no worktree, no dependencies, no database, a named test that does not pass unmutated), with class: exactly that word, never done, completed or ok; verdict FAIL when p1 has a line, else PASS, and ABSENT when status is ABSENT; mutants[] with brief_named; final_clean yes/no; p1 only per SECTION F).`
-  let e = await ask(p, { label, phase: 'Gate', model: 'sonnet', effort: 'high', schema: GATE })
+  let e = await ask(p, { label, phase: 'Gate', model: 'sonnet', effort: 'high', schema: maySkip ? GATE_OR_SKIP : GATE })
   if (!e) e = { status: 'ABSENT', verdict: 'ABSENT', class: await classify('sonnet', label, 'Gate'), notes: 'the mutation member died; not a probe result' }
   if (String(e.verdict).toUpperCase() === 'SKIPPED') {
-    if (String(e.status).toUpperCase() === 'PRESENT') return Object.assign({}, e, { member: 'mutation' })
-    e = Object.assign({}, e, { verdict: 'ABSENT' }) // a probe that did not run cannot say there was nothing to probe
+    if (maySkip && String(e.status).toUpperCase() === 'PRESENT') return Object.assign({}, e, { member: 'mutation' })
+    e = Object.assign({}, e, { status: 'ABSENT', verdict: 'ABSENT', class: 'check', notes: `SKIPPED is no result here: this probe did not run or had something to probe. ${e.notes || ''}` })
   }
   // A PASS needs the receipt of the unit's named checks in that worktree, clean at the reviewed SHA: it shows that tests can
   // pass there (else every mutant looks killed) and that each mutation was undone. A FAIL stands without one. The same
@@ -1668,7 +1670,7 @@ p1 = every kept [P1] still unfixed at ${gs.reviewed_sha}, including ones kept in
     // retro-2026-10-19 item 9: the script, not the consolidator, decides presence and the verdict.
     // Unknown / malformed seat status => INVALID (fail closed); a seat that never ran => ABSENT.
     const seat = n => { const e = last[n] && last[n].env; if (!e) return 'ABSENT'; const s = up(e.status); return ['PRESENT', 'ABSENT', 'INVALID'].includes(s) ? s : 'INVALID' }
-    const check = n => { const e = last[n] && last[n].env; if (!e) return 'SKIPPED'; if (up(e.status) !== 'PRESENT') return 'ABSENT'; return up(e.verdict) === 'PASS' || up(e.verdict) === 'SKIPPED' ? 'PASS' : 'FAIL' }
+    const check = n => { const e = last[n] && last[n].env; if (!e) return 'SKIPPED'; if (up(e.status) !== 'PRESENT' || up(e.verdict) === 'SKIPPED') return 'ABSENT'; return up(e.verdict) === 'PASS' ? 'PASS' : 'FAIL' }
     const mp = { seat_c: seat('seat_c'), seat_x: seat('seat_x'), docker: check('docker'), mutation: check('mutation') }
     cons.members_present = mp
     const keptP1 = arr(cons.p1).length

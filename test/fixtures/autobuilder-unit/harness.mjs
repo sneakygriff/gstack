@@ -141,7 +141,7 @@ const checksAsked = p => [{ name: 'typecheck', command: 'bun run typecheck' }, .
 const MUT = o => ({ member: 'mutation', status: 'PRESENT', verdict: 'PASS', ...o })
 // an r1 mutation envelope that is no result: the gate must stop as DEGRADED, with the check ABSENT
 const MUT_STOPS = env => ({ override(L) { if (L === 'r1 mutation') return env }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && !r.publish && r.final.verdict === 'DEGRADED' && r.final.members_present.mutation === 'ABSENT' && !has(c, /ship prepare/) })
-const GATE_WORDS = { status: 'ABSENT,INVALID,PRESENT', verdict: 'ABSENT,FAIL,INVALID,PASS,SKIPPED' }
+const GATE_WORDS = { status: 'ABSENT,INVALID,PRESENT', verdict: 'ABSENT,FAIL,INVALID,PASS' }
 const wordsOf = (c, re, k) => ((((c.find(x => re.test(x.label)) || {}).schema || {}).properties || {})[k] || {}).enum
 const gateWords = (c, re) => Object.keys(GATE_WORDS).every(k => [...(wordsOf(c, re, k) || [])].sort().join() === GATE_WORDS[k])
 const SHIP_FILES = o => L => (L === 'ship delta files' ? { head: SHA('f'), files: ['CHANGELOG.md', 'VERSION'], snap_tree: SHA('e'), ...o } : undefined)
@@ -1121,7 +1121,7 @@ const scenarios = {
   },
   mutationScopedEmpty: { // nothing to probe: no worktree is made, so none is removed
     override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: [], checks: [{ name: 'unit', command: 'bun test a' }] }); if (L === 'r2 mutation') return { member: 'mutation', status: 'PRESENT', verdict: 'SKIPPED' } },
-    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /empty, return status PRESENT, verdict SKIPPED, and create nothing/.test(promptOf(c, /^r2 mutation$/)) && !/"mutation"/.test(promptOf(c, /^r2 consolidate/).split('Carried members')[0]) && !has(c, /^r2 mutation worktree/),
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /empty, return status PRESENT, verdict SKIPPED, and create nothing/.test(promptOf(c, /^r2 mutation$/)) && !/"mutation"/.test(promptOf(c, /^r2 consolidate/).split('Carried members')[0]) && wordsOf(c, /^r2 mutation$/, 'verdict').includes('SKIPPED') && !has(c, /^r2 mutation worktree/),
   },
   mutationStopsWithSeatX: { args: { gateClass: 'critical' }, override(L) { if (/seat X/.test(L)) return { member: 'seat_x', status: 'ABSENT', verdict: 'ABSENT', class: 'quota', reset_at: 'x' } }, expect: (r, c) => r.status === 'BLOCKED' && /critical gate requires/.test(r.stopped) && /worktree rm/.test(promptOf(c, /^r1 mutation worktree/)) },
   mutationPrebuiltProof: { args: { prebuilt: 'yes', waves: [] }, wt: [], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && specOf(promptOf(c, /^r1 mutation worktree/)).map(e => e.command).join() === 'bun run typecheck,bun run lint' },
@@ -1337,6 +1337,17 @@ const scenarios = {
   mutationAbsentSaysPass: MUT_STOPS(MUT({ status: 'ABSENT' })),
   mutationInvalid: MUT_STOPS(MUT({ status: 'INVALID', verdict: 'INVALID' })),
   mutationAbsentSaysSkipped: MUT_STOPS(MUT({ status: 'ABSENT', verdict: 'SKIPPED' })), // SKIPPED = nothing to probe, only from a probe that ran
+  // SKIPPED = an empty scoped set, and only a scoped probe with no fix-named mutant can have one
+  mutationFullSaysSkipped: MUT_STOPS(MUT({ verdict: 'SKIPPED' })),
+  mutationNamedSaysSkipped: {
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: ['m1'], checks: [{ name: 'unit', command: 'bun test a' }] }); if (L === 'r2 mutation') return MUT({ verdict: 'SKIPPED' }) },
+    expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.mutation === 'ABSENT' && !wordsOf(c, /^r2 mutation$/, 'verdict').includes('SKIPPED') && !/verdict SKIPPED/.test(promptOf(c, /^r2 mutation$/)),
+  },
+  mutationEmptyButAbsent: { // even where SKIPPED is allowed it needs a probe that ran
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: [], checks: [{ name: 'unit', command: 'bun test a' }] }); if (L === 'r2 mutation') return MUT({ status: 'ABSENT', verdict: 'SKIPPED' }) },
+    expect: (r) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.mutation === 'ABSENT',
+  },
+  dockerSaysSkipped: { override(L) { if (L === 'r1 docker') return { member: 'docker', status: 'PRESENT', verdict: 'SKIPPED' } }, expect: (r) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.docker === 'ABSENT' },
   dockerAbsentSaysPass: { override(L) { if (L === 'r1 docker') return { member: 'docker', status: 'ABSENT', verdict: 'PASS' } }, expect: (r) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.docker === 'ABSENT' },
   buildDoneLowercase: { override(L, o, p) { if (/^build T-A/.test(L)) return { status: 'done', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-/) },
   buildStatusFixed: { // a word that is not in the contract: the agent says it again
