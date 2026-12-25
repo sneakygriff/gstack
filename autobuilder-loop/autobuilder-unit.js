@@ -401,14 +401,20 @@ const STRS = { type: 'array', items: STR }
 const CHECKS = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, exit_code: { type: 'number' }, source: { type: 'string', enum: ['coder', 'wrapper'] } }, required: ['name', 'command', 'exit_code'] } } // retro-2026-10-19 item 12; source: who ran it on a CLI lane
 // bin/gstack-check-run's receipt.json, copied by the agent that ran it (receiptGap)
 const RECEIPT = { type: 'object', properties: { cwd: STR, head_before: STR, head_after: STR, clean_before: { type: 'boolean' }, clean_after: { type: 'boolean' }, entries: { type: 'array', items: { type: 'object', properties: { id: STR, command: STR, exit_code: { type: 'integer' }, seconds: { type: 'number' }, log: STR, failing_files: STRS, failing_files_count: { type: 'integer' }, failing_files_complete: { type: 'boolean' }, failures: { type: 'array', items: { type: 'object', properties: { name: STR, error: STR }, required: ['name', 'error'] } } }, required: ['id', 'command', 'exit_code'] } } }, required: ['cwd', 'head_before', 'head_after', 'clean_before', 'clean_after', 'entries'] }
-const ENV = { type: 'object', properties: { status: STR, head: STR, receipt: RECEIPT, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
+// Status words are enums (audit 2026-12-24): with a free string 14 of 18 finished probes said done / completed / ok and
+// stopped a clean gate. The runtime rejects any other word and the agent answers again; the script never reads a synonym.
+const DONE_WORDS = ['DONE', 'DONE_WITH_CONCERNS', 'NEEDS_CONTEXT', 'BLOCKED'] // the envelope contract (workflow-reference)
+const isDone = env => /^DONE/i.test(String((env && env.status) || ''))
+const ENV = { type: 'object', properties: { status: { type: 'string', enum: DONE_WORDS }, head: STR, receipt: RECEIPT, files_touched: STRS, change_summary: STR, test_result: STR, checks: CHECKS, requested_model: STR, actual_model: STR, failure_class: STR, reset_at: STR, follow_ups: STRS }, required: ['status', 'head', 'test_result'] }
 const ENV_HI = Object.assign({}, ENV, { required: ENV.required.concat(['actual_model']) }) // T2/T3: the model that ran is mandatory (ranBelowTier)
 const envFor = job => (['T2', 'T3'].includes(job.tier) ? ENV_HI : ENV)
+// only a CLI-lane wrapper may hand the job to the next lane
+const wrapperEnvFor = job => { const s = envFor(job); return { ...s, properties: { ...s.properties, status: { type: 'string', enum: DONE_WORDS.concat('LANE_UNAVAILABLE') } } } }
 const SUITE_PROPS = { suite_control: STR }
 const SUITE = { type: 'object', properties: { files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['files', 'receipt'] }
 const PROOF = { type: 'object', properties: { receipt: RECEIPT, evidence: { type: 'array', items: { type: 'object', properties: { file: STR, covers_changed: { type: 'boolean' }, evidence: STR }, required: ['file', 'evidence'] } }, notes: STR }, required: ['receipt'] }
 const INT = { type: 'object', properties: { status: { type: 'string', enum: ['GREEN', 'RED'] }, head: STR, tests: STR, loc: { type: 'number' }, prod_loc: { type: 'number' }, test_loc: { type: 'number' }, linear: { type: 'boolean' }, files: STRS, receipt: RECEIPT, ...SUITE_PROPS, notes: STR }, required: ['status', 'head', 'prod_loc', 'test_loc', 'linear', 'files', 'receipt'] }
-const GATE = { type: 'object', properties: { member: STR, status: STR, verdict: STR, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
+const GATE = { type: 'object', properties: { member: STR, status: { type: 'string', enum: ['PRESENT', 'ABSENT', 'INVALID'] }, verdict: { type: 'string', enum: ['PASS', 'FAIL', 'SKIPPED', 'INVALID', 'ABSENT'] }, class: STR, p1: STRS, p1_count: { type: 'number' }, p2_count: { type: 'number' }, report: STR, requested_model: STR, runtime_model: STR, verdict_line: STR, summary_line: STR, reset_at: STR, substituted: STR, actual_model: STR, final_line: STR, mutants: { type: 'array', items: { type: 'object', properties: { name: STR, killed: { type: 'boolean' }, brief_named: { type: 'boolean' } }, required: ['name', 'killed'] } }, final_clean: STR, notes: STR }, required: ['member', 'status', 'verdict'] }
 // scope: full_suite = the whole suite (absent = targeted); concurrency: a multi-connection / race suite, repeated 5x as proof
 const NAMED = { type: 'array', items: { type: 'object', properties: { name: STR, command: STR, scope: { type: 'string', enum: ['targeted', 'full_suite'] }, concurrency: { type: 'boolean' } }, required: ['name', 'command'] } }
 const PROJECT = { type: 'object', properties: { checks: NAMED, full_suite_command: STR, test_file_command: STR }, required: ['checks', 'full_suite_command', 'test_file_command'] }
@@ -453,10 +459,11 @@ let stateWriteFailures = 0
 async function writeState(ph0, decisions0, extra0) {
   const ph = scrubText(ph0), decisions = scrubOut(arr(decisions0)), extra = scrubOut(extra0 || {})
   const request = { runDir: RUN, lane: LANE, unit: UNIT, flow, phase: ph, round, base: BASE, decisions, extra: { ...extra, measurement: checkpointMeasurement() } }
-  const p = `Run exactly: ${SK}/bin/gstack-autobuilder-ops state ${shellArg(J(request))}. Relay stdout verbatim; do not edit state yourself. A nonzero exit or missing helper is FAILED, never ok.`
+  const p = `Run exactly: ${SK}/bin/gstack-autobuilder-ops state ${shellArg(J(request))}. Relay stdout verbatim, as your whole reply: no sentence, no code fence. Do not edit state yourself. A nonzero exit or missing helper is FAILED, never ok.`
   for (const lbl of [`state: ${ph}`, `state: ${ph} (retry)`]) {
     const r = await ask(p, { label: lbl, phase: curPhase, model: 'haiku', effort: 'low' })
-    if (r && /^\s*ok\b/i.test(String(r))) return true
+    // the helper's bare ok, or a reply that is nothing but that ok in a code fence; prose about an ok confirms nothing
+    if (r && (/^\s*ok\b/i.test(String(r)) || /^\s*```\w*\n\s*ok\s*\n```\s*$/i.test(String(r)))) return true
   }
   stateWriteFailures++
   incidents.push({ step: `state: ${ph}`, class: 'error', note: 'state.json write not confirmed after one retry' })
@@ -845,7 +852,7 @@ function checkGap(job, env, cwd) {
   const missing = arr(job.named).filter(n => !cs.some(c => c.name === n.name)).map(n => n.name)
   const gap = job.spec ? receiptGap(env.receipt, job.spec, cwd, env.head)
     : !cs.length ? 'checks[] missing' : failed.length ? `failed check(s): ${failed.join(', ')}` : missing.length ? `missing named check(s): ${missing.join(', ')}` : ''
-  return gap || (/^DONE/.test(String(env.status || '')) ? '' : `status ${env.status}`)
+  return gap || (isDone(env) ? '' : `status ${env.status}`)
 }
 
 function claudePrompt(job, where, from, m, why, ph) {
@@ -883,10 +890,10 @@ JOB (${job.id}, tier ${job.tier}): ${job.text}
 6. Commit: ${commit} -m "<the proposed message, ending with the line ${TRAILER}>". The helper refuses credential-shaped paths: report a refusal verbatim, never work around it.
 7. Write ${job.report}. Return the envelope: ${split ? 'checks[] = {name, command, exit_code, source} for every check of step 4, the ones taken over from the coder included (never one without a result)' : 'receipt, and head = the commit it is about'}; requested_model=${model}; actual_model = the runtime_model of the run whose changes you committed (runs that report different models: the one that is not ${model}); failure_class when not DONE.`
   const label = `${tag} ${job.id} (${lane} ${model})`
-  let env = await ask(prompt, { label, phase: ph, model: 'sonnet', effort: 'high', schema: envFor(job) })
+  let env = await ask(prompt, { label, phase: ph, model: 'sonnet', effort: 'high', schema: wrapperEnvFor(job) })
   if (!env) {
     const cls = await classify('sonnet', label, ph)
-    env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: 'sonnet', effort: 'high', schema: envFor(job) })
+    env = await ask(prompt, { label: `${label} (retry)`, phase: ph, model: 'sonnet', effort: 'high', schema: wrapperEnvFor(job) })
     if (!env) return { status: 'BLOCKED', head: '', test_result: 'wrapper died', failure_class: cls }
   }
   if (env.status === 'LANE_UNAVAILABLE') incidents.push({ step: label, model, class: env.failure_class || 'quota', lane, reset_at: env.reset_at || '' })
@@ -907,7 +914,7 @@ async function escalate(job, where, prior, gap, ph) {
     env = null
   }
   if (!env) env = await ask(claudePrompt(job, where, '', { model: 'sonnet', effort: 'high' }, why, ph), { label: `esc-${ph} ${job.id} (L1 sonnet)`, phase: ph, model: 'sonnet', effort: 'high', schema: ENV })
-  const open = env && /^DONE/.test(String(env.status || '')) ? checkGap(job, env, where.cwd) : ''
+  const open = isDone(env) ? checkGap(job, env, where.cwd) : ''
   return open ? Object.assign({}, env, { status: 'BLOCKED', failure_class: 'check', test_result: open }) : env
 }
 
@@ -957,7 +964,7 @@ async function runChain(job, where, from, steps, ph) {
     if (s.lane === 'l1') env = await claudeL1(job, where, from, s, why, ph)
     else env = await laneImpl({ lane: s.lane, model: s.model, effort: s.effort, job, where, why, tag, ph })
     if (env && env.status !== 'LANE_UNAVAILABLE') {
-      const below = /^DONE/.test(String(env.status || '')) ? ranBelowTier(job.tier, s, env.actual_model) : ''
+      const below = isDone(env) ? ranBelowTier(job.tier, s, env.actual_model) : ''
       if (!below) return env
       incidents.push({ step: `${tag} ${job.id}`, model: s.model, class: 'model_below_tier', note: below })
       say(`${job.id}: ${below}`)
@@ -1149,10 +1156,13 @@ async function mutationMember(round, gs, mode, named, delta, deltaRange) {
   const p = `${memberCtx(round, sha, wt)}
 Mutation probe (member=mutation) in ${wt}, a worktree of your own; the reviewers read the lane ${LANE} meanwhile, so change nothing there. ${probe} ${conc}
 First ${setup}. Run every named test once unmutated: it must pass here. A test that cannot start, times out or finds a port busy is no result, never a kill: repeat it.
-For each mutant: apply exactly that temporary mutation through Bash (python3 or a heredoc), run its named test${PRIV(`${DB}_gate`, wt)} and record killed yes/no; then restore every modified file from the index (every path single-quoted and literal: git -C ${wt} --literal-pathspecs checkout -- '<path>', or git -C ${wt} show ':<path>' > '<path>') and confirm git -C ${wt} status --porcelain is empty before the next mutant. Never commit; leave the worktree in place. Judge survivors by ${SECF} Report ${R}/gate-${U}-r${round}-mutation.md. Return the envelope (member=mutation; mutants[] with brief_named; final_clean yes/no; p1 only per SECTION F).`
+For each mutant: apply exactly that temporary mutation through Bash (python3 or a heredoc), run its named test${PRIV(`${DB}_gate`, wt)} and record killed yes/no; then restore every modified file from the index (every path single-quoted and literal: git -C ${wt} --literal-pathspecs checkout -- '<path>', or git -C ${wt} show ':<path>' > '<path>') and confirm git -C ${wt} status --porcelain is empty before the next mutant. Never commit; leave the worktree in place. Judge survivors by ${SECF} Report ${R}/gate-${U}-r${round}-mutation.md. Return the envelope (member=mutation; status PRESENT when the probe ran to a result, survivors included, ABSENT when it could not (no worktree, no dependencies, no database, a named test that does not pass unmutated), with class: exactly that word, never done, completed or ok; verdict FAIL when p1 has a line, else PASS, and ABSENT when status is ABSENT; mutants[] with brief_named; final_clean yes/no; p1 only per SECTION F).`
   let e = await ask(p, { label, phase: 'Gate', model: 'sonnet', effort: 'high', schema: GATE })
   if (!e) e = { status: 'ABSENT', verdict: 'ABSENT', class: await classify('sonnet', label, 'Gate'), notes: 'the mutation member died; not a probe result' }
-  if (String(e.verdict).toUpperCase() === 'SKIPPED') return Object.assign({}, e, { member: 'mutation' })
+  if (String(e.verdict).toUpperCase() === 'SKIPPED') {
+    if (String(e.status).toUpperCase() === 'PRESENT') return Object.assign({}, e, { member: 'mutation' })
+    e = Object.assign({}, e, { verdict: 'ABSENT' }) // a probe that did not run cannot say there was nothing to probe
+  }
   // A PASS needs the receipt of the unit's named checks in that worktree, clean at the reviewed SHA: it shows that tests can
   // pass there (else every mutant looks killed) and that each mutation was undone. A FAIL stands without one. The same
   // dispatch removes the worktree, whatever became of the probe.
@@ -1198,7 +1208,7 @@ async function fixPass(fixes, tag, findings, ph) {
     else if (hasP1) env = await runChain(job, where, '', [{ lane: 'l1', model: 'claude-opus-5-6', effort: 'high' }, { lane: 'l2', model: 'claude-opus-5-6', effort: 'high' }, { lane: 'l3', model: 'gpt-6.1-sol', effort: 'high' }], ph) // integration owner row
     else env = await claudeImpl(job, where, '', HAIKU, '', ph)
     out[owner] = env
-    if (!env || !/^DONE/.test(String(env.status || ''))) return { stop: { stopped: `fix ${tag} owner ${owner} not DONE${env && env.failure_class ? ` (${env.failure_class}${env.failure_class === 'check' ? `: ${env.test_result}` : ''})` : ''}`, fix: env, failure_class: env && env.failure_class } }
+    if (!isDone(env)) return { stop: { stopped: `fix ${tag} owner ${owner} not DONE${env && env.failure_class ? ` (${env.failure_class}${env.failure_class === 'check' ? `: ${env.test_result}` : ''})` : ''}`, fix: env, failure_class: env && env.failure_class } }
     const gap = checkGap(job, env, LANE) // after any escalation: an unverified fix never counts as DONE
     if (gap) return { stop: { stopped: `fix ${tag} owner ${owner} not verified: ${gap}`, fix: env, failure_class: 'check' } }
     provenHead = env.head
@@ -1768,7 +1778,7 @@ async function runWave(wi) {
   }))
   const built = {}
   placed.forEach((p, i) => { built[p.t.id] = results[i] })
-  const bad = placed.filter((p, i) => !results[i] || !/^DONE/.test(String(results[i].status || ''))).map(p => p.t.id)
+  const bad = placed.filter((p, i) => !isDone(results[i])).map(p => p.t.id)
   if (bad.length) return { stop: { stopped: `wave ${wi + 1} not DONE: ${bad.join(', ')}`, built } }
   if (wtTasks.length) {
     const branches = wtTasks.map(x => ({ task: x, branch: wtInfo[x].branch }))
@@ -1851,9 +1861,11 @@ Return the ids you wrote, one per line (or "none").`
   // ruling R4: the file inventory is evidence; a missing one blocks (never an empty list that suppresses review).
   // It lists /ship's OWN changes: paths that differ from the gated head AND from the upstream side of /ship's base merge
   // (upstream-only files merged in are not /ship's change). Any package.json change is code (no version-only exemption).
-  const flP = `Rote /ship change inventory for ${UNIT}. Write this block verbatim to a temp file with a quoted heredoc, run it with bash (G=${gatedHead} L=${LANE} bash <file>) and copy its output: head = the HEAD line, snap_tree = the SNAP line, files = every FILE line's path ([] when none). An ERROR line, or a non-zero exit: return head "ERROR".
+  const flP = `Rote /ship change inventory for ${UNIT}. Write this block verbatim to a temp file with a quoted heredoc, run it with bash (G=${gatedHead} L=${LANE} bash <file>) and copy its output: head = the SHA on the HEAD line, snap_tree = the SHA on the SNAP line, files = every FILE line's path ([] when none), each without that first word. An ERROR line, or a non-zero exit: return head "ERROR".
 ${INV_SH}`
-  const flr = await ask(flP, { label: 'ship delta files', phase: 'Ship', model: 'haiku', effort: 'low', schema: FILES })
+  const flx = await ask(flP, { label: 'ship delta files', phase: 'Ship', model: 'haiku', effort: 'low', schema: FILES })
+  // a relay may copy the line whole: exactly its own label comes off, and what is left must still be a SHA
+  const flr = flx && { ...flx, head: String(flx.head || '').replace(/^HEAD /, ''), snap_tree: String(flx.snap_tree || '').replace(/^SNAP /, '') }
   const fl = flr && SHA_RE.test(String(flr.head || '')) && Array.isArray(flr.files) && /^[0-9a-f]{40}([0-9a-f]{24})?$/.test(String(flr.snap_tree || '')) ? flr : null
   if (!fl) return finish({ stopped: 'BLOCKED: /ship delta file inventory unreadable; a packet needs positive evidence of what /ship changed', final: cons, failure_class: 'error' })
   const flb = badPaths(fl, ['files'], '/ship delta inventory')

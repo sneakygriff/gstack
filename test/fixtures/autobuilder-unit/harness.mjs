@@ -127,19 +127,41 @@ const STILL_FULL = (briefsAt, asked, o = {}) => ({ args: { briefsAt }, ...o, exp
 const SHORT_THEN_FULL = change => ({ args: { briefsAt: BRIEFS_AT }, override(L) { if (/^refresh .*\(short\)/.test(L)) return { ...T_A({ name: 'stale', command: 'bun test stale' }), ...change } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'short,full' && !/bun test stale/.test(intPrompt(c)) })
 const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
+// What the workflow runtime does with opts.schema: an answer that breaks it never reaches the script, the model answers
+// again. An override returns ANSWERS(first, second, ...) to give the model's answers in that order; null = none was valid.
+const ANSWERS = (...answers) => ({ __answers: answers })
+function fits(v, s) {
+  if (s.enum && !s.enum.includes(v)) return false
+  if (s.type === 'array') return Array.isArray(v) && v.every(x => !s.items || fits(x, s.items))
+  if (s.type === 'object') return !!v && typeof v === 'object' && !Array.isArray(v) && (s.required || []).every(k => k in v) && Object.keys(s.properties || {}).every(k => !(k in v) || fits(v[k], s.properties[k]))
+  if (s.type === 'integer') return Number.isInteger(v)
+  return !s.type || typeof v === s.type
+}
+const checksAsked = p => [{ name: 'typecheck', command: 'bun run typecheck' }, ...JSON.parse((p.match(/Named checks: (\[.*?\])\./) || [])[1] || '[]')].map(n => ({ ...n, exit_code: 0 }))
+const MUT = o => ({ member: 'mutation', status: 'PRESENT', verdict: 'PASS', ...o })
+// an r1 mutation envelope that is no result: the gate must stop as DEGRADED, with the check ABSENT
+const MUT_STOPS = env => ({ override(L) { if (L === 'r1 mutation') return env }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && !r.publish && r.final.verdict === 'DEGRADED' && r.final.members_present.mutation === 'ABSENT' && !has(c, /ship prepare/) })
+const GATE_WORDS = { status: 'ABSENT,INVALID,PRESENT', verdict: 'ABSENT,FAIL,INVALID,PASS,SKIPPED' }
+const wordsOf = (c, re, k) => ((((c.find(x => re.test(x.label)) || {}).schema || {}).properties || {})[k] || {}).enum
+const gateWords = (c, re) => Object.keys(GATE_WORDS).every(k => [...(wordsOf(c, re, k) || [])].sort().join() === GATE_WORDS[k])
+const SHIP_FILES = o => L => (L === 'ship delta files' ? { head: SHA('f'), files: ['CHANGELOG.md', 'VERSION'], snap_tree: SHA('e'), ...o } : undefined)
+const NO_INVENTORY = o => ({ override: SHIP_FILES(o), expect: noPacket(/delta file inventory unreadable/) })
+const STATE_SAYS = text => L => (/^state: Ship/.test(L) ? text : undefined)
+const STATE_REFUSED = text => ({ override: STATE_SAYS(text), expect: (r, c) => r.status === 'BLOCKED' && /state\.json write failed/.test(r.stopped) && !has(c, /ship prepare/) })
 function makeAgent(sc, calls, ctx) {
   const st = { headN: 1, gated: '', fixed: false }
   const head = () => SHA(String(st.headN % 10))
   return async (prompt, opts = {}) => {
     const L = opts.label || ''
-    calls.push({ label: L, model: opts.model, effort: opts.effort, required: (opts.schema && opts.schema.required) || [], prompt })
+    calls.push({ label: L, model: opts.model, effort: opts.effort, required: (opts.schema && opts.schema.required) || [], schema: opts.schema, prompt })
     if (typeof prompt !== 'string' || /undefined|\[object Object\]/.test(prompt)) throw new Error(`prompt leak in: ${L}`)
     // sc.needs(label) = the label that must have STARTED before this call may return: only calls in flight together pass
     const want = sc.needs && sc.needs(L)
     for (let i = 0; want && !calls.some(c => want.test(c.label)); i++) { if (i > 200) throw new Error(`${L} waited in vain for ${want}`); await new Promise(f => setTimeout(f, 0)) }
     const o = sc.override && sc.override(L, opts, prompt, calls, st)
     let r = o !== undefined ? o : base(L, prompt, opts)
-    if (/^(fix|(esc|spill)-(?!Build))/.test(L) && r && /^DONE/.test(r.status) && !('receipt' in r)) { // a fix commits, then proves the new head
+    if (r && r.__answers) r = r.__answers.find(a => !opts.schema || fits(a, opts.schema)) || null
+    if (/^(fix|(esc|spill)-(?!Build))/.test(L) && r && /^DONE/i.test(r.status) && !('receipt' in r)) { // a fix commits, then proves the new head
       if (!st.fixed) { st.fixed = true; st.headN++ }
       r = { ...r, head: head(), receipt: receiptOf(L, prompt, head(), sc) }
     }
@@ -1297,6 +1319,43 @@ const scenarios = {
   suiteLateGateDead: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (/r1 consolidate/.test(L)) return CONS_P1; if (/^full suite/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && /full-suite run failed/.test(r.stopped) && !has(c, /\/ship prepare/) },
   suiteNeverTwice: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 0 },
   suiteBadPath: { suite: { suite_failing: ['../x.test.ts'] }, exit: codes({ 'full suite': 1 }), expect: r => /^integration RED: invalid_path:failing_files/.test(r.stopped) },
+  // ---- loosely worded agent results (audit 2026-12-24): the schema makes the agent say it again in the script's words ----
+  mutationCompleted: { // 14 of 18 finished probes said done / completed / ok: a DEGRADED gate with nothing wrong
+    override(L) { if (L === 'r1 mutation') return ANSWERS(MUT({ status: 'completed' }), MUT()) },
+    expect: (r) => r.status === 'READY_TO_PUBLISH' && r.publish.verdict === 'CLEAN' && r.publish.members.mutation === 'PASS',
+  },
+  mutationVerdictWords: { override(L) { if (L === 'r1 mutation') return ANSWERS(MUT({ verdict: 'all killed' }), MUT()) }, expect: (r) => r.status === 'READY_TO_PUBLISH' && r.publish.members.mutation === 'PASS' },
+  mutationPromptStatesStatus: { expect: (r, c) => /status PRESENT when the probe ran to a result[^.]*, ABSENT when it could not/.test(promptOf(c, /^r1 mutation$/)) && /never done, completed or ok/.test(promptOf(c, /^r1 mutation$/)) },
+  gateWordsAllMembers: { // every dispatch on the GATE schema: seat C (L1 and L2), seat X, docker, mutation
+    override(L) { if (/^r1 seat C(?! \(L2)/.test(L)) return null },
+    expect: (r, c) => [/^r1 seat C$/, /^r1 seat C \(L2/, /^r1 seat X/, /^r1 docker$/, /^r1 mutation$/].every(re => gateWords(c, re)),
+  },
+  // fail closed: whatever reaches the script without the word PRESENT is no result (no word is ever read as a synonym)
+  mutationCompletedUnchecked: MUT_STOPS(MUT({ status: 'completed' })),
+  mutationStatusMissing: MUT_STOPS({ member: 'mutation', verdict: 'PASS' }),
+  mutationAbsent: MUT_STOPS(MUT({ status: 'ABSENT', verdict: 'ABSENT' })),
+  mutationAbsentSaysPass: MUT_STOPS(MUT({ status: 'ABSENT' })),
+  mutationInvalid: MUT_STOPS(MUT({ status: 'INVALID', verdict: 'INVALID' })),
+  mutationAbsentSaysSkipped: MUT_STOPS(MUT({ status: 'ABSENT', verdict: 'SKIPPED' })), // SKIPPED = nothing to probe, only from a probe that ran
+  dockerAbsentSaysPass: { override(L) { if (L === 'r1 docker') return { member: 'docker', status: 'ABSENT', verdict: 'PASS' } }, expect: (r) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.docker === 'ABSENT' },
+  buildDoneLowercase: { override(L, o, p) { if (/^build T-A/.test(L)) return { status: 'done', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-/) },
+  buildStatusFixed: { // a word that is not in the contract: the agent says it again
+    override(L, o, p) { if (/^build T-A/.test(L)) return ANSWERS({ status: 'fixed', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) }, { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) }) },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-/),
+  },
+  buildNotDone: { override(L, o, p) { if (/^build T-A/.test(L)) return { status: 'not done', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) } }, expect: (r, c) => has(c, /^esc-Build T-A/) },
+  buildLaneWordOnlyForWrappers: { expect: (r, c) => wordsOf(c, /^build T-B \(l3/, 'status').includes('LANE_UNAVAILABLE') && !wordsOf(c, /^build T-A/, 'status').includes('LANE_UNAVAILABLE') && ['DONE', 'DONE_WITH_CONCERNS', 'NEEDS_CONTEXT', 'BLOCKED'].every(w => wordsOf(c, /^build T-A/, 'status').includes(w)) },
+  fixDoneLowercase: { args: PATCH, override(L) { if (/^fix-patch/.test(L)) return { status: 'done', head: '', test_result: 'pass' } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-/) },
+  shipFilesLabelled: { override: SHIP_FILES({ head: `HEAD ${SHA('f')}`, snap_tree: `SNAP ${SHA('e')}` }), expect: (r) => r.status === 'READY_TO_PUBLISH' && r.publish.head === SHA('f') },
+  shipFilesOtherLabel: NO_INVENTORY({ head: `COMMIT ${SHA('f')}` }),
+  shipFilesSwappedLabels: NO_INVENTORY({ head: `SNAP ${SHA('f')}`, snap_tree: `HEAD ${SHA('e')}` }),
+  shipFilesLabelledError: NO_INVENTORY({ head: 'HEAD ERROR' }),
+  shipFilesTrailingText: NO_INVENTORY({ snap_tree: `SNAP ${SHA('e')} (clean)` }),
+  stateFencedOk: { override: STATE_SAYS('```\nok\n```'), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && has(c, /^state: Ship/) && !has(c, /^state: .*\(retry\)/) },
+  stateFencedFailed: STATE_REFUSED('```\nFAILED: state operation failed\n```'),
+  stateFencedOkThenFailed: STATE_REFUSED('```\nok\nFAILED: state operation failed\n```'),
+  stateProseOk: STATE_REFUSED('BLOCKED: the state command ran and exited 0 with stdout `ok`.'), // a real relay answer
+  stateFencedOkThenProse: STATE_REFUSED('```\nok\n```\nThen it exited 1.'),
   waveBaseStateFail: { override(L) { if (/^state: Build wave 1/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^build/) },
 }
 
