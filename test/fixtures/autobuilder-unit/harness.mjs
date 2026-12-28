@@ -117,18 +117,51 @@ const HIDES = /anything else can hide a failure/
 const PLACED = (command, args, want) => ({ args, override: REFRESHED({ name: 'odd', command }), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^integrate/, /T-A: odd$/).command === want })
 const FIXCMD = (command, o = {}) => ({ args: { ...PATCH, extraFixes: [{ owner: 'T-A', item: 'CI fix', checks: [{ name: 'race', command }] }] }, ...o })
 const CONS_FIX = (...fixes) => ({ verdict: 'FAIL', members_present: {}, p1: ['x'], fixes, deferred_p2: [], members: 'x' })
+const MUT_UNPROVEN = (answer, why) => ({ override(L) { if (/^r1 mutation worktree/.test(L) && answer) return answer() }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && r.final.members_present.mutation === 'ABSENT' && why.test(promptOf(c, /^r1 consolidate/)) })
+// the refresh is short only when the briefs' recorded base is BASE and a receipt shows each brief's recorded blob id
+const BRIEFS_AT = { base: SHA('0'), blobs: { 'T-A': SHA('7'), 'T-B': SHA('8') } }
+const isShort = p => /do not verify their paths, symbols or facts again/.test(p) && !/verify every path/.test(p)
+const isFull = p => /verify every path, anchor, symbol/.test(p) && !/do not verify their paths/.test(p)
+const refreshes = c => c.filter(x => /^refresh/.test(x.label)).map(x => (isShort(x.prompt) ? 'short' : isFull(x.prompt) ? 'full' : '?')).join()
+const STILL_FULL = (briefsAt, asked, o = {}) => ({ args: { briefsAt }, ...o, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'full' && has(c, /^briefs unchanged/) === asked })
+const SHORT_THEN_FULL = change => ({ args: { briefsAt: BRIEFS_AT }, override(L) { if (/^refresh .*\(short\)/.test(L)) return { ...T_A({ name: 'stale', command: 'bun test stale' }), ...change } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'short,full' && !/bun test stale/.test(intPrompt(c)) })
 const beforeIntegrate = c => c.filter(x => /^(build|esc-Build|spill-Build|merge wave)/.test(x.label))
 const intPrompt = c => c.find(x => /^integrate/.test(x.label)).prompt
+// What the workflow runtime does with opts.schema: an answer that breaks it never reaches the script, the model answers
+// again. An override returns ANSWERS(first, second, ...) to give the model's answers in that order; null = none was valid.
+const ANSWERS = (...answers) => ({ __answers: answers })
+function fits(v, s) {
+  if (s.enum && !s.enum.includes(v)) return false
+  if (s.type === 'array') return Array.isArray(v) && v.every(x => !s.items || fits(x, s.items))
+  if (s.type === 'object') return !!v && typeof v === 'object' && !Array.isArray(v) && (s.required || []).every(k => k in v) && Object.keys(s.properties || {}).every(k => !(k in v) || fits(v[k], s.properties[k]))
+  if (s.type === 'integer') return Number.isInteger(v)
+  return !s.type || typeof v === s.type
+}
+const checksAsked = p => [{ name: 'typecheck', command: 'bun run typecheck' }, ...JSON.parse((p.match(/Named checks: (\[.*?\])\./) || [])[1] || '[]')].map(n => ({ ...n, exit_code: 0 }))
+const MUT = o => ({ member: 'mutation', status: 'PRESENT', verdict: 'PASS', ...o })
+// an r1 mutation envelope that is no result: the gate must stop as DEGRADED, with the check ABSENT
+const MUT_STOPS = env => ({ override(L) { if (L === 'r1 mutation') return env }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && !r.publish && r.final.verdict === 'DEGRADED' && r.final.members_present.mutation === 'ABSENT' && !has(c, /ship prepare/) })
+const GATE_WORDS = { status: 'ABSENT,INVALID,PRESENT', verdict: 'ABSENT,FAIL,INVALID,PASS' }
+const wordsOf = (c, re, k) => ((((c.find(x => re.test(x.label)) || {}).schema || {}).properties || {})[k] || {}).enum
+const gateWords = (c, re) => Object.keys(GATE_WORDS).every(k => [...(wordsOf(c, re, k) || [])].sort().join() === GATE_WORDS[k])
+const SHIP_FILES = o => L => (L === 'ship delta files' ? { head: SHA('f'), files: ['CHANGELOG.md', 'VERSION'], snap_tree: SHA('e'), ...o } : undefined)
+const NO_INVENTORY = o => ({ override: SHIP_FILES(o), expect: noPacket(/delta file inventory unreadable/) })
+const STATE_SAYS = text => L => (/^state: Ship/.test(L) ? text : undefined)
+const STATE_REFUSED = text => ({ override: STATE_SAYS(text), expect: (r, c) => r.status === 'BLOCKED' && /state\.json write failed/.test(r.stopped) && !has(c, /ship prepare/) })
 function makeAgent(sc, calls, ctx) {
   const st = { headN: 1, gated: '', fixed: false }
   const head = () => SHA(String(st.headN % 10))
   return async (prompt, opts = {}) => {
     const L = opts.label || ''
-    calls.push({ label: L, model: opts.model, effort: opts.effort, required: (opts.schema && opts.schema.required) || [], prompt })
+    calls.push({ label: L, model: opts.model, effort: opts.effort, required: (opts.schema && opts.schema.required) || [], schema: opts.schema, prompt })
     if (typeof prompt !== 'string' || /undefined|\[object Object\]/.test(prompt)) throw new Error(`prompt leak in: ${L}`)
+    // sc.needs(label) = the label that must have STARTED before this call may return: only calls in flight together pass
+    const want = sc.needs && sc.needs(L)
+    for (let i = 0; want && !calls.some(c => want.test(c.label)); i++) { if (i > 200) throw new Error(`${L} waited in vain for ${want}`); await new Promise(f => setTimeout(f, 0)) }
     const o = sc.override && sc.override(L, opts, prompt, calls, st)
     let r = o !== undefined ? o : base(L, prompt, opts)
-    if (/^(fix|(esc|spill)-(?!Build))/.test(L) && r && /^DONE/.test(r.status) && !('receipt' in r)) { // a fix commits, then proves the new head
+    if (r && r.__answers) r = r.__answers.find(a => !opts.schema || fits(a, opts.schema)) || null
+    if (/^(fix|(esc|spill)-(?!Build))/.test(L) && r && /^DONE/i.test(r.status) && !('receipt' in r)) { // a fix commits, then proves the new head
       if (!st.fixed) { st.fixed = true; st.headN++ }
       r = { ...r, head: head(), receipt: receiptOf(L, prompt, head(), sc) }
     }
@@ -144,6 +177,7 @@ function makeAgent(sc, calls, ctx) {
     if (L.startsWith('probe ')) return 'OK'
     if (L.startsWith('state:')) return 'ok'
     if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', project: PROJECT, tasks: [{ id: 'T-A', named_checks: [{ name: 'typecheck', command: 'bun run typecheck' }, { name: 'unit', command: 'bun test a' }], mutation_targets: ['m1'] }, { id: 'T-B', named_checks: [], mutation_targets: [] }] }
+    if (/^briefs unchanged /.test(L)) return { receipt: receiptOf(L, prompt, SHA('0'), sc) }
     if (/^project checks /.test(L)) return PROJECT
     if (/^wave \d+ base/.test(L)) return { head: SHA('a'), worktrees: (sc.wt || ['T-B']).map(id => ({ task: `u1-${id}`, path: `/run/wt/u1-${id}`, branch: `ab/run/u1-${id}`, base_sha: SHA('a') })) }
     if (/^wave \d+ meter/.test(L)) return { prod_loc: sc.waveProd || 100, test_loc: 10 }
@@ -158,6 +192,7 @@ function makeAgent(sc, calls, ctx) {
     if (/seat C/.test(L)) return SEATC_OK
     if (/seat X/.test(L)) return SEATX_OK
     if (/docker/.test(L)) return { member: 'docker', status: 'PRESENT', verdict: 'PASS' }
+    if (/mutation worktree/.test(L)) return { receipt: receiptOf(L, prompt, (prompt.match(/--base ([0-9a-f]{40})/) || [])[1], sc) }
     if (/mutation/.test(L)) return { member: 'mutation', status: 'PRESENT', verdict: 'PASS' }
     if (/consolidate/.test(L)) return CONS_CLEAN
     if (/delta head/.test(L)) { st.fixed = false; st.gated = head(); return { head: head(), files: ['src/a.ts'] } }
@@ -857,6 +892,15 @@ const scenarios = {
   sensitiveCamelCase: { args: { flow: 'LITE', waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], files: ['src/sessionStore.ts'], expect: (r) => r.flow === 'FULL' },
   sensitiveOAuthCamel: { args: { flow: 'LITE', waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], files: ['src/components/OAuthButton.tsx'], expect: (r) => r.flow === 'FULL' },
   sensitiveStripe: { args: PATCH, patchFiles: ['lib/stripeClient.ts'], expect: (r) => r.escalate === 'FULL' },
+  // the narrowed defaults: an admin folder, a UI component or a test file alone keeps LITE / PATCH; the real thing does not
+  adminUiAndTestsStayLite: { args: LITE1, wt: [], files: ['app/admin/day/day-board.tsx', 'app/admin/day/day-drag.ts', 'src/auth/session.test.ts', 'app/api/orders/route.test.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' && !(r.flow_upgrades || []).length },
+  adminUiPatchDoesNotEscalate: { args: PATCH, patchFiles: ['app/admin/day/day-board.tsx'], expect: (r) => r.status === 'READY_TO_PUBLISH' && !r.escalate },
+  pricingLogicSensitive: { args: LITE1, wt: [], files: ['app/admin/day/day-board.tsx', 'lib/admin/pricing.ts'], expect: (r) => r.flow === 'FULL' && r.flow_upgrades[0].why === 'sensitive path(s) lib/admin/pricing.ts' },
+  pricingOutsideAdminStaysLite: { args: LITE1, wt: [], files: ['lib/pricing.ts', 'lib/invoices/send.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' },
+  adminGuardSensitive: { args: PATCH, patchFiles: ['lib/admin/page-gates.ts'], expect: (r) => r.escalate === 'FULL' },
+  tokenPathTestFileStillSensitive: { args: PATCH, patchFiles: [`src/${TOK}.test.ts`], secrets: [TOK], expect: (r) => r.escalate === 'FULL' },
+  sensitiveGlobsReplaceDefaults: { args: Object.assign({}, LITE1, { sensitiveGlobs: ['**/secret-sauce/**'] }), wt: [], files: ['lib/pricing.ts', 'src/auth/session.ts'], expect: (r) => r.status === 'READY_TO_PUBLISH' && r.flow === 'LITE' },
+  sensitiveGlobsMayNameTests: { args: Object.assign({}, LITE1, { sensitiveGlobs: ['**/secret-sauce/**'] }), wt: [], files: ['src/secret-sauce/x.test.ts'], expect: (r) => r.flow === 'FULL' },
   sensitiveGlobsArg: { args: { flow: 'LITE', sensitiveGlobs: ['**/secret-sauce/**'], waves: [[{ id: 'T-A', impl: 'claude', model: 'haiku', tier: 'T1' }]] }, wt: [], files: ['src/secret-sauce/x.ts'], expect: (r) => r.flow === 'FULL' },
 
   // ---- routing (Astra U:723, U:165; Fable F15) ----
@@ -1011,6 +1055,78 @@ const scenarios = {
         && /Integrate already ran the concurrency suites/.test(promptOf(c, /^r1 mutation/)) && /5x only when a file/.test(promptOf(c, /^r2 mutation/))
     },
   },
+  refreshShort: {
+    args: { briefsAt: BRIEFS_AT },
+    expect: (r, c) => {
+      const e = promptOf(c, /^briefs unchanged/), p = promptOf(c, /^refresh/)
+      return r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'short' && cwdOf(e) === '/lane' && c.find(x => /^refresh/.test(x.label)).effort === 'medium'
+        && JSON.stringify(specOf(e).map(x => x.command)) === JSON.stringify([`test "$(git hash-object --no-filters /b/T-A.md)" = ${SHA('7')}`, `test "$(git hash-object --no-filters /b/T-B.md)" = ${SHA('8')}`])
+        && [/list its NAMED CHECKS/, /runs from t/, /project: /, /mutation targets/, /file-disjoint/, /Baseline at 0{40}: GREEN when/, /-brief-refresh\.md/, /do not edit them/, /Check that the briefs agree/].every(x => x.test(p))
+        && entryOf(c, /^integrate/, /T-A: unit$/).command === 'bun test a'
+    },
+  },
+  refreshNoRecord: { expect: (r, c) => refreshes(c) === 'full' && !has(c, /^briefs unchanged/) && c.find(x => /^refresh/.test(x.label)).effort === 'high' },
+  refreshOtherBase: STILL_FULL({ ...BRIEFS_AT, base: SHA('9') }, false),
+  refreshShortBase: STILL_FULL({ ...BRIEFS_AT, base: '0000000' }, false),
+  refreshNoBase: STILL_FULL({ blobs: BRIEFS_AT.blobs }, false),
+  refreshBriefNotRecorded: STILL_FULL({ base: SHA('0'), blobs: { 'T-A': SHA('7') } }, false),
+  refreshBadBlob: STILL_FULL({ base: SHA('0'), blobs: { ...BRIEFS_AT.blobs, 'T-B': 'x; true' } }, false),
+  refreshRecordIsText: STILL_FULL('unchanged', false),
+  refreshBriefChanged: STILL_FULL(BRIEFS_AT, true, { exit: (id, L) => (/^briefs/.test(L) && /T-B/.test(id) ? 1 : 0) }),
+  refreshLaneElsewhere: STILL_FULL(BRIEFS_AT, true, { damage: (L, r) => (/^briefs/.test(L) ? { ...r, head_before: SHA('4'), head_after: SHA('4') } : undefined) }),
+  refreshProofPartial: STILL_FULL(BRIEFS_AT, true, { damage: (L, r) => (/^briefs/.test(L) ? { ...r, entries: r.entries.slice(0, 1) } : undefined) }),
+  refreshProofDead: STILL_FULL(BRIEFS_AT, true, { override(L) { if (/^briefs unchanged/.test(L)) return null } }),
+  // any doubt the short refresh reports is settled by the full one, not by stopping the unit
+  refreshShortBlocked: SHORT_THEN_FULL({ status: 'BLOCKED' }),
+  refreshShortNotDisjoint: SHORT_THEN_FULL({ disjoint: false }),
+  refreshShortNoDisjoint: SHORT_THEN_FULL({ disjoint: undefined }),
+  refreshShortBaseline: SHORT_THEN_FULL({ baseline: 'UNKNOWN' }),
+  refreshShortIssue: SHORT_THEN_FULL({ open_issues: ['a path in T-A is gone'] }),
+  refreshShortBadCheck: SHORT_THEN_FULL({ project: { ...PROJECT, test_file_command: 'bun test' } }),
+  refreshShortTaskMissing: { args: { briefsAt: BRIEFS_AT }, override(L) { if (/^refresh .*\(short\)/.test(L)) return { ...T_A(), tasks: [] } }, expect: (r, c) => refreshes(c) === 'short,full' },
+  refreshShortLeavesNothing: { // a task the full refresh does not list keeps no check of the rejected short one
+    args: { briefsAt: BRIEFS_AT }, override(L) { if (/^refresh/.test(L)) { const t = T_A(), short = /short/.test(L); t.tasks = short ? [t.tasks[0], { id: 'T-B', named_checks: [{ name: 'stale', command: 'bun test stale' }] }] : [t.tasks[0]]; return { ...t, ...(short ? { status: 'BLOCKED' } : {}) } } },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && refreshes(c) === 'short,full' && !/bun test stale/.test(intPrompt(c)),
+  },
+  refreshFullStillStops: { args: { briefsAt: BRIEFS_AT }, override(L) { if (L.startsWith('refresh')) return { ...T_A(), baseline: 'RED' } }, expect: (r, c) => r.status === 'STOPPED' && /baseline RED/.test(r.stopped) && refreshes(c) === 'short,full' },
+  refreshPrebuilt: { args: { prebuilt: 'yes', waves: [], briefsAt: BRIEFS_AT }, wt: [], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^briefs unchanged|^refresh/) },
+  // the mutation probe: a worktree and a database of its own, in flight with the reviewers, never in the lane
+  mutationOwnWorktree: {
+    args: DB_ARGS, needs: L => (L === 'r1 mutation' ? /^r1 seat C/ : /^r1 seat C/.test(L) ? /^r1 mutation$/ : null),
+    expect: (r, c) => {
+      const p = promptOf(c, /^r1 mutation$/), w = promptOf(c, /^r1 mutation worktree/), wt = '/run/wt/mut-r1-u1'
+      return r.status === 'READY_TO_PUBLISH' && r.final.verdict === 'CLEAN' && p.includes(`worktree add --run-dir /run --task mut-r1-u1 --base ${SHA('2')} --detach --repo /repo`) && p.includes(`/tools/privtest.sh ab_u1_gate ${wt} `)
+        && p.includes(`git -C ${wt} --literal-pathspecs checkout`) && p.includes(`Worktree ${wt} (detached) at ${SHA('2')}`) && !/(?:in|Worktree|git -C) \/lane\b/.test(p.replace(/resolve ids locally with .*?; refer/g, ''))
+        && cwdOf(w) === wt && specOf(w).map(e => e.command).join() === 'bun run typecheck,bun test a' && w.indexOf('SPEC [') < w.indexOf('worktree rm --run-dir /run --task mut-r1-u1 --force')
+        && w.includes(`If ${wt} does not exist`) && [p, w].every(x => /install the project's dependencies there without changing a tracked file/.test(x))
+        && c.findIndex(x => x.label === 'r1 mutation') < c.findIndex(x => /^r1 seat X/.test(x.label)) /* a gateAttempt resume re-runs what comes after Seat X */ && !c.some(x => x.label !== 'r1 mutation' && !/^r1 mutation worktree/.test(x.label) && x.prompt.includes('mut-r1-u1'))
+    },
+  },
+  // dead: ABSENT as before, never a pass; the worktree still goes, and nothing is proven for it
+  mutationDead: { override(L) { if (L === 'r1 mutation') return null }, expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && /DEGRADED/.test(r.stopped) && r.final.members_present.mutation === 'ABSENT' && /worktree rm/.test(promptOf(c, /^r1 mutation worktree/)) && !specOf(promptOf(c, /^r1 mutation worktree/)) && /died; not a probe result/.test(promptOf(c, /^r1 consolidate/)) },
+  // a PASS counts only with the receipt of the named checks in that worktree: else "killed" may mean "could not start"
+  mutationNoReceipt: MUT_UNPROVEN(() => null, /no receipt|did not answer|error/),
+  mutationChecksFailThere: { ...MUT_UNPROVEN(undefined, /failed check\(s\): 2 unit/), exit: (id, L) => (/mutation worktree/.test(L) && /unit/.test(id) ? 1 : 0) },
+  mutationLeftDirty: { ...MUT_UNPROVEN(undefined, /tree was not clean/), damage: (L, r) => (/mutation worktree/.test(L) ? { ...r, clean_before: false } : undefined) },
+  mutationProvenInLane: { ...MUT_UNPROVEN(undefined, /another worktree/), damage: (L, r) => (/mutation worktree/.test(L) ? { ...r, cwd: '/lane' } : undefined) },
+  mutationProvenElsewhere: { ...MUT_UNPROVEN(undefined, /not about the head/), damage: (L, r) => (/mutation worktree/.test(L) ? { ...r, head_before: SHA('0'), head_after: SHA('0') } : undefined) },
+  // a survivor is never weakened into ABSENT by a missing receipt; its worktree goes too
+  mutationSurvivorKept: {
+    override(L) { if (L === 'r1 mutation') return { member: 'mutation', status: 'PRESENT', verdict: 'FAIL', p1: ['m1 survived'], mutants: [{ name: 'm1', killed: false, brief_named: true }] }; if (/^r1 mutation worktree/.test(L)) return null; if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'kill m1', severity: 'P1', mutants: ['m1'], checks: [{ name: 'unit', command: 'bun test a' }] }) },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /"verdict":"FAIL"/.test(promptOf(c, /^r1 consolidate/)) && has(c, /^fix-r1/) && /mut-r2-u1/.test(promptOf(c, /^r2 mutation$/)) && /worktree rm .*mut-r1-u1/.test(promptOf(c, /^r1 mutation worktree/)) && !specOf(promptOf(c, /^r1 mutation worktree/)),
+  },
+  mutationDeadOwedInFull: { // round 1's full probe died: round 2 owes the full one, not a scoped one
+    override(L) { if (L === 'r1 mutation') return null; if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: ['m1'], checks: [{ name: 'unit', command: 'bun test a' }] }) },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /Round probe per SECTION F/.test(promptOf(c, /^r2 mutation$/)),
+  },
+  mutationScopedEmpty: { // nothing to probe: no worktree is made, so none is removed
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: [], checks: [{ name: 'unit', command: 'bun test a' }] }); if (L === 'r2 mutation') return { member: 'mutation', status: 'PRESENT', verdict: 'SKIPPED' } },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && /empty, return status PRESENT, verdict SKIPPED, and create nothing/.test(promptOf(c, /^r2 mutation$/)) && !/"mutation"/.test(promptOf(c, /^r2 consolidate/).split('Carried members')[0]) && wordsOf(c, /^r2 mutation$/, 'verdict').includes('SKIPPED') && !has(c, /^r2 mutation worktree/),
+  },
+  mutationStopsWithSeatX: { args: { gateClass: 'critical' }, override(L) { if (/seat X/.test(L)) return { member: 'seat_x', status: 'ABSENT', verdict: 'ABSENT', class: 'quota', reset_at: 'x' } }, expect: (r, c) => r.status === 'BLOCKED' && /critical gate requires/.test(r.stopped) && /worktree rm/.test(promptOf(c, /^r1 mutation worktree/)) },
+  mutationPrebuiltProof: { args: { prebuilt: 'yes', waves: [] }, wt: [], expect: (r, c) => r.status === 'READY_TO_PUBLISH' && specOf(promptOf(c, /^r1 mutation worktree/)).map(e => e.command).join() === 'bun run typecheck,bun run lint' },
+  // a check command copied from the probe's report names its worktree: placed like any other checkout
+  mutationPathInFixCheck: { override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: ['m1'], checks: [{ name: 'cfg', command: 'bun test --cwd /run/wt/mut-r1-u1 a' }] }) }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && entryOf(c, /^fix-r1/, /cfg$/).command === 'bun test --cwd /lane a' },
   concurrencyOneRepeatFails: RED({ override: REFRESHED({ name: 'race', command: 'bun test race', concurrency: true }), exit: id => (/race \(repeat 4\)/.test(id) ? 1 : 0), why: /race \(repeat 4\)/ }),
   // ---- who ran a check: coder and wrapper while building; everything after that is proven by a receipt ----
   checksSplitBuild: {
@@ -1203,6 +1319,54 @@ const scenarios = {
   suiteLateGateDead: { args: LITE1, wt: [], prod: 100, files: ['src/x.ts'], override(L) { if (/r1 consolidate/.test(L)) return CONS_P1; if (/^full suite/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && /full-suite run failed/.test(r.stopped) && !has(c, /\/ship prepare/) },
   suiteNeverTwice: { override(L) { if (/r1 consolidate/.test(L)) return CONS_P1 }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && r.flow === 'FULL' && late(c).length === 0 },
   suiteBadPath: { suite: { suite_failing: ['../x.test.ts'] }, exit: codes({ 'full suite': 1 }), expect: r => /^integration RED: invalid_path:failing_files/.test(r.stopped) },
+  // ---- loosely worded agent results (audit 2026-12-24): the schema makes the agent say it again in the script's words ----
+  mutationCompleted: { // 14 of 18 finished probes said done / completed / ok: a DEGRADED gate with nothing wrong
+    override(L) { if (L === 'r1 mutation') return ANSWERS(MUT({ status: 'completed' }), MUT()) },
+    expect: (r) => r.status === 'READY_TO_PUBLISH' && r.publish.verdict === 'CLEAN' && r.publish.members.mutation === 'PASS',
+  },
+  mutationVerdictWords: { override(L) { if (L === 'r1 mutation') return ANSWERS(MUT({ verdict: 'all killed' }), MUT()) }, expect: (r) => r.status === 'READY_TO_PUBLISH' && r.publish.members.mutation === 'PASS' },
+  mutationPromptStatesStatus: { expect: (r, c) => /status PRESENT when the probe ran to a result[^.]*, ABSENT when it could not/.test(promptOf(c, /^r1 mutation$/)) && /never done, completed or ok/.test(promptOf(c, /^r1 mutation$/)) },
+  gateWordsAllMembers: { // every dispatch on the GATE schema: seat C (L1 and L2), seat X, docker, mutation
+    override(L) { if (/^r1 seat C(?! \(L2)/.test(L)) return null },
+    expect: (r, c) => [/^r1 seat C$/, /^r1 seat C \(L2/, /^r1 seat X/, /^r1 docker$/, /^r1 mutation$/].every(re => gateWords(c, re)),
+  },
+  // fail closed: whatever reaches the script without the word PRESENT is no result (no word is ever read as a synonym)
+  mutationCompletedUnchecked: MUT_STOPS(MUT({ status: 'completed' })),
+  mutationStatusMissing: MUT_STOPS({ member: 'mutation', verdict: 'PASS' }),
+  mutationAbsent: MUT_STOPS(MUT({ status: 'ABSENT', verdict: 'ABSENT' })),
+  mutationAbsentSaysPass: MUT_STOPS(MUT({ status: 'ABSENT' })),
+  mutationInvalid: MUT_STOPS(MUT({ status: 'INVALID', verdict: 'INVALID' })),
+  mutationAbsentSaysSkipped: MUT_STOPS(MUT({ status: 'ABSENT', verdict: 'SKIPPED' })), // SKIPPED = nothing to probe, only from a probe that ran
+  // SKIPPED = an empty scoped set, and only a scoped probe with no fix-named mutant can have one
+  mutationFullSaysSkipped: MUT_STOPS(MUT({ verdict: 'SKIPPED' })),
+  mutationNamedSaysSkipped: {
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: ['m1'], checks: [{ name: 'unit', command: 'bun test a' }] }); if (L === 'r2 mutation') return MUT({ verdict: 'SKIPPED' }) },
+    expect: (r, c) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.mutation === 'ABSENT' && !wordsOf(c, /^r2 mutation$/, 'verdict').includes('SKIPPED') && !/verdict SKIPPED/.test(promptOf(c, /^r2 mutation$/)),
+  },
+  mutationEmptyButAbsent: { // even where SKIPPED is allowed it needs a probe that ran
+    override(L) { if (/r1 consolidate/.test(L)) return CONS_FIX({ owner: 'T-A', item: 'x', severity: 'P1', mutants: [], checks: [{ name: 'unit', command: 'bun test a' }] }); if (L === 'r2 mutation') return MUT({ status: 'ABSENT', verdict: 'SKIPPED' }) },
+    expect: (r) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.mutation === 'ABSENT',
+  },
+  dockerSaysSkipped: { override(L) { if (L === 'r1 docker') return { member: 'docker', status: 'PRESENT', verdict: 'SKIPPED' } }, expect: (r) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.docker === 'ABSENT' },
+  dockerAbsentSaysPass: { override(L) { if (L === 'r1 docker') return { member: 'docker', status: 'ABSENT', verdict: 'PASS' } }, expect: (r) => r.status !== 'READY_TO_PUBLISH' && r.final.verdict === 'DEGRADED' && r.final.members_present.docker === 'ABSENT' },
+  buildDoneLowercase: { override(L, o, p) { if (/^build T-A/.test(L)) return { status: 'done', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-/) },
+  buildStatusFixed: { // a word that is not in the contract: the agent says it again
+    override(L, o, p) { if (/^build T-A/.test(L)) return ANSWERS({ status: 'fixed', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) }, { status: 'DONE', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) }) },
+    expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-/),
+  },
+  buildNotDone: { override(L, o, p) { if (/^build T-A/.test(L)) return { status: 'not done', head: SHA('b'), test_result: 'pass', checks: checksAsked(p) } }, expect: (r, c) => has(c, /^esc-Build T-A/) },
+  buildLaneWordOnlyForWrappers: { expect: (r, c) => wordsOf(c, /^build T-B \(l3/, 'status').includes('LANE_UNAVAILABLE') && !wordsOf(c, /^build T-A/, 'status').includes('LANE_UNAVAILABLE') && ['DONE', 'DONE_WITH_CONCERNS', 'NEEDS_CONTEXT', 'BLOCKED'].every(w => wordsOf(c, /^build T-A/, 'status').includes(w)) },
+  fixDoneLowercase: { args: PATCH, override(L) { if (/^fix-patch/.test(L)) return { status: 'done', head: '', test_result: 'pass' } }, expect: (r, c) => r.status === 'READY_TO_PUBLISH' && !has(c, /^esc-/) },
+  shipFilesLabelled: { override: SHIP_FILES({ head: `HEAD ${SHA('f')}`, snap_tree: `SNAP ${SHA('e')}` }), expect: (r) => r.status === 'READY_TO_PUBLISH' && r.publish.head === SHA('f') },
+  shipFilesOtherLabel: NO_INVENTORY({ head: `COMMIT ${SHA('f')}` }),
+  shipFilesSwappedLabels: NO_INVENTORY({ head: `SNAP ${SHA('f')}`, snap_tree: `HEAD ${SHA('e')}` }),
+  shipFilesLabelledError: NO_INVENTORY({ head: 'HEAD ERROR' }),
+  shipFilesTrailingText: NO_INVENTORY({ snap_tree: `SNAP ${SHA('e')} (clean)` }),
+  stateFencedOk: { override: STATE_SAYS('```\nok\n```'), expect: (r, c) => r.status === 'READY_TO_PUBLISH' && has(c, /^state: Ship/) && !has(c, /^state: .*\(retry\)/) },
+  stateFencedFailed: STATE_REFUSED('```\nFAILED: state operation failed\n```'),
+  stateFencedOkThenFailed: STATE_REFUSED('```\nok\nFAILED: state operation failed\n```'),
+  stateProseOk: STATE_REFUSED('BLOCKED: the state command ran and exited 0 with stdout `ok`.'), // a real relay answer
+  stateFencedOkThenProse: STATE_REFUSED('```\nok\n```\nThen it exited 1.'),
   waveBaseStateFail: { override(L) { if (/^state: Build wave 1/.test(L)) return null }, expect: (r, c) => r.status === 'BLOCKED' && !has(c, /^build/) },
 }
 

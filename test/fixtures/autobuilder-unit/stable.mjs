@@ -19,6 +19,7 @@ async function run(body, extra) {
     if (/gate start/.test(L)) return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: SHA('c'), files_since_base: [], files_since_prev: [] }
     if (/seat C/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS', final_line: 'REVIEW_COMPLETE: findings=0', actual_model: 'claude-fable-5-1' }
     if (/seat X/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS', verdict_line: 'VERDICT=PRESENT_CLEAN' }
+    if (/mutation worktree/.test(L)) return { receipt: receiptOf(L, p, SHA('c'), {}) }
     if (/docker|mutation/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS' }
     if (/consolidate/.test(L)) return { verdict: 'CLEAN', members_present: { seat_c: 'PRESENT', seat_x: 'PRESENT' }, p1: [], fixes: [], deferred_p2: [], members: 'x' }
     if (/\/ship prepare/.test(L)) return { status: 'COMMITTED', code_changed: false, reviewed_tree: SHA('e') }
@@ -35,7 +36,7 @@ async function run(body, extra) {
   const r = await new AF('args', 'agent', 'parallel', 'phase', 'log', body)(args, agent, async t => Promise.all(t.map(f => f())), () => {}, () => {})
   return { prompts, status: r.status }
 }
-export const OPTIONAL_ARGS = ['gateAttempt', 'context', 'gateFocus', 'dockerFocus', 'shipNotes', 'mergeNotes', 'shipExtra', 'deltaKnown', 'privtest', 'synModel', 'deltaModel', 'shipModel', 'verdictParser', 'suiteShards']
+export const OPTIONAL_ARGS = ['gateAttempt', 'context', 'gateFocus', 'dockerFocus', 'shipNotes', 'mergeNotes', 'shipExtra', 'deltaKnown', 'privtest', 'synModel', 'deltaModel', 'shipModel', 'verdictParser', 'suiteShards', 'briefsAt']
 export async function runStable(scriptPath = DEFAULT_SCRIPT) {
   const { body } = loadScript(scriptPath)
   const a = await run(body, {})

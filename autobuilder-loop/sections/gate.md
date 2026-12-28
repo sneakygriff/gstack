@@ -28,7 +28,11 @@ touches a **Docker trigger glob**:
 `**/docker-compose*.y*ml`, `**/compose*.y*ml`, `**/Dockerfile*`, `**/.env*`, `**/env.{ts,mjs,js}`,
 `**/env/**`, `**/migrations/**`, `**/*.sql`, `**/prisma/schema.prisma`, `**/app/**/route.*`,
 `**/app/**/page.*`, `**/app/**/layout.*`, `**/pages/**`, `**/api/**`, `**/middleware.*`. The
-**mutation probe** runs AFTER the seats, off their critical path. Round 1 runs EVERY brief-named
+**mutation probe** runs BESIDE the seats, in a throwaway worktree at the reviewed SHA
+(`$RUN_DIR/wt/mut-r<N>-<unit>`) with dependencies and a private database of its own; nothing mutates the
+lane. Its PASS counts only with a `gstack-check-run` receipt of the unit's named checks from that worktree,
+clean at that SHA (tests can pass there, so a kill means something, and every mutation was undone); without
+it the probe is ABSENT. A FAIL stands without one. The script then removes the worktree. Round 1 runs EVERY brief-named
 mutation target plus (FULL only; LITE runs brief-named only) AT MOST 10 mutants of its own choosing
 (the riskiest invariants), listing which it chose. Severity (the mutation rule): P1 (blocks the gate): a surviving BRIEF-NAMED mutant, a survivor
 from an earlier round that a fix claimed to kill, or any survivor whose survival reveals a

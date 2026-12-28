@@ -53,6 +53,7 @@ Workflow:
   args: {runDir, lane, repo, briefsDir, reportsDir, unit, base, branch,          # required
          flow: FULL|LITE|PATCH, gateClass: ordinary|critical, prNumber (PATCH only),
          waves: [[{id, impl: claude|codex, model, effort, tier, note}]], context, gateFocus,
+         briefsAt ({base, blobs: {<task id>: <blob id>}}: lets an unmoved unit skip re-verifying its briefs; see build, step a),
          dockerFocus, dockerGlobs, shipNotes, prebuilt, maxRounds (3), autoFourth (true),
          synModel, synGateFrom, synConsFrom, seatCModel (fable), seatXModel (only gpt-6-astra),
          shipModel, deltaModel, extraFixes ([{owner, item, checks (location-free commands), tier?, impl?, model?}]),
@@ -60,7 +61,7 @@ Workflow:
          gateAttempt (gate cache-buster, +1 per resume after a quota wait), deltaKnown, privtest,
          suiteShards (1-6, default 4: parallel shards of the one full-suite run at Integrate; needs privtest.
            A project with fewer test files than shards must set it to 1: an empty shard counts as a failed run),
-         liteLocCap (400), sensitiveGlobs (replaces the S1 classifier + structural globs), acceptDegraded (the operator's record)}
+         liteLocCap (400), sensitiveGlobs (replaces the default classifier + structural globs, test files included), acceptDegraded (the operator's record)}
   resumeFromRunId: <state.json workflow_run_id>   # resume only; every other arg byte-identical except gateAttempt
 ```
 Omit an optional arg rather than passing an empty value — prompts stay byte-stable so a resume replays
