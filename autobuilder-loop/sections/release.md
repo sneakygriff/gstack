@@ -74,7 +74,7 @@ the publication.**
    packet's `head` (ship units only) → the first: the documentation commit of an earlier run, which must pass the file-name
    checks and the scan of step 3 again. Anything else is `BLOCKED`.
 3. **Documentation audit (ship units; a PATCH skips it).** Done already when step 2 found its commit or the publish file has
-   a `## Documentation` section. Otherwise dispatch the audit subagent of ship's Step 14.5
+   a `## Documentation` section. Otherwise dispatch (`run_in_background: false`) the audit subagent of ship's Step 14.5
    (`ship/sections/documentation.md`), base `base`: it needs the Agent tool, which workflow agents
    lack. Add to its prompt: "decisions holds one line per path of files_updated, `hand-written: PATH` or `generated: PATH`;
    generated = a tool writes the file or its header says so". Reading the content diff and every doc edit are that

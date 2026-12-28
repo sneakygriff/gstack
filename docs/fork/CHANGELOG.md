@@ -6,6 +6,10 @@ Fork-only release notes, kept out of upstream's CHANGELOG.md so its version orde
 
 - Merged upstream garrytan/gstack v1.91.9.0 → v1.110.3.0 (1,441 commits) into the fork; fork history preserved (merge, not squash). Pre-merge tip pinned at `local-fixes-pre-1.110`.
 
+### Autobuilder work merged in on 2026-12-29
+- The 24 autobuilder and lane commits made on `skills/port-1.91.9` after the upstream merge: Opus 5.6 routing, the `READY_TO_PUBLISH` packet, one full suite per unit, and `gstack-check-run`, `gstack-ci-state` and `gstack-suite-shards`.
+- `feat/autobuilder-567`, `fix/autobuilder-status-wording` and `feat/autobuilder-preflight`: narrower heavy-flow triggers, a short refresh, a parallel mutation probe, tolerant agent-status wording, and a lane and model check before a unit launches.
+
 ### Changed to fit upstream's new rules
 - `gstack-config has` is silent again (upstream callers use it as a test and leaked the value); the panel's raw-value budget read moved to a new `gstack-config get-raw`.
 - `/autobuilder-loop` is no longer rendered for Codex (`hosts/codex.ts` skipSkills): it orchestrates through Claude's Agent tool, which Codex lacks.
@@ -17,7 +21,7 @@ Fork-only release notes, kept out of upstream's CHANGELOG.md so its version orde
 - Registered the fork skills in `packs/skill-packs.json` (dev-tools), the doctor component table, the evidence ledger (untested, prereg plans in `docs/evals/`), and the fork docs in `docs/README.md`.
 
 ### Known gaps
-- Lane model pins (`gpt-6-astra`, `gpt-6.1-sol`, `claude-opus-4-8`, `gpt-5.6-sol`) stay as they were, under explicit allowances in `test/model-generation-guard.test.ts`; upstream now names `gpt-6.3-astra` / `gpt-6.2-sol`. Migrate once the local Codex CLI is verified on them.
+- Lane model pins (`gpt-6-astra`, `gpt-6.1-sol`, `claude-opus-4-8`, `claude-opus-5-6`, `gpt-5.6-sol`) stay as they were, under explicit allowances in `test/model-generation-guard.test.ts`; upstream now names `gpt-6.3-astra` / `gpt-6.2-sol`. Migrate once the local Codex CLI is verified on them.
 - Fork test durations were measured locally (macOS), not on CI.
 
 ## [1.91.10.0] - 2026-10-23

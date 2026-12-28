@@ -15,6 +15,7 @@
  */
 export const FREE_FIXTURES: Readonly<Record<string, readonly string[]>> = {
   'test/fixtures/auq-matrix/**': ['test/auq-native-capture.test.ts'],
+  'test/fixtures/check-run/**': ['test/gstack-check-run.test.ts'],
   'test/fixtures/autobuilder-unit/**': ['test/autobuilder-unit-harness.test.ts', 'test/autobuilder-efficiency.test.ts', 'test/autobuilder-ops.test.ts', 'test/autobuilder-forum-divergence.test.ts', 'test/validation-select.test.ts', 'test/skill-recipe-invariants.test.ts'],
   'test/fixtures/focused-capture-preload.ts': ['test/test-focused.test.ts'],
   'test/fixtures/gstack-lane/**': ['test/gstack-lane-adjudicate.test.ts', 'test/gstack-lane-hardening.test.ts', 'test/gstack-lane-isolation.test.ts', 'test/gstack-lane-process.test.ts', 'test/gstack-lane-security.test.ts', 'test/gstack-lane-taint.test.ts', 'test/gstack-lane.test.ts', 'test/verdict-parser.test.ts'],

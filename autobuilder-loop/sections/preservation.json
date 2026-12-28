@@ -80,7 +80,7 @@
       "source_start_line": 610,
       "source_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "9c128300c9122bf0279292ef2f3dc9b3f0b9d4ce842ee736590c759321df1644",
+      "target_sha256": "949382ea3170f78a9239bd27c361a218aad30e808d50277d83c0946f9af10d96",
       "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI. Packet values are pasted as plain words or single-quoted (pr_title_sh). Late documentation edits are limited to hand-written prose (anything else blocks the packet), and an existing PR gets the scanned title and body before the push. Round two: literal redaction commands, finish-scan-hash-publish order, default branch from the packet, single-quoted docs message, resume by remote ref. Final list: settled head, two body files, look before create, audit classifies pages, resume by crash point. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {

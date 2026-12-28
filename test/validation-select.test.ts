@@ -130,7 +130,7 @@ test('direct Bun preview accepts source paths even when Bun consumes its leading
 
 test('model dependencies remain listed but unexecuted during a successful free run', () => {
   const dir = fixture();
-  for (const name of ['autobuilder-packaging', 'autobuilder-unit-harness', 'autobuilder-efficiency', 'autobuilder-queue', 'autobuilder-ops']) {
+  for (const name of ['autobuilder-packaging', 'autobuilder-unit-harness', 'autobuilder-efficiency', 'autobuilder-queue', 'autobuilder-ops', 'gstack-lane-preflight']) {
     file(dir, `test/${name}.test.ts`, `import {test,expect} from 'bun:test';test('free fixture',()=>expect(1).toBe(1));`);
   }
   // The paid case-sharded carve file must never start (upstream removed the standalone judges, GST-1403).
