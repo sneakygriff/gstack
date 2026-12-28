@@ -187,6 +187,48 @@ describe('bin/gstack-lane adjudicate: the L4 sandbox (F3)', () => {
   }, 30_000);
 });
 
+describe('bin/gstack-lane review: the runtime model is the ONE model that produced the review', () => {
+  // [label, requested, modelUsage, runtime_model, runtime_model_conflict]
+  const O = 'claude-opus-5-6', S = 'claude-sonnet-5-5';
+  const cases: [string, string, Record<string, unknown>, string | null, string | null][] = [
+    ['one model', O, { [O]: { outputTokens: 900 } }, O, null],
+    ['requested model wrote nothing: the real author is reported', O, { [O]: { outputTokens: 0, costUSD: 9 }, [S]: { outputTokens: 900 } }, S, null],
+    ['an idle side model is not an author', O, { [O]: { outputTokens: 900 }, [S]: { outputTokens: 0 } }, O, null],
+    ['two authors', O, { [O]: { outputTokens: 5 }, [S]: { outputTokens: 900 } }, null, 'mixed'],
+    ['an unreadable count is not proof of zero', O, { [O]: { outputTokens: 900 }, [S]: {} }, null, 'mixed'],
+    ['no author', O, { [O]: { outputTokens: 0 } }, null, 'zero_output'],
+    ['no readable count', O, { [O]: {} }, null, 'zero_output'],
+  ];
+  test('l2 review: a hidden, mixed or absent author never passes as the requested model', () => {
+    const sb = mkSandbox();
+    const got = cases.map(([label, model, modelUsage], i) => {
+      step(sb, 'claude', `echo '${JSON.stringify({ type: 'result', is_error: false, result: 'LGTM.\nREVIEW_COMPLETE: findings=0', modelUsage })}'\n`);
+      const r = run(sb, { lane: 'l2', mode: 'review', model, effort: 'high', 'claude-dir': sb.claudeDir, out: freshOut(sb, `l2-author-${i}`) });
+      const s = r.status();
+      return [label, r.code, s.class, s.runtime_model, s.runtime_model_conflict, s.runtime_models];
+    });
+    expect(got).toEqual(cases.map(([label, , u, rm, why]) => [label, 0, 'ok', rm, why, Object.keys(u)]));
+  }, 60_000);
+  test('l2 impl keeps the requested model beside a side model, but never one that wrote nothing', () => {
+    const sb = mkSandbox();
+    const impl = (modelUsage: unknown, id: string) => {
+      step(sb, 'claude', `echo '${JSON.stringify({ type: 'result', is_error: false, result: 'done', modelUsage })}'\n`);
+      return run(sb, { lane: 'l2', mode: 'impl', model: O, effort: 'high', tier: 'T3', 'claude-dir': sb.claudeDir, out: freshOut(sb, id) }).status().runtime_model;
+    };
+    expect(impl({ [O]: { outputTokens: 5 }, [S]: { outputTokens: 900 } }, 'impl-side')).toBe(O);
+    expect(impl({ [O]: { outputTokens: 0, costUSD: 9 }, [S]: { outputTokens: 900 } }, 'impl-hidden')).toBe(S);
+  }, 30_000);
+  test('l4: a mixed-author review is INVALID runtime_model_unverified, and the summary line shows why', () => {
+    const sb = mkSandbox();
+    const head = sh('git', ['rev-parse', 'HEAD'], repo());
+    step(sb, 'grok', `echo '${JSON.stringify({ text: 'LGTM.\nREVIEW_COMPLETE: findings=0', stopReason: 'end_turn', modelUsage: { 'grok-4.7-build': { outputTokens: 20 }, 'grok-4.6-build': { outputTokens: 30 } } })}'\n`);
+    const g = run(sb, { lane: 'l4', mode: 'review', effort: 'high', cwd: wtAdd(sb, 'gate-mixed-grok', { detach: true }), out: freshOut(sb, 'gate-mixed-grok') });
+    expect(g.code).toBe(0);
+    expect(adj(sb, g.outPath, 'grok', 'ordinary', null, head)).toEqual({ code: 11, line: V('INVALID', 'runtime_model_unverified', 0, null) });
+    expect(lane(sb, ['summary', '--out', g.outPath]).out).toContain('runtime_model_conflict=mixed');
+  }, 30_000);
+});
+
 describe('bin/gstack-lane adjudicate: end to end over helper-written status files', () => {
   test('an l3 review with a [P1] → PRESENT_P1 (exit 10); an l4 review → PRESENT_CLEAN; a run re-adjudicated at another sha → INVALID stale_sha', () => {
     const sb = mkSandbox();

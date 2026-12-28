@@ -138,7 +138,7 @@ reconciling status/receipts before further commands; never infer success or reru
    reconcile or BLOCK if they do not. Set
    `gateClass: critical` for a T3-containing or FINAL milestone and preserve all existing
    policy arguments. Existing Workflow argument/path validation still applies. Its Integrate, meter, review, fixes and Ship phases
-   still run. BUILT is not a review verdict or permission to publish. Keep the reviewed SHA
+   still run and end at `READY_TO_PUBLISH`. BUILT is not a review verdict or permission to publish. Keep the reviewed SHA
    frozen. Follow-up units start only at the authorized checkpoint boundary.
 
 ## Recovery, cancellation and evidence

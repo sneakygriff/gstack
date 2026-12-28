@@ -84,60 +84,6 @@ function runIdentity(idsh, spec) {
 
 export const SHA = n => String(n).repeat(40).slice(0, 40)
 
-// Run the script's REAL PUSH_SH against a scratch lane and a local bare origin: the happy push, a non-fast-forward
-// (refused, never forced), a moved HEAD and an invalid branch (both refused before pushing). Outcome verification is the
-// forge API's job (pushAndVerify), exercised by the harness scenarios.
-export function realPush(pushsh) {
-  return withTmp(dir => {
-    const origin = path.join(dir, 'origin.git'), lane = path.join(dir, 'lane')
-    execFileSync('git', ['init', '-q', '--bare', origin], { env: gitEnv(dir), timeout: SUB_TIMEOUT_MS })
-    fs.mkdirSync(lane)
-    git(dir, lane, 'init', '-q'); git(dir, lane, 'config', 'user.email', 't@t'); git(dir, lane, 'config', 'user.name', 't')
-    fs.writeFileSync(path.join(lane, 'a'), 'a\n'); git(dir, lane, 'add', 'a'); git(dir, lane, 'commit', '-qm', 'a'); git(dir, lane, 'branch', '-M', 'feat')
-    git(dir, lane, 'remote', 'add', 'origin', origin)
-    const sha = git(dir, lane, 'rev-parse', 'HEAD').trim()
-    const file = path.join(dir, 'push.sh')
-    fs.writeFileSync(file, pushsh + '\n')
-    const run = (S, B = 'feat/u1') => spawnSync('bash', [file], { encoding: 'utf8', env: gitEnv(dir, { L: lane, S, B }), timeout: SUB_TIMEOUT_MS })
-    const ref = () => spawnSync('git', ['--git-dir', origin, 'rev-parse', '-q', '--verify', 'refs/heads/feat/u1'], { encoding: 'utf8', env: gitEnv(dir), timeout: SUB_TIMEOUT_MS }).stdout.trim() || 'none'
-    const r1 = run(sha)
-    const after1 = ref()
-    git(dir, lane, 'checkout', '-q', '--orphan', 'other'); fs.writeFileSync(path.join(lane, 'b'), 'b\n'); git(dir, lane, 'add', 'b'); git(dir, lane, 'commit', '-qm', 'b')
-    const sha2 = git(dir, lane, 'rev-parse', 'HEAD').trim()
-    const r2 = run(sha2) // diverged: non-fast-forward
-    const r3 = run(sha) // HEAD is no longer sha
-    const r4 = run(sha2, 'feat/.hidden') // invalid branch
-    return { sha, sha2, after1, afterAll: ref(), line1: r1.stdout.trim(), line2: r2.stdout.trim(), line3: r3.stdout.trim(), line4: r4.stdout.trim(), stderr: [r1, r2, r3, r4].map(r => r.stderr).join('') }
-  })
-}
-
-// Run the script's REAL API_SH with a fake `gh` first on PATH (no network). Modes: ok, ghe, otherrepo, tag, empty,
-// 404, network (the error modes write URLs, with a token, to stderr). Returns the block's stdout + stderr.
-const FAKE_GH = `#!/bin/bash
-case "$FAKE_GH_MODE" in
-  ok) printf 'refs/heads/feat/u1\\tcommit\\t%s\\thttps://api.github.com/repos/acme/app/git/refs/heads/feat/u1\\n' "$FAKE_SHA" ;;
-  ghe) printf 'refs/heads/feat/u1\\tcommit\\t%s\\thttps://ghe.corp.example/api/v3/repos/acme/app/git/refs/heads/feat/u1\\n' "$FAKE_SHA" ;;
-  otherrepo) printf 'refs/heads/feat/u1\\tcommit\\t%s\\thttps://api.github.com/repos/evil/app/git/refs/heads/feat/u1\\n' "$FAKE_SHA" ;;
-  tag) printf 'refs/heads/feat/u1\\ttag\\t%s\\thttps://api.github.com/repos/acme/app/git/refs/heads/feat/u1\\n' "$FAKE_SHA" ;;
-  canonicalcase) printf 'refs/heads/feat/u1\\tcommit\\t%s\\thttps://api.github.com/repos/SneakyGriff/Repo/git/refs/heads/feat/u1\\n' "$FAKE_SHA" ;;
-  lowerref) printf 'refs/heads/feat/x\\tcommit\\t%s\\thttps://api.github.com/repos/acme/app/git/refs/heads/feat/x\\n' "$FAKE_SHA" ;;
-  empty) ;;
-  404) echo 'gh: Not Found (HTTP 404) ${fake.auth('https', 'x-token', fake.ghp('secret'), 'api.github.com/repos/acme/app/git/ref/heads/feat/u1')}' >&2; exit 1 ;;
-  network) echo 'error connecting to api.github.com: Get "${fake.auth('https', 'x-token', fake.ghp('secret'), 'api.github.com/')}": dial tcp: no such host' >&2; exit 1 ;;
-esac
-`
-export function realApi(apish, mode, host = 'github.com', extra = {}) {
-  return withTmp(dir => {
-    const bin = path.join(dir, 'bin'); fs.mkdirSync(bin)
-    fs.writeFileSync(path.join(bin, 'gh'), FAKE_GH, { mode: 0o755 })
-    const file = path.join(dir, 'api.sh'); fs.writeFileSync(file, apish + '\n')
-    const env = gitEnv(dir, Object.assign({ PATH: `${bin}${path.delimiter}${process.env.PATH}`, FAKE_GH_MODE: mode, FAKE_SHA: "f".repeat(40), H: host, OW: "acme", RP: "app", B: "feat/u1", TMPDIR: dir }, extra))
-    const r = spawnSync('bash', [file], { encoding: 'utf8', env, timeout: SUB_TIMEOUT_MS })
-    const left = fs.readdirSync(dir).filter(f => f.startsWith('abu-api.'))
-    return { stdout: String(r.stdout || '').trim(), stderr: String(r.stderr || ''), left }
-  })
-}
-
 // Signal the REAL ID_SH while it holds its URL temp file (a git shim stalls `get-url --push`), and report whether the
 // temp file survived. TMPDIR is the scratch directory, so any leftover is visible.
 export async function realIdTrap(idsh, signal) {
@@ -164,10 +110,11 @@ export async function realIdTrap(idsh, signal) {
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
 
-// Run one of the script's URL-blind gh blocks (PRV_SH, PSETUP_SH, CI_SH) with a fake `gh` first on PATH: it answers
+// Run one of the script's URL-blind gh blocks (PSETUP_SH) with a fake `gh` first on PATH: it answers
 // `--jq EXPR` by running the REAL jq over `json`, or, when `fail` is set, exits 1 with a token-bearing URL on stderr.
 // Returns stdout, stderr and leftover temp files. Optional `setup(dir)` prepares scratch repos and returns extra env.
 const FAKE_GH_JQ = `#!/bin/bash
+if [ -n "$FAKE_SEQ" ]; then n=$(( $(cat "$FAKE_SEQ/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_SEQ/n"; [ -f "$FAKE_SEQ/$n.json" ] && FAKE_JSON=$(cat "$FAKE_SEQ/$n.json"); fi
 [ -n "$FAKE_SLEEP" ] && sleep "$FAKE_SLEEP"
 # TERM-resistant: TERM is ignored (inherited by the child sleep, whose argument is a unique marker for pgrep)
 [ -n "$FAKE_STUBBORN" ] && { trap '' TERM; sleep "$FAKE_STUBBORN" & wait; }
@@ -178,7 +125,7 @@ J=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && J="$a"; prev="$a"; done
 printf '%s' "$FAKE_JSON" | jq -r "$J"
 `
 export const hasJq = () => spawnSync('jq', ['--version'], { timeout: SUB_TIMEOUT_MS }).status === 0
-// noTimeout: PATH holds only the fake gh and links to the tools CI_SH needs, never timeout / gtimeout (the perl path)
+// noTimeout: PATH holds only the fake gh and links to the tools gstack-ci-state needs, never timeout / gtimeout (the perl path)
 const CI_TOOLS = ['bash', 'zsh', 'env', 'perl', 'jq', 'mktemp', 'rm', 'grep', 'date', 'sleep', 'cat', 'nohup', 'kill', 'ps', 'tr', 'awk', 'seq']
 const which = t => String(spawnSync('bash', ['-c', `type -P ${t}`], { encoding: 'utf8', timeout: SUB_TIMEOUT_MS }).stdout || '').trim()
 export const hasTimeout = () => !!(which('timeout') || which('gtimeout'))
@@ -206,57 +153,29 @@ export function realGhBlock(block, { json = '', fail = '', env = {}, setup, noTi
     return { stdout: String(r.stdout || '').trim(), stderr: String(r.stderr || ''), left: fs.readdirSync(tmp), ms: Date.now() - t0 }
   })
 }
-// The ciWait launch (CI_RUN) and cleanup (CI_STOP) strings, run verbatim (O / BF absolute, re-stated per call, as the
-// prompt says) around CI_SH with a TERM-resistant fake gh (marker) mid-call; the cleanup runs under `shell` (bash|zsh).
-// Returns the cleanup's output and duration, whether the watcher is still alive, and the marker survivors.
-export async function realCiCleanup(ciSh, run, stop, marker, { env = {}, noTimeout = false, shell = 'bash', psNoTree = false } = {}) {
+// Run bin/gstack-ci-state (a real process, no network) with the same fake gh. `seq` = one JSON answer per gh call (the
+// last one repeats). With `term` (a marker) gh is TERM-resistant and the script gets `sig` once that call is running;
+// it is its own process group, so nothing else can be hit. Leftover sleeps are reaped by their unique marker.
+export async function realCiState(script, args, { json = '', seq = [], fail = '', env = {}, noTimeout = false, term = '', sig = 'SIGTERM' } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'abu-harness-'))
   try {
-    const bin = path.join(dir, 'bin'), tmp = path.join(dir, 'tmp'); fs.mkdirSync(bin); fs.mkdirSync(tmp)
+    const bin = path.join(dir, 'bin'), tmp = path.join(dir, 'tmp'), sq = path.join(dir, 'seq'); for (const d of [bin, tmp, sq]) fs.mkdirSync(d)
     fs.writeFileSync(path.join(bin, 'gh'), FAKE_GH_JQ, { mode: 0o755 })
-    const BF = path.join(dir, 'ci-12.sh'), O = path.join(dir, 'ci-12.out'); fs.writeFileSync(BF, ciSh + '\n')
-    const vars = `O='${O}'; BF='${BF}'`
-    const e = gitEnv(dir, Object.assign({ PATH: ghPath(dir, bin, noTimeout), TMPDIR: tmp, FAKE_JSON: '', FAKE_FAIL: '', FAKE_STUBBORN: marker }, env))
-    const sh = (sh0, cmd, e1 = e) => spawnSync(sh0, ['-c', cmd], { encoding: 'utf8', timeout: SUB_TIMEOUT_MS, env: e1 })
-    sh(shell, `${vars}; rm -f "$O" "$O.pid"; ${run}`)
-    // psNoTree: the cleanup's `ps -A` listing comes back empty (a minimal / failing ps); every other ps call is real
-    let eStop = e
-    if (psNoTree) {
-      const pbin = path.join(dir, 'psbin'); fs.mkdirSync(pbin)
-      fs.writeFileSync(path.join(pbin, 'ps'), `#!/bin/bash\ncase " $* " in *" -A "*) exit 0 ;; esac\nexec '${which('ps')}' "$@"\n`, { mode: 0o755 })
-      eStop = Object.assign({}, e, { PATH: `${pbin}${path.delimiter}${e.PATH}` })
-    }
-    const deadline = Date.now() + 20_000
-    while ((!survivors(marker) || !fs.existsSync(`${O}.pid`)) && Date.now() < deadline) await new Promise(r => setTimeout(r, 50))
-    const started = !!survivors(marker)
-    const pid = fs.readFileSync(`${O}.pid`, 'utf8').trim()
+    seq.forEach((j, i) => fs.writeFileSync(path.join(sq, `${i + 1}.json`), j))
+    const e = gitEnv(dir, Object.assign({ PATH: ghPath(dir, bin, noTimeout), TMPDIR: tmp, FAKE_JSON: seq.length ? seq[seq.length - 1] : json, FAKE_FAIL: fail, FAKE_SEQ: sq }, term ? { FAKE_STUBBORN: term } : {}, env))
     const t0 = Date.now()
-    const out = String(sh(shell, `${vars}; ${stop}`, eStop).stdout || '').trim()
-    const ms = Date.now() - t0
-    await new Promise(r => setTimeout(r, 300))
-    const alive = spawnSync('kill', ['-0', pid], { timeout: SUB_TIMEOUT_MS }).status === 0
-    return { started, out, ms, alive, left: survivors(marker) }
-  } finally { reap(marker); fs.rmSync(dir, { recursive: true, force: true }) }
-}
-// CI_STOP's guard: run it under `shell` inside a probe that is its own process-group leader, with "$O.pid" prepared by
-// `pidfile` (null = missing; 'SELF' = the probe's own pgid; 'DECOY' = a live process-group leader that is not the
-// watcher, e.g. a reused pid; 'FOOL' = a live group leader whose argv CONTAINS the block path but is not the exact
-// `bash <BF>` launch). The probe must survive (it prints SURVIVED) and the decoy too; returns the CI_STOP line.
-export function ciStopGuard(stop, shell, pidfile) {
-  return withTmp(dir => {
-    const O = path.join(dir, 'ci-12.out'), BF = path.join(dir, 'ci-12.sh'), marker = String(4_700_000 + Math.floor(Math.random() * 90_000))
-    let decoy = null
-    if (pidfile === 'DECOY' || pidfile === 'FOOL') {
-      const argv = pidfile === 'DECOY' ? ['sleep', marker] : ['sh', '-c', 'sleep "$1"; :', 'fool', marker, BF]
-      decoy = spawn('perl', ['-e', 'setpgrp(0, 0); exec @ARGV', ...argv], { detached: true, stdio: 'ignore' })
-      fs.writeFileSync(`${O}.pid`, `${decoy.pid}\n`)
-      const until = Date.now() + 10_000
-      while (!survivors(marker) && Date.now() < until) spawnSync('sleep', ['0.05'], { timeout: SUB_TIMEOUT_MS })
-    } else if (pidfile !== null && pidfile !== 'SELF') fs.writeFileSync(`${O}.pid`, pidfile)
-    const self = pidfile === 'SELF' ? `ps -o pgid= -p $$ | tr -d ' ' > "$O.pid"; ` : ''
-    const r = spawnSync('perl', ['-e', 'setpgrp(0, 0); exec @ARGV', shell, '-c', `O='${O}'; BF='${BF}'; ${self}${stop}; echo SURVIVED`], { encoding: 'utf8', timeout: SUB_TIMEOUT_MS, env: gitEnv(dir, { PATH: process.env.PATH }) })
-    const decoyAlive = decoy ? !!survivors(marker) : null
-    if (decoy) reap(marker)
-    return { stdout: String(r.stdout || '').trim(), status: r.status, signal: r.signal, decoyAlive }
-  })
+    const c = spawn('bash', [script, ...args], { detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: e })
+    let stdout = '', stderr = ''
+    c.stdout.on('data', d => { stdout += d }); c.stderr.on('data', d => { stderr += d })
+    const exited = new Promise(r => c.on('close', (code, signal) => r({ code, signal })))
+    const killer = setTimeout(() => { try { process.kill(-c.pid, 'SIGKILL') } catch {} }, SUB_TIMEOUT_MS)
+    let started = false, t1 = t0
+    if (term) {
+      while (!survivors(term) && Date.now() - t0 < 20_000) await new Promise(r => setTimeout(r, 50))
+      started = !!survivors(term); t1 = Date.now(); c.kill(sig)
+    }
+    const ex = await exited; clearTimeout(killer)
+    const calls = fs.existsSync(path.join(sq, 'n')) ? Number(fs.readFileSync(path.join(sq, 'n'), 'utf8')) : 0
+    return { stdout: stdout.trim(), stderr, code: ex.code, ms: Date.now() - t1, left: fs.readdirSync(tmp), calls, started }
+  } finally { if (term) reap(term); fs.rmSync(dir, { recursive: true, force: true }) }
 }

@@ -17,8 +17,8 @@
       "source_start_line": 251,
       "source_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
       "target": "sections/run-setup.md.tmpl",
-      "target_sha256": "f48ec7c6ea10c3ec23f95ef2d0ae2a436f0e4a6d1a7cdcbe9be692467e48c0b0",
-      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
+      "target_sha256": "a65508ac9fd1e6715db8f66550ec591701fc5f47515816d625d025b416243f06",
+      "change": "Ship-unit split estimates and T3 lane wording move from Opus 5.5 to Opus 5.6. Task briefs name targeted checks only; the full suite is Integrate's. Policy packet item 7 (Publishing) and the unattended rule cover pushes. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {
       "id": "round1-1",
@@ -26,8 +26,8 @@
       "source_start_line": 32,
       "source_sha256": "c1c7f0bd93df51f9a16433770da963fa131c2c9f073af4f2d5aaff52617527fd",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "c81361fc51cd909209e0858b8ac802243816d1066e4e43a4f499a4c8a1362be1",
-      "change": "G1: remove inline meter permission; explicitly permit contracted host executor chores/checks. Authorize Read only for installed skill instructions and required review checklist; source inspection, judgment, edits and conflict resolution remain delegated."
+      "target_sha256": "7235c0754894bbfaaab735d07c1bbce2e13a1d757f4bc6e55fa52fbe82c58435",
+      "change": "G1: remove inline meter permission; explicitly permit contracted host executor chores/checks. Authorize Read only for installed skill instructions and required review checklist; source inspection, judgment, edits and conflict resolution remain delegated. Top-level Bash list adds gstack-lane scan and the named commands of the publish procedure. Round two: what the session may edit and run during publish. Final list: the publish file is the one edited."
     },
     {
       "id": "round1-2",
@@ -35,8 +35,8 @@
       "source_start_line": 98,
       "source_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "92c8985a91a0f45b489e3aae6c6a947c6a1843ff8ddc260ddf9c90b208968ee4",
-      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
+      "target_sha256": "c84c02510e7b33cc55d20b3a2ab67856949791629cea57eac1b488160ffcee3c",
+      "change": "Every Opus 5.5 route becomes Opus 5.6 and Opus 5.6 may orchestrate. Opus 5.5 is dispatched only by an explicit per-task override, may keep orchestrating a session already running on it, and stays in the Seat C runtime allowlist. claude-opus-5 stays refused for orchestration. The synthesis row drops its stale L2 step (the workflow chain is Fable, Opus 5.6, Opus 4.8, all L1); the synModel/deltaModel/seatCModel values and the T2/T3 actual_model check are stated. Fable 5.2 joins Fable 5.1 in the orchestration class. One sharded gstack-suite-shards run counts as the one full-suite runner. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {
       "id": "round1-3",
@@ -53,8 +53,8 @@
       "source_start_line": 907,
       "source_sha256": "a653327e1b9063e76b0173b70c84dfefde7cac2c3b7719f786b20fa5c07e9097",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "4d0a5643c050eb6477f0909f206bd99eed1c7d2eac49337cc1a2fae27e0bf92c",
-      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy.; v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections"
+      "target_sha256": "9ad2b2b9c3cf6473ad947cc81d7df0506dac81996475db73d9ab1ed4ccd82921",
+      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy. The T3 owner on L2 becomes Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {
       "id": "round1-5",
@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "bdb9aae4d6ec2d8441b1743b7a4d36e7489cb552d265cb9e6b622eb10a6a1b41",
-      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
+      "target_sha256": "b127235b37249ae2ef335ab2d2c1fc12a34737058de348dec2c87be082cf34d5",
+      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes. Build wrappers no longer repeat the coder's passing checks; Integrate re-runs every named check. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). States how a check must match the owed command once nothing re-runs it, and the single check-only run. Round two: checks after Build are proven by gstack-check-run receipts of location-free commands. Round two: check commands never hide a failure; a base failure is excused only with a passing control in the same receipt. Final list: only && and | in checks; same failing tests at the base. Last review: failures are read by the helper, compared as pairs; no URL in a check. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {
       "id": "round1-6",
@@ -71,8 +71,8 @@
       "source_start_line": 497,
       "source_sha256": "5e24ea011cb3bc2bdfb070bb2e5fc57c9ef41b4fe936e804e7fb8a06db9929cf",
       "target": "sections/gate.md.tmpl",
-      "target_sha256": "4b22c3e16210614b3a7d1c46744e630c44d6407aea6df9e7455fbca95de35bec",
-      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references."
+      "target_sha256": "a35086223974a7fe6ac9adbfc5d80ce6206a01aaa21fc057e474be4987e9807b",
+      "change": "Point Seat C at the dedicated canonical rubric and checklist; retain both review methodologies and fail closed on unreadable required references. The consolidator fallback and the scoped delta review seat move from Opus 5.5 to Opus 5.6. Round 1 does not repeat the concurrency suites Integrate ran 5x. Pre-push guard scan is the read-only gstack-lane scan."
     },
     {
       "id": "round1-7",
@@ -80,8 +80,8 @@
       "source_start_line": 610,
       "source_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "8868d82a50e7f01709a54a66052be3c7fbf6b8221c254f93b05ad4cca0d734ab",
-      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
+      "target_sha256": "9c128300c9122bf0279292ef2f3dc9b3f0b9d4ce842ee736590c759321df1644",
+      "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI. Packet values are pasted as plain words or single-quoted (pr_title_sh). Late documentation edits are limited to hand-written prose (anything else blocks the packet), and an existing PR gets the scanned title and body before the push. Round two: literal redaction commands, finish-scan-hash-publish order, default branch from the packet, single-quoted docs message, resume by remote ref. Final list: settled head, two body files, look before create, audit classifies pages, resume by crash point. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {
       "id": "round1-8",
@@ -90,7 +90,7 @@
       "source_sha256": "528fd51bb007f43824d929c8aec3389f5c1af4820113af4cbbbbf3777af132d4",
       "target": "sections/release.md.tmpl",
       "target_sha256": "cb423ef43cfcda6e332f4dd9867db969c647c33099982e0746a8479fa52e9601",
-      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections"
+      "change": "v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {
       "id": "round1-9",
@@ -99,7 +99,7 @@
       "source_sha256": "a0535283d0412de46c0064e1335782a26b2af64b8e283ebb6affda81f4e82947",
       "target": "sections/release.md.tmpl",
       "target_sha256": "76d413e0c45f1547cb453deecfa3c61b27965f3cd25aa28f241a23a87b01fab2",
-      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections; v1.110.3 merge lints: slug/branch read via gstack-slug --get, explicit run_in_background on waited dispatches, temp cleanup without rm -f"
+      "change": "v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     },
     {
       "id": "round1-10",
@@ -107,8 +107,8 @@
       "source_start_line": 757,
       "source_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
       "target": "sections/workflow-reference.md.tmpl",
-      "target_sha256": "75aa8fad8466a55f6100a61c2444a3eb2cfb0df16526eac81e4b15763b4c1fd9",
-      "change": "v1.110.3 port: /ship invocations renamed /gstack-ship; state-root paths via gstack-paths (state-root ratchet); /gstack-ship skip-list headings follow upstream's renamed sections"
+      "target_sha256": "383eeefcbf5514392389abfe20253796ed845356f07620da260b39314299ab06",
+      "change": "The dispatch model selector adds claude-opus-5-6 and marks claude-opus-5-5 as explicit override only. The launch arguments gain suiteShards. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). checks[] source field; shipAttempt removed. Round two: base_branch in the packet, location-free extraFixes checks. Final list: host and slug in the packet, suiteShards 1 for small suites. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
     }
   ]
 }

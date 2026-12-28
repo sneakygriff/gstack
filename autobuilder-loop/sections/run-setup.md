@@ -120,7 +120,10 @@ mint a new one over a run whose `state.json` names a live workflow.
 
 An **R-class Haiku resolver/scribe** subagent authors every brief into `$RUN_DIR/briefs/` and returns
 only its path; every subagent writes its full report into `$RUN_DIR/reports/`. You never author
-briefs and never inline repo/source content into prompts.
+briefs and never inline repo/source content into prompts. A task brief names TARGETED checks only
+(typecheck, lint, the test files of its change). Never put the full test suite in a task brief:
+Integrate runs it once per unit. A brief that truly needs it says so as `scope: full_suite`, and
+the unit script moves it to Integrate.
 
 **Probe Fable** now (per Model routing) and cache the routing decision for the whole run.
 
@@ -135,7 +138,7 @@ lane's rows spill to the next lane in the routing table; absent/cooling lanes ar
 milestone and gate start. Operator notes, printed
 once, never blocking: **L2 needs a one-time interactive login** (`CLAUDE_CONFIG_DIR=~/.claude-overflow
 claude` → `/login` with the second account; until then L2 is ABSENT and T3 spills to L3 Astra → L1
-Opus 5.5); pooling two subscriptions is the operator's call (plan terms assume individual use).
+Opus 5.6); pooling two subscriptions is the operator's call (plan terms assume individual use).
 
 **Permissions (auto mode).** The operator needs ONE allow rule for `~/.claude/skills/gstack/bin/gstack-lane`.
 A denied lane launch → that lane is ABSENT for the run; spill. NEVER work around the denial (no inlined
@@ -156,7 +159,7 @@ NOT read the plan into your own context.
 **Chunk into ship-units (BEFORE the freeze — this is a hard requirement, not a preference).**
 <!-- retro-2026-10-19 item 6 --> Unchunked runs balloon: past runs ended at 10-20k lines of diff in one
 deploy, where nobody still holds full context. So: an **orchestration-class** subagent (Fable / Opus
-5.5 / Opus 4.8-max) estimates production LOC per milestone and decides any split — judgment, never R
+5.6 / Opus 4.8-max) estimates production LOC per milestone and decides any split — judgment, never R
 work. Group consecutive milestones into **ship-units of ≤2,500 projected production LOC** (tests do
 not count toward the cap). A SINGLE milestone projected over the cap is split here, at resolution,
 with the split shown to the user — never silently, never after the freeze. Pre-agreed cut boundaries
@@ -224,11 +227,13 @@ preamble's 5+ rule. Record the answers in the audit trail and `state.json`.
 6. **Cooling Codex lane on an ORDINARY gate** — wait for the reset (recommended) / close the gate
    `DEGRADED` and ship it with this answer as the accepted record (`acceptDegraded`). Critical gates
    always wait.
+7. **Publishing** — after a gate that allows shipping, YOU push each ship-unit's branch and open or update its PR (step f,
+   *Publish the packet*): yes for this run / ask per unit. Skip the question when the user's request already says so.
 
 **Unattended mode.** When no operator message has arrived for **45 minutes** (default) and a
 decision point is reached, take the recommended option, log `auto-decided (unattended): <question>`
 in the audit trail, and continue with the next independent unit. **One-way doors are queued, never
-auto-decided:** merge without CI, force push, any production touch, scope additions, user-visible
+auto-decided:** a push or PR not covered by item 7, merge without CI, force push, any production touch, scope additions, user-visible
 copy. Keep working on anything that does not depend on them; collect every question raised while
 unattended into ONE packet the operator answers in one sitting.
 <!-- PRESERVED:round1-4:END -->

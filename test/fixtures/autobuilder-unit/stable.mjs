@@ -3,6 +3,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { loadScript, SHA, DEFAULT_SCRIPT } from './lib.mjs'
+import { receiptOf } from './harness.mjs'
 const AF = Object.getPrototypeOf(async function () {}).constructor
 async function run(body, extra) {
   const prompts = []
@@ -11,25 +12,22 @@ async function run(body, extra) {
     prompts.push(o.label + '\n' + p)
     if (/\[object Object\]/.test(p)) throw new Error('object leak in ' + o.label)
     const L = o.label
-    if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [] }
+    if (L.startsWith('refresh')) return { status: 'READY', disjoint: true, baseline: 'GREEN', tasks: [], project: { checks: [{ name: 'typecheck', command: 'tsc' }], full_suite_command: 'npm test', test_file_command: 'npm test @FILE@' } }
     if (L.startsWith('wave')) return { head: SHA('a'), worktrees: [] }
     if (L.startsWith('build') || L.startsWith('fix')) return { status: 'DONE', head: SHA('b'), test_result: 'ok', checks: [{ name: 'x', command: 'x', exit_code: 0 }] }
-    if (L.startsWith('integrate')) return { status: 'GREEN', prod_loc: 10, test_loc: 1, linear: true, files: [] }
+    if (L.startsWith('integrate')) return { status: 'GREEN', head: SHA('c'), prod_loc: 10, test_loc: 1, linear: true, files: [], suite_failing_complete: true, receipt: receiptOf(L, p, SHA('c'), {}) }
     if (/gate start/.test(L)) return { guard_exit: 0, guard_lines: ['no_changes=true'], reviewed_sha: SHA('c'), files_since_base: [], files_since_prev: [] }
     if (/seat C/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS', final_line: 'REVIEW_COMPLETE: findings=0', actual_model: 'claude-fable-5-1' }
     if (/seat X/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS', verdict_line: 'VERDICT=PRESENT_CLEAN' }
     if (/docker|mutation/.test(L)) return { member: 'm', status: 'PRESENT', verdict: 'PASS' }
     if (/consolidate/.test(L)) return { verdict: 'CLEAN', members_present: { seat_c: 'PRESENT', seat_x: 'PRESENT' }, p1: [], fixes: [], deferred_p2: [], members: 'x' }
     if (/\/ship prepare/.test(L)) return { status: 'COMMITTED', code_changed: false, reviewed_tree: SHA('e') }
-    if (/\/ship publish/.test(L)) return { status: 'PUBLISHED', pr_number: 1, head: SHA('d') }
     if (/files/.test(L)) return { head: SHA('d'), files: ['CHANGELOG.md'], snap_tree: SHA('e') }
-    if (/pre-push guard/.test(L)) return { exit_code: 0, lines: ['no_changes=true'], head: SHA('d'), files_since: [], tree_delta: [] }
+    if (/ PR body$/.test(L)) return { status: 'WRITTEN', title: 't' }
+    if (/ rows$/.test(L)) return (JSON.parse((p.match(/with exactly these ids in the order given: (\[.*?\])/) || [])[1] || '[]').join('\n') || 'none')
+    if (/guard scan$/.test(L)) return { exit_code: 0, lines: ['scan=clean', `scanned_head=${SHA('d')}`, `base_sha=${SHA('0')}`, 'commits=1'], head: SHA('d'), files_since: [], tree_delta: [], reviewed_tree: SHA('8'), body_blob: SHA('6') }
     if (/fact-check/.test(L)) return { verdict: 'CLEAN', p1: [], doc_fixes: [], members: 'f' }
-    if (/^repo identity/.test(L)) return { lines: ['ID repo ok github.com/a/b scheme=scp user=git port=', 'ID lane ok github.com/a/b scheme=scp user=git port=', 'ID push1 ok github.com/a/b scheme=scp user=git port=', 'PUSH_N 1'] }
-    if (/ verify push$/.test(L)) return { line: `API exit=0 ref=ok sha=${SHA('d')} reason=ok` }
-    if (/ push$/.test(L)) return { line: `PUSH exit=0 local=${SHA('d')} reason=ok` }
-    if (L === 'find PR') return { line: `PR exit=0 number=1 state=OPEN cross=false head_repo=a/b head_ref=b head=${SHA('d')}` }
-    if (/CI/.test(L)) return { line: `CI status=READY head=${SHA('d')} reason=ci:pass pass=1 fail=0 pending=0` }
+    if (/^repo identity/.test(L)) return { lines: ['ID repo ok github.com/a/b scheme=scp user=git port=', 'ID lane ok github.com/a/b scheme=scp user=git port=', 'ID push1 ok github.com/a/b scheme=scp user=git port=', 'PUSH_N 1', 'DEFAULT main'] }
     if (L === 'gated head') return SHA('c')
     return 'ok'
   }
@@ -37,7 +35,7 @@ async function run(body, extra) {
   const r = await new AF('args', 'agent', 'parallel', 'phase', 'log', body)(args, agent, async t => Promise.all(t.map(f => f())), () => {}, () => {})
   return { prompts, status: r.status }
 }
-export const OPTIONAL_ARGS = ['gateAttempt', 'context', 'gateFocus', 'dockerFocus', 'shipNotes', 'mergeNotes', 'shipExtra', 'shipAttempt', 'deltaKnown', 'privtest', 'synModel', 'deltaModel', 'shipModel', 'verdictParser']
+export const OPTIONAL_ARGS = ['gateAttempt', 'context', 'gateFocus', 'dockerFocus', 'shipNotes', 'mergeNotes', 'shipExtra', 'deltaKnown', 'privtest', 'synModel', 'deltaModel', 'shipModel', 'verdictParser', 'suiteShards']
 export async function runStable(scriptPath = DEFAULT_SCRIPT) {
   const { body } = loadScript(scriptPath)
   const a = await run(body, {})
@@ -49,5 +47,5 @@ export async function runStable(scriptPath = DEFAULT_SCRIPT) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const r = await runStable(process.argv[2] || DEFAULT_SCRIPT)
   console.log('absent:', r.absentStatus, r.prompts, 'empty:', r.emptyStatus, 'identical:', r.identical, '| with optional args differs (expected):', r.changesWhenSet)
-  process.exitCode = r.identical && r.changesWhenSet && r.absentStatus === 'READY' ? 0 : 1
+  process.exitCode = r.identical && r.changesWhenSet && r.absentStatus === 'READY_TO_PUBLISH' ? 0 : 1
 }

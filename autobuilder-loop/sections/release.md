@@ -38,7 +38,7 @@ gets its covering gate run NOW — **never ship ungated code** — and is then r
 
 **Run /gstack-ship as a skip-listed dispatch.** <!-- retro-2026-10-19 item 8 --> A Haiku (max) subagent
 READS `~/.claude/skills/gstack/ship/SKILL.md` from disk and executes ship for this increment (the
-unit script re-dispatches a merge-conflicted prepare on Opus 5.5 itself; `shipModel` is only an
+unit script re-dispatches a merge-conflicted prepare on Opus 5.6 itself; `shipModel` is only an
 override). When the unit's gate is `CLEAN` (or `DEGRADED` with an operator-accepted record — `acceptDegraded`), its brief carries the
 SKIP LIST, named by heading text, never step number — the gate is the review: skip everything from
 **Pre-Landing Review** through **Fix-First and persistence** (Review Army specialists, exploratory QA,
@@ -46,18 +46,101 @@ finding dedup), **Early Greptile PR (after the free tests pass)**, **Address rev
 (if PR exists)**, **Adversarial review**, **Outside Voices — Advisory Panel (recommendation only; the user decides)**, and replace
 **Bind the reviews** with saving `gstack-wtree` (after the base merge) as `reviewed_tree`; skip the
 **Verification Gate** too — the script binds `reviewed_tree` to the merged gated tree and refuses a
-pushed tree that differs beyond release bookkeeping. Do only merge base, that snapshot, version bump,
-CHANGELOG entry, commit, push, PR, CI bind. CHANGELOG accuracy is ONE Haiku-max fact-check, claim by claim against the code at the PR head, BEFORE the CI run, folded into the same
+head to publish that differs beyond release bookkeeping. Do only merge base, that snapshot, version bump,
+CHANGELOG entry, commit; the unit script stops there, before any push. CHANGELOG accuracy is ONE Haiku-max fact-check, claim by claim against the code at the head to publish, folded into the same
 commit — no multi-member delta gate. A code change /gstack-ship still makes (e.g. a merge-conflict
 resolution) gets the scoped delta review. **Fail closed (ship and PATCH):** a delta review, fact-check,
-file inventory or push whose result is missing, incomplete or not an explicit PASS blocks publication —
-never a pass, never a `[P1]`; an incomplete one re-runs once, then the unit is `BLOCKED` with the
-reason. Prepare returns `reviewed_tree` (missing → `BLOCKED`); publish returns `PUBLISHED | BLOCKED`,
-and only `PUBLISHED` (pushed, at the guarded head) counts as published. The /gstack-ship checkpoint is part of THIS loop's contract — an
+file inventory, PR text or guard scan whose result is missing, incomplete or not an explicit PASS means no
+packet — never a pass, never a `[P1]`; an incomplete review re-runs once, then the unit is `BLOCKED` with the
+reason. Prepare returns `reviewed_tree` (missing → `BLOCKED`). The /gstack-ship checkpoint is part of THIS loop's contract — an
 operational step, not one of the human-owned business skills.
 
-**After /gstack-ship returns, resolve the PR before building on top of it.** /gstack-ship updates the SAME PR on
-re-invocation — stacking N checkpoints on one branch makes the final PR the full-run diff again. With
+**Publish the packet (you, in this session).** `READY_TO_PUBLISH` (ship and PATCH) means committed,
+reviewed and scanned — NOT pushed. A workflow agent cannot see who asked for a push, so the script never
+publishes; you hold the user's request, and here every command is visible to them and to the repository's hooks.
+Work from the result's `publish` packet with literal values, one plain command per step. Its repo (`<repo>` =
+host/owner/name; `<host>` and `<slug>` = owner/name are its parts), branches, SHAs and paths are allowlisted plain words.
+Any other value (a title, a commit message) is pasted ONLY as one single-quoted word, embedded `'` written `'\''` — never
+inside double quotes, where a backtick or `$` runs. The one file you edit is the publish file, `<pr_body_file>.publish`
+(`<publish_file>` below); the packet's own body file stays as written, so its blob still checks on every resume. In the
+repository you compare file names, never contents. **A step that fails, answers nothing or answers something else stops
+the publication.**
+1. **Authority.** Go on only if the user's own request or the policy packet's *Publishing* answer covers pushing this
+   branch and opening its PR; otherwise AskUserQuestion first, naming repo, branch, head and PR title.
+   `shipped_open: true` also needs the recorded shortcut decision.
+2. **Packet still true, and which head.** `git -C <lane> status --porcelain` prints nothing and
+   `git hash-object --no-filters <pr_body_file>` = `pr_body_blob`. `git -C <lane> rev-list --parents -n 1 HEAD` settles
+   `<head>` for every later step: its first SHA is the packet's `head` → that one. Exactly two SHAs, the second being the
+   packet's `head` (ship units only) → the first: the documentation commit of an earlier run, which must pass the file-name
+   checks and the scan of step 3 again. Anything else is `BLOCKED`.
+3. **Documentation audit (ship units; a PATCH skips it).** Done already when step 2 found its commit or the publish file has
+   a `## Documentation` section. Otherwise dispatch the audit subagent of ship's Step 14.5
+   (`ship/sections/documentation.md`), base `base`: it needs the Agent tool, which workflow agents
+   lack. Add to its prompt: "decisions holds one line per path of files_updated, `hand-written: PATH` or `generated: PATH`;
+   generated = a tool writes the file or its header says so". Reading the content diff and every doc edit are that
+   subagent's work; yours are its envelope and the file-name checks below. `blocked` follows its Blocked recovery. Write
+   its outcome under `## Documentation` into the publish file (the packet's text first) before any commit, so a resume has it.
+   Nothing after this point is regenerated, tested or reviewed, so this late path takes
+   **plain prose only**: every edited file ends in `.md`, `.txt` or `.rst` and is not generated output (no
+   template such as `<file>.tmpl` beside it, not `linguist-generated`, and the audit says `hand-written`; a path it does not
+   classify counts as generated). Any other edit — a
+   `.tmpl` or `.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing; it goes back
+   through a reviewed change of its own (PATCH-style: regenerate, delta review, fact-check, new packet). If the edits are
+   all prose: commit with `gstack-lane commit --cwd <lane> --base <base> -m '<docs message>'`, then `git -C <lane> diff
+   --no-renames --name-status <packet head> HEAD` must list exactly the audit's validated `files_updated`, each `M` or `A` and
+   each passing that test; anything else is `BLOCKED`. Re-run `gstack-lane scan --cwd
+   <lane> --base <base>` (it must print `scan=clean`); its `scanned_head` is `<head>` from here on.
+4. **PR text.** First find the PR it belongs to: `env -u GH_REPO -u GH_HOST
+   gh pr list --repo <repo> --head <branch> --state open --json number,isCrossRepository,headRefOid`. None: step 7 creates
+   it. One that is not cross-repository: the unit is stacked on it, or it is the PATCH's `pr`. Anything else, or a PATCH
+   without its `pr`, stops here. Read an existing PR's body
+   (`env -u GH_REPO -u GH_HOST gh pr view <n> --repo <repo> --json body`), then go in this order — finish, scan, hash, publish:
+   - **Finish** the publish file. Ship unit: the packet's text plus the `## Documentation` section; a stacked unit carries
+     over every entry of its "Known issues (shipped open)" section that the new text lacks. PATCH: the whole current body
+     plus the packet's follow-up section — or the current body alone when it already holds that section.
+   - **Scan** it and the title with exactly these two commands: `~/.claude/skills/gstack/bin/gstack-redact --from-file
+     <publish_file> --repo-visibility unknown --json` and `printf '%s' <pr_title_sh> | ~/.claude/skills/gstack/bin/gstack-redact
+     --repo-visibility unknown --json`. Exit 0 = clean. 2 = MEDIUM: AskUserQuestion per finding (unattended: stop). 3 = a
+     credential: stop, have it rotated. Anything else = the scan did not run: stop. After any change to either text run
+     both again; a changed title is quoted by the same rule. Run nothing else from ship's Step 19: it writes a
+     placeholder body, creates or edits a PR itself, wants a version in the title and goes on after errors.
+   - **Hash** the scanned file: `git hash-object --no-filters <publish_file>`. Directly before each `gh pr edit` or `gh pr
+     create` below the file must still have that hash; otherwise back to the scan.
+   - An existing PR gets those bytes now, before the push, and never after it — editing a PR after a push can cancel its running
+     CI: `env -u GH_REPO -u GH_HOST gh pr edit <n> --repo <repo> --title <pr_title_sh> --body-file <publish_file>` (a PATCH leaves
+     out `--title`: the PR keeps its own).
+5. **Push** exactly that commit, never forced: `git -C <lane> push origin <head>:refs/heads/<branch>`. A rejected push
+   (non-fast-forward) is `BLOCKED`, not a reason to force.
+6. **Verify through the forge API**, never over git (a redirected remote would fool both): `env -u GH_REPO -u GH_HOST
+   gh api --hostname <host> repos/<slug>/git/ref/heads/<branch>` must name `refs/heads/<branch>` and `<head>`.
+7. **PR.** Look before you create, on every run: the `gh pr list` of step 4 again. One PR, not cross-repository, with
+   `headRefOid` = `<head>` (a PATCH: and the number `pr`) is this unit's PR: keep it, go on at step 8. Only an empty list, and
+   never for a PATCH, allows `env -u GH_REPO -u GH_HOST gh pr create
+   --repo <repo> --base <base_branch> --head <branch> --title <pr_title_sh> --body-file <publish_file>`; the same list must
+   then show that PR. Right after a push the forge can lag: read it again for up to a minute before you judge. Anything else
+   stops. `base_branch` is the default branch the forge names (never assume `main`); `pr_title_sh` is already quoted: paste it
+   as is, so the repository's hooks see the title in a plain command.
+8. **Record it.** Fill the PR number (in `phase` and `prs`) and `<head>` into the packet's `record_pr` and pass it to
+   `gstack-autobuilder-ops state '<record_pr>'` (plain words only, so the single quotes hold). PATCH accepts only a PR recorded there, so an unrecorded PR is unfinished.
+9. **CI, for that head.** Prefer the project's or the app's own PR/CI tool. Without one: `gstack-ci-state --pr <n> --repo
+   <repo> --head <head> --wait 7200` (read-only; run it in the background). Only its exit 0 / `status=READY` is green;
+   `ci:none` is green only when you have established that the repository has no CI. The unit is `READY` now, not earlier.
+
+A hook, permission check or remote that refuses a step is reported with its text and the unit waits: never reword,
+wrap or reroute the command to get past it.
+
+**On a resume** nothing is assumed. Run steps 1 and 2 (they settle `<head>`), then read the remote ref with step 6's command;
+here an HTTP 404 means absent. Stopped after:
+- step 3: the ref is absent or an ancestor of `<head>` (`git -C <lane> merge-base --is-ancestor <remote sha> <head>` exits 0) =
+  not pushed. The audit is not repeated (step 3 says when it is done); go on at step 4.
+- step 4: the same ref; step 4 again builds the same text, then step 5.
+- step 5: the ref is `<head>` = pushed. Step 4 without its edit, no second push, then step 7.
+- step 7: the same ref; step 7 finds the PR and creates nothing.
+- step 8: the same; step 8 writes the same record again, then step 9.
+- Any other ref is `BLOCKED`.
+
+**After publication, resolve the PR before building on top of it.** A further checkpoint on the same branch updates the
+SAME PR — stacking N checkpoints on one branch makes the final PR the full-run diff again. With
 **merge-on-green = yes**, wait for green CI and squash-merge it yourself (no question). Otherwise
 AskUserQuestion ONCE per checkpoint (unattended: queued — merging is a one-way door):
 - **A) Land it now (recommended)** — the user merges (or /land-and-deploy runs); the next unit gets

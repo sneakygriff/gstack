@@ -1,0 +1,38 @@
+ RUN  v4.1.8 @ROOT@
+
+ ❯ test/seed-defang.integration.test.ts (9 tests | 9 skipped) 759ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  test/seed-defang.integration.test.ts > seed defang — create-only NOOP proof suite (catalog-b1 T9)
+PrismaClientKnownRequestError: 
+Invalid `db.category.count()` invocation in
+@ROOT@/test/seed-defang.integration.test.ts:163:19
+
+  160 // schema runs the full migration history before this test ever calls seed().
+  161 // hours:0 / users:0 stay zero because neither migration touches those tables.
+  162 const [cats, prods, hours, users] = await Promise.all([
+→ 163   db.category.count(
+The table `seed_defang_test_@HEX@.categories` does not exist in the current database.
+ ❯ Gr.handleRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:237:12
+ ❯ Gr.handleAndLogRequestError node_modules/@prisma/client/src/runtime/RequestHandler.ts:183:11
+ ❯ Gr.request node_modules/@prisma/client/src/runtime/RequestHandler.ts:152:11
+ ❯ a node_modules/@prisma/client/src/runtime/getPrismaClient.ts:938:23
+ ❯ test/seed-defang.integration.test.ts:162:41
+    160|     // schema runs the full migration history before this test ever ca…
+    161|     // hours:0 / users:0 stay zero because neither migration touches t…
+    162|     const [cats, prods, hours, users] = await Promise.all([
+       |                                         ^
+    163|       db.category.count(),
+    164|       db.product.count(),
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  9 skipped (9)
+   Start at  15:00:14
+   Duration  1.13s (transform 104ms, setup 5ms, import 16ms, tests 759ms, environment 0ms)
+
+
+::error file=@ROOT@/test/seed-defang.integration.test.ts,title=test/seed-defang.integration.test.ts > seed defang — create-only NOOP proof suite (catalog-b1 T9),line=162,column=41::PrismaClientKnownRequestError: %0AInvalid `db.category.count()` invocation in%0A@ROOT@/test/seed-defang.integration.test.ts:163:19%0A%0A  160 // schema runs the full migration history before this test ever calls seed().%0A  161 // hours:0 / users:0 stay zero because neither migration touches those tables.%0A  162 const [cats, prods, hours, users] = await Promise.all([%0A→ 163   db.category.count(%0AThe table `seed_defang_test_@HEX@.categories` does not exist in the current database.%0A⎯⎯⎯⎯%0ASerialized Error: { code: 'P2021', constructor: 'Function' }%0A
