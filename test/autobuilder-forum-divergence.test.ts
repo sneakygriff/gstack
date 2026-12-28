@@ -111,13 +111,14 @@ describe('autobuilder-loop forum vs outside-voices panel — divergence pin (M3 
     });
 
     // v1.8.0 (retro-2026-10-19 item 7) adds the reference unit workflow
-    // autobuilder-unit.js as the third file. This pin still fails loudly
-    // (rather than silently under-covering) if a future edit adds a fourth
+    // autobuilder-unit.js as the third file; autobuilder-preflight.js (the
+    // in-session model check before a launch) is the fourth. This pin still fails loudly
+    // (rather than silently under-covering) if a future edit adds another
     // file under autobuilder-loop/ that this test doesn't also scan.
     test('all autobuilder entrypoints and sections are included in the policy scan', () => {
       const dir = path.join(ROOT, 'autobuilder-loop');
       const entries = fs.readdirSync(dir).filter((f) => !f.startsWith('.'));
-      expect(entries.sort()).toEqual(['SKILL.md', 'SKILL.md.tmpl', 'autobuilder-unit.js', 'sections']);
+      expect(entries.sort()).toEqual(['SKILL.md', 'SKILL.md.tmpl', 'autobuilder-preflight.js', 'autobuilder-unit.js', 'sections']);
       const manifest = JSON.parse(fs.readFileSync(path.join(sectionDir, 'manifest.json'), 'utf8'));
       const covered = ['manifest.json', 'preservation.json', ...manifest.sections.flatMap((entry: { file: string }) => [entry.file, `${entry.file}.tmpl`])];
       expect(fs.readdirSync(sectionDir).filter(f => !f.startsWith('.')).sort()).toEqual(covered.sort());

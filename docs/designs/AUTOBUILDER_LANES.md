@@ -222,6 +222,13 @@ Keep routing POLICY in the skill; put MECHANICS in the helper.
   recording the runtime model id). Writes/merges `<dir>/lanes.json` (`status: ok|cooling|absent`,
   `reason`, `next_probe_at`, `runtime_model`). Respects `next_probe_at` (does not hammer a cooling
   account). Prints ONE line per lane.
+- `gstack-lane probe --run-dir <dir> --unit-args <json> [--l1-answers <json>]` — the check before a unit launch: one small
+  review-mode call per distinct lane, model and effort of the unit, judged by the unit script's own functions
+  (`lib/unit-preflight.ts` loads `autobuilder-unit.js` with a stub `agent()`; no acceptance rule is copied). In-session models
+  are called by `autobuilder-loop/autobuilder-preflight.js`. Exit 0 GO, 10 STOP, 11 UNPROVEN. It relies on these names
+  in the unit script: the functions listed in `USED`, `checkGap`, the final `return await main()`, the label `probe …` of
+  the quota classifier, and the launch text `run --run-dir … --lane lN --mode impl|review … --model M --effort E`. If one is
+  gone the check fails with exit 1; it never passes.
 - `gstack-lane run --run-dir <dir> --lane l2|l3|l4 --mode impl|review --model <id> --effort <e>
   --cwd <worktree> --prompt-file <f> --out <f> [--schema <f>] [--timeout <s>] [--retry-timeout <s>]
   [--tier T0..T3] [--allow-cmd <prefix>]… [--allow-credit-billing]` (l4: `review` only — `l4 impl` is

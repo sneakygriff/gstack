@@ -181,6 +181,13 @@ running as, nothing else". A Fable id → cache "Fable available" for the run. A
 error → cache "unavailable", route orchestration/synthesis/Seat C to **Opus 5.6** (then Opus 4.8-max)
 and print "Fable unavailable in this runtime (probe returned <id>); routing synthesis to Opus 5.6."
 
+This probe picks the route for the run; it does not show that the gate will accept the review. That is what the lane
+check before every unit launch is for (`gstack-lane probe --unit-args`, run setup step 0). It rehearses the unit script's
+own functions with the answers the models really gave, per lane, model and effort, and reports each as works, signed out,
+not installed, no quota, model not available, evidence would be rejected, turned off, or unknown. Unknown never counts as
+working. A role the script itself would move to another lane is reported and allowed; a required role that would stop the
+unit stops the launch.
+
 **Resolve the bare `opus` alias in the same step** (one probe, `model: opus`) only if you will use
 it: → Opus 5.6: orchestration AND T2/T3; → Opus 5.5: pass `claude-opus-5-6` by full id instead; → an earlier Opus 5: T2/T3 ONLY; → Opus 4.8: the
 orchestration floor. No Fable / Opus 5.6 / Opus 4.8 route for orchestration → STOP (`BLOCKED` /

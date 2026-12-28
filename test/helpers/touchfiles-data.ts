@@ -1626,6 +1626,7 @@ export const FREE_TOUCHFILES: Record<string, string[]> = {
   'test/skill-size-budget.test.ts': ['SKILL.md*', '*/SKILL.md*', '*/sections/**', 'scripts/resolvers/**', 'test/helpers/carve-guards.ts'],
   'test/autobuilder-packaging.test.ts': ['autobuilder-loop/**', 'scripts/resolvers/autobuilder.ts', 'scripts/resolvers/sections.ts', 'scripts/resolvers/preamble/generate-ask-user-format.ts', 'review/checklist.md'],
   'test/autobuilder-unit-harness.test.ts': ['autobuilder-loop/autobuilder-unit.js', 'test/fixtures/autobuilder-unit/**'],
+  'test/gstack-lane-preflight.test.ts': ['bin/gstack-lane', 'lib/unit-preflight.ts', 'lib/verdict-parser.ts', 'autobuilder-loop/autobuilder-unit.js', 'autobuilder-loop/autobuilder-preflight.js', 'test/helpers/gstack-lane-harness.ts'],
   'test/autobuilder-efficiency.test.ts': ['autobuilder-loop/**', 'lib/autobuilder-*.ts', 'scripts/resolvers/autobuilder.ts', 'scripts/resolvers/sections.ts', 'test/fixtures/autobuilder-unit/**'],
   'test/autobuilder-queue.test.ts': ['autobuilder-loop/autobuilder-unit.js', 'lib/autobuilder-*.ts', 'test/fixtures/autobuilder-unit/**'],
   'test/autobuilder-ops.test.ts': ['autobuilder-loop/autobuilder-unit.js', 'lib/autobuilder-ops.ts', 'lib/autobuilder-ops-cli.ts', 'bin/gstack-autobuilder-ops'],

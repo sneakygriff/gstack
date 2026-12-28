@@ -17,8 +17,8 @@
       "source_start_line": 251,
       "source_sha256": "c42a3c633131e2e36cc2e94f496c2822426056f27b3aba790a6c07a851dfa98a",
       "target": "sections/run-setup.md.tmpl",
-      "target_sha256": "a65508ac9fd1e6715db8f66550ec591701fc5f47515816d625d025b416243f06",
-      "change": "Ship-unit split estimates and T3 lane wording move from Opus 5.5 to Opus 5.6. Task briefs name targeted checks only; the full suite is Integrate's. Policy packet item 7 (Publishing) and the unattended rule cover pushes. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
+      "target_sha256": "8d6ff779ba678c628bb42ab242e30ee63aebca85ce3388fb1a932622ec221d38",
+      "change": "Ship-unit split estimates and T3 lane wording move from Opus 5.5 to Opus 5.6. Task briefs name targeted checks only; the full suite is Integrate's. Policy packet item 7 (Publishing) and the unattended rule cover pushes. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f The lanes, models and efforts of a unit are checked before every launch (probe --unit-args)."
     },
     {
       "id": "round1-1",
@@ -35,8 +35,8 @@
       "source_start_line": 98,
       "source_sha256": "cf98a5e0ab1189fa6dedee791a9274cea90fa5dd33bb14ce9680b259f9d6a042",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "c84c02510e7b33cc55d20b3a2ab67856949791629cea57eac1b488160ffcee3c",
-      "change": "Every Opus 5.5 route becomes Opus 5.6 and Opus 5.6 may orchestrate. Opus 5.5 is dispatched only by an explicit per-task override, may keep orchestrating a session already running on it, and stays in the Seat C runtime allowlist. claude-opus-5 stays refused for orchestration. The synthesis row drops its stale L2 step (the workflow chain is Fable, Opus 5.6, Opus 4.8, all L1); the synModel/deltaModel/seatCModel values and the T2/T3 actual_model check are stated. Fable 5.2 joins Fable 5.1 in the orchestration class. One sharded gstack-suite-shards run counts as the one full-suite runner. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
+      "target_sha256": "2aa745626ca36deadd23254566acd2539bf3f1d23ddab0dc098321bc57183ba4",
+      "change": "Every Opus 5.5 route becomes Opus 5.6 and Opus 5.6 may orchestrate. Opus 5.5 is dispatched only by an explicit per-task override, may keep orchestrating a session already running on it, and stays in the Seat C runtime allowlist. claude-opus-5 stays refused for orchestration. The synthesis row drops its stale L2 step (the workflow chain is Fable, Opus 5.6, Opus 4.8, all L1); the synModel/deltaModel/seatCModel values and the T2/T3 actual_model check are stated. Fable 5.2 joins Fable 5.1 in the orchestration class. One sharded gstack-suite-shards run counts as the one full-suite runner. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f The Fable probe picks the route; the lane check before each launch shows whether its review is accepted."
     },
     {
       "id": "round1-3",
@@ -107,8 +107,8 @@
       "source_start_line": 757,
       "source_sha256": "e2878bb37257bd35393e1505e26be2a989500fec1913a62e0badf8e87de58861",
       "target": "sections/workflow-reference.md.tmpl",
-      "target_sha256": "7f37e3c8a504dec507275905419473b2dc366893011072466c8f9eaa6ce778d9",
-      "change": "The dispatch model selector adds claude-opus-5-6 and marks claude-opus-5-5 as explicit override only. The launch arguments gain suiteShards. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). checks[] source field; shipAttempt removed. Round two: base_branch in the packet, location-free extraFixes checks. Final list: host and slug in the packet, suiteShards 1 for small suites. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f sensitiveGlobs text: replaces the default classifier, test files included. Adds the briefsAt argument."
+      "target_sha256": "d1927c90b4c1ece4dc865e368cbba8e170d03c535c9e082acaeb8af79592206e",
+      "change": "The dispatch model selector adds claude-opus-5-6 and marks claude-opus-5-5 as explicit override only. The launch arguments gain suiteShards. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). checks[] source field; shipAttempt removed. Round two: base_branch in the packet, location-free extraFixes checks. Final list: host and slug in the packet, suiteShards 1 for small suites. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f sensitiveGlobs text: replaces the default classifier, test files included. Adds the briefsAt argument. The launch recipe names the lane check that comes first."
     }
   ]
 }
