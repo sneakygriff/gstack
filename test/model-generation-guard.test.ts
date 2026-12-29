@@ -24,6 +24,7 @@ const HISTORY: readonly RegExp[] = [
   /(^|\/)test\//,
   /^CHANGELOG\.md$/,
   /^docs\/fork\/CHANGELOG\.md$/,  // sneakygriff fork changelog
+  /^docs\/fork\/must-survive\.json$/,  // sneakygriff fork: generated list that quotes lines of other files
   /^changelog\.d\//,
   /^docs\/archive\//,
   /^docs\/designs\//,

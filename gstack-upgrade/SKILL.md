@@ -187,16 +187,21 @@ those commits. Gate it:
    in `$INSTALL_DIR`.
 2. If BOTH are empty, the reset is provably safe — run the fallback block
    below without asking.
-3. Otherwise ask via AskUserQuestion (one-way door — destructive), listing
-   exactly what will be discarded: each dirty file and each unpushed commit
-   by hash + subject. Options: **A)** Discard them and upgrade (reset) —
-   requires the explicit letter; **B)** Abort the upgrade so the user can
-   rescue their work first (recommended when local commits exist). Never
+3. If the second lists ANY commit, STOP. This checkout is a fork: a reset would
+   replace its own skills with upstream's, so discarding commits is not an option
+   here, not even on request. Tell the user how many commits it has and that the
+   update is a merge done in a separate worktree (docs/fork/README.md).
+4. Only dirty files: ask via AskUserQuestion, listing each one. Options:
+   **A)** Stash them and upgrade (reset) — requires the explicit letter;
+   **B)** Abort the upgrade so the user can rescue their work first. Never
    proceed on a vague reply.
 
 ```bash
 cd -- "${INSTALL_DIR:?INSTALL_DIR is not set: re-run Step 2 and substitute the printed path}" || exit 1
 { [ -f VERSION ] && [ -f setup ] && [ -f bin/gstack-config ] && _p=$(git rev-parse --show-prefix 2>/dev/null) && [ -z "$_p" ] && [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ]; } || { echo "ERROR: $INSTALL_DIR is not a gstack checkout; nothing was changed. Re-run Step 2." >&2; exit 1; }
+# Fork: refuse before touching anything when a commit here is not upstream's.
+_OWN=$(git rev-list --count "${UPSTREAM_REF:?UPSTREAM_REF is not set: substitute the value Step 4 printed}..HEAD") || { echo "RESET_REFUSED: cannot tell whether this checkout has its own commits; nothing was changed." >&2; exit 1; }
+[ "$_OWN" = 0 ] || { echo "RESET_REFUSED: $_OWN commit(s) here are not in $UPSTREAM_REF and a reset would drop them; nothing was changed. Merge upstream in a separate worktree instead: docs/fork/README.md" >&2; exit 1; }
 # Regenerable render-footprint dirt (setup re-renders it) never goes into the stash.
 git checkout -- 'SKILL.md' '*/SKILL.md' '*/sections/*.md' 2>/dev/null || true
 STASH_OUTPUT=$(git stash 2>&1)

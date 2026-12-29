@@ -10,6 +10,12 @@ Fork-only release notes, kept out of upstream's CHANGELOG.md so its version orde
 - The 24 autobuilder and lane commits made on `skills/port-1.91.9` after the upstream merge: Opus 5.6 routing, the `READY_TO_PUBLISH` packet, one full suite per unit, and `gstack-check-run`, `gstack-ci-state` and `gstack-suite-shards`.
 - `feat/autobuilder-567`, `fix/autobuilder-status-wording` and `feat/autobuilder-preflight`: narrower heavy-flow triggers, a short refresh, a parallel mutation probe, tolerant agent-status wording, and a lane and model check before a unit launches.
 
+### Guards against losing fork work
+- `bin/gstack-fork-check` and its generated list `docs/fork/must-survive.json`: names every fork file, or change to an upstream file, that a merge dropped. Replayed on this merge, it finds the lost README text.
+- `./setup` ends with that check and warns when a skill that was installed before is not any more (its Core default had unlinked 55).
+- `/gstack-upgrade` no longer offers to discard commits: its reset fallback refuses a checkout that has commits of its own.
+- README section on what the fork adds, restored and brought up to date; the update procedure is in `docs/fork/README.md`.
+
 ### Changed to fit upstream's new rules
 - `gstack-config has` is silent again (upstream callers use it as a test and leaked the value); the panel's raw-value budget read moved to a new `gstack-config get-raw`.
 - `/autobuilder-loop` is no longer rendered for Codex (`hosts/codex.ts` skipSkills): it orchestrates through Claude's Agent tool, which Codex lacks.

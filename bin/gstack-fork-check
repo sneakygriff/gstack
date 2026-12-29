@@ -1,0 +1,244 @@
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+/**
+ * gstack-fork-check — tells this fork when an upstream update dropped something of ours.
+ *
+ *   gstack-fork-check tree [--root <checkout>]
+ *       Is every file the fork added still there, and every change it made to an upstream
+ *       file still present? Reads docs/fork/must-survive.json. Run it on a merge BEFORE
+ *       that merge goes live. A change found in another file counts as moved, not lost.
+ *   gstack-fork-check refresh [--root <checkout>] [--upstream <ref>] [--accept-losses]
+ *       Rewrite the list: everything that differs from the merge-base of HEAD and upstream (default origin/main).
+ *       Refuses while `tree` fails, so a loss cannot be written off by accident.
+ *   gstack-fork-check after-setup --skills-dir <dir> [--root <checkout>] [--quiet]
+ *       Run by ./setup: the tree check, plus "is a skill that was installed last time gone?"
+ *   gstack-fork-check accept-skills --skills-dir <dir> [--root <checkout>]
+ *       Take the skills installed now as the expected set.
+ *
+ * Exit 0 nothing lost · 1 something is missing · 2 usage, or the check could not run.
+ * Both read the working files. `refresh` lists only files git tracks, so `git add` new ones first.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { spawnSync } from '../lib/spawn-sync';
+import { resolveStateRoot } from '../lib/state-root';
+
+const MANIFEST = 'docs/fork/must-survive.json';
+/** Written by a generator that has no .tmpl beside its output; their sources are on the list. */
+const GENERATED = [
+  /^docs\/(context-bill|inventory)\.md$/, /^docs\/context-bill-measured\.json$/, /^docs\/inventory\//, /^gstack\/llms\.txt$/,
+  /^references\/preamble-full\.md$/, /^scripts\/harness-pins\//, /^scripts\/free-test-durations\.json$/,
+  /^test\/fixtures\/(golden\/|context-budget\.json$)/, /^VERSION$/,
+];
+/** Notes for work in progress: free to be cleaned up. */
+const SCRATCH = /^\.scratch\//;
+
+interface Manifest { note: string; upstream_base: string; skills: string[]; files: string[]; changes: Record<string, string[]> }
+type Lost = { file: string; marker?: string };
+
+class Stop extends Error {}
+const stop = (message: string): never => { throw new Stop(message); };
+
+function git(root: string, args: string[], okStatus: number[] = [0]): string {
+  const r = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  if (r.status === null || !okStatus.includes(r.status)) stop(`git ${args[0]} failed: ${(r.stderr || '').trim().slice(0, 300)}`);
+  return r.stdout ?? '';
+}
+const lines = (s: string) => s.split('\n').filter(Boolean);
+const read = (file: string): string | null => { try { return fs.readFileSync(file, 'utf8'); } catch { return null; } };
+
+function generated(root: string, file: string): boolean {
+  return GENERATED.some(re => re.test(file)) || (file.endsWith('.md') && fs.existsSync(path.join(root, `${file}.tmpl`)));
+}
+
+/** Up to three markers per separate change: the longest added lines that the old file did not have. */
+export function markers(diff: string, before: string): string[] {
+  const old = new Set(before.split('\n').map(l => l.trim()));
+  const out: string[] = [];
+  let hunk: string[] = [];
+  let inHunk = false;
+  const flush = () => {
+    const longest = [...hunk].sort((a, b) => b.length - a.length).slice(0, 3);
+    out.push(...hunk.filter(l => longest.includes(l) && !out.includes(l)));
+    hunk = [];
+  };
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('@@')) { flush(); inHunk = true; continue; }
+    if (!inHunk || !line.startsWith('+')) continue;
+    const text = line.slice(1).trim();
+    if (text.length < 12 || !/[A-Za-z]/.test(text) || old.has(text)) continue;
+    if (!hunk.includes(text)) hunk.push(text);
+  }
+  flush();
+  return out.map(m => m.slice(0, 240).trimEnd());
+}
+
+function loadManifest(root: string): Manifest {
+  const raw = read(path.join(root, MANIFEST)) ?? stop(`${MANIFEST} is missing under ${root}`);
+  let m: Manifest;
+  try { m = JSON.parse(raw); } catch { return stop(`${MANIFEST} is not valid JSON`); }
+  if (!Array.isArray(m.files) || !Array.isArray(m.skills) || !m.changes || m.files.length === 0) stop(`${MANIFEST} is empty or has the wrong shape`);
+  return m;
+}
+
+function checkTree(root: string, m: Manifest): { lost: Lost[]; moved: { from: string; to: string }[] } {
+  const lost: Lost[] = m.files.filter(f => !fs.existsSync(path.join(root, f))).map(file => ({ file }));
+  const moved: { from: string; to: string }[] = [];
+  for (const [file, marks] of Object.entries(m.changes)) {
+    const text = read(path.join(root, file));
+    for (const marker of marks) {
+      if (text?.includes(marker)) continue;
+      // Not a git checkout (status 128): nothing to search, so it stays lost.
+      const hit = lines(git(root, ['grep', '-lF', '-e', marker, '--', '.', `:!${MANIFEST}`], [0, 1, 128])).find(f => f !== file && !generated(root, f));
+      if (hit) moved.push({ from: file, to: hit }); else lost.push({ file, marker });
+    }
+  }
+  return { lost, moved };
+}
+
+function buildManifest(root: string, upstream: string): Manifest {
+  const base = git(root, ['merge-base', 'HEAD', upstream]).trim();
+  const names = (filter: string) => lines(git(root, ['diff', '--name-only', '--no-renames', `--diff-filter=${filter}`, base]));
+  const files = names('A').filter(f => f !== MANIFEST && !SCRATCH.test(f));
+  const changes: Record<string, string[]> = {};
+  for (const file of names('M')) {
+    if (generated(root, file)) continue;
+    const found = markers(git(root, ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--no-textconv', base, '--', file]), git(root, ['show', `${base}:${file}`]));
+    if (found.length) changes[file] = found;
+  }
+  return {
+    note: 'Generated by bin/gstack-fork-check refresh; do not edit. What this fork adds to upstream and must keep.',
+    upstream_base: base,
+    skills: files.filter(f => /^[^/]+\/SKILL\.md\.tmpl$/.test(f)).map(f => f.split('/')[0]!),
+    files, changes,
+  };
+}
+
+function report(lost: Lost[], print: (s: string) => void): void {
+  const byFile = new Map<string, Lost[]>();
+  for (const l of lost) byFile.set(l.file, [...(byFile.get(l.file) ?? []), l]);
+  const shown = [...byFile].slice(0, 25);
+  for (const [file, items] of shown) {
+    if (items.some(i => !i.marker)) { print(`  file gone: ${file}`); continue; }
+    print(`  ${items.length} change${items.length > 1 ? 's' : ''} gone from ${file}:`);
+    for (const i of items.slice(0, 3)) print(`      ${i.marker!.slice(0, 120)}`);
+  }
+  if (byFile.size > shown.length) print(`  … and ${byFile.size - shown.length} more files`);
+}
+
+function treeCommand(root: string, print: (s: string) => void, quiet: boolean): boolean {
+  const m = loadManifest(root);
+  const { lost, moved } = checkTree(root, m);
+  if (lost.length) {
+    print('FORK CHECK: some of this fork\'s own work is missing from this version:');
+    report(lost, print);
+    print('  Put it back, or, if it is meant to be gone: bin/gstack-fork-check refresh --accept-losses');
+    return false;
+  }
+  if (quiet) return true;
+  for (const to of new Set(moved.map(x => `${x.from} -> ${x.to}`))) print(`  moved: ${to}`);
+  print(`fork check: all ${m.files.length} fork files and ${Object.values(m.changes).flat().length} changes to upstream files are present`);
+  return true;
+}
+
+/** Skills gstack itself linked into skillsDir; a skill of the user's with the same name is not one. */
+function installedSkills(root: string, skillsDir: string): string[] {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return null; } };
+  const homes = [real(root), real(path.join(resolveStateRoot(), 'render'))].filter((p): p is string => !!p).map(p => p + path.sep);
+  let entries: string[];
+  try { entries = fs.readdirSync(skillsDir); } catch { return []; }
+  return entries.filter(name => {
+    const target = name !== 'gstack' && real(path.join(skillsDir, name, 'SKILL.md'));
+    return !!target && homes.some(h => target.startsWith(h));
+  }).sort();
+}
+
+const statePath = () => path.join(resolveStateRoot(), 'fork-installed-skills.json');
+function loadState(): Record<string, string[]> {
+  const raw = read(statePath());
+  if (raw === null) return {};
+  try { return JSON.parse(raw); } catch { return stop(`${statePath()} is not valid JSON; delete it to start over`); }
+}
+function saveState(skillsDir: string, skills: string[]): void {
+  const file = statePath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ ...loadState(), [skillsDir]: skills }, null, 2) + '\n');
+  fs.renameSync(tmp, file);
+}
+
+function skillsCommand(root: string, skillsDir: string, print: (s: string) => void, quiet: boolean): boolean {
+  const real = (p: string) => { try { return fs.realpathSync(p); } catch { return null; } };
+  // Another checkout serves this skills folder, so its skills are not ours to judge.
+  if (real(path.join(skillsDir, 'gstack')) !== real(root)) return true;
+  const now = installedSkills(root, skillsDir);
+  const has = (skill: string) => now.includes(skill) || now.includes(`gstack-${skill}`);
+  const before = loadState()[skillsDir] ?? [];
+  // Entry names are the folder name, or gstack-<folder> under --prefix and for /gstack-ship.
+  const ships = (name: string) => [name, name.replace(/^gstack-/, '')].some(d => fs.existsSync(path.join(root, d, 'SKILL.md.tmpl')));
+  const gone = before.filter(name => !now.includes(name) && !has(name.replace(/^gstack-/, '')));
+  const retired = gone.filter(name => !ships(name));
+  const unlinked = [...new Set([...gone.filter(ships), ...loadManifest(root).skills.filter(s => !has(s))])].sort();
+  if (retired.length) print(`fork check: no longer part of gstack, so uninstalled: ${retired.join(' ')}`);
+  if (unlinked.length) {
+    print(`FORK CHECK: ${unlinked.length} skill${unlinked.length > 1 ? 's are' : ' is'} in this checkout but not installed: ${unlinked.join(' ')}`);
+    print(`  Install everything: ${path.join(root, 'setup')} --pack full`);
+    print(`  Or keep it this way: ${path.join(root, 'bin/gstack-fork-check')} accept-skills --skills-dir ${skillsDir}`);
+    // Stay loud until it is fixed or accepted: remember what is still missing.
+    if (before.length) saveState(skillsDir, [...new Set([...now, ...before.filter(n => !retired.includes(n))])].sort());
+    return false;
+  }
+  saveState(skillsDir, now);
+  if (!quiet) print(`fork check: ${now.length} skills installed, none missing`);
+  return true;
+}
+
+function main(argv: string[]): number {
+  const [command, ...rest] = argv;
+  const flags: Record<string, string | true> = {};
+  for (let i = 0; i < rest.length; i++) {
+    const key = rest[i]!;
+    if (key === '--quiet' || key === '--accept-losses') flags[key] = true;
+    else if (['--root', '--upstream', '--skills-dir'].includes(key) && rest[i + 1]) flags[key] = rest[++i]!;
+    else return stop(`unknown or incomplete option: ${key}`);
+  }
+  const root = path.resolve(typeof flags['--root'] === 'string' ? flags['--root'] : path.join(import.meta.dir, '..'));
+  const quiet = flags['--quiet'] === true;
+  const out = (s: string) => console.log(s);
+  const err = (s: string) => console.error(s);
+  const skillsDir = () => typeof flags['--skills-dir'] === 'string' ? path.resolve(flags['--skills-dir']) : stop('--skills-dir is required');
+
+  switch (command) {
+    case 'tree': return treeCommand(root, out, quiet) ? 0 : 1;
+    case 'refresh': {
+      if (fs.existsSync(path.join(root, MANIFEST)) && !flags['--accept-losses'] && !treeCommand(root, err, true)) return 1;
+      const m = buildManifest(root, typeof flags['--upstream'] === 'string' ? flags['--upstream'] : 'origin/main');
+      if (!m.files.length) stop('nothing here is added to upstream; is this the fork?');
+      fs.mkdirSync(path.dirname(path.join(root, MANIFEST)), { recursive: true });
+      fs.writeFileSync(path.join(root, MANIFEST), JSON.stringify(m, null, 2) + '\n');
+      out(`${MANIFEST}: ${m.files.length} files, ${Object.values(m.changes).flat().length} changes in ${Object.keys(m.changes).length} upstream files, skills: ${m.skills.join(' ')}`);
+      return 0;
+    }
+    case 'after-setup': {
+      const dir = skillsDir();
+      const tree = treeCommand(root, err, true);
+      const skills = skillsCommand(root, dir, tree ? out : err, quiet);
+      return tree && skills ? 0 : 1;
+    }
+    case 'accept-skills': {
+      const dir = skillsDir();
+      const now = installedSkills(root, dir);
+      saveState(dir, now);
+      out(`fork check: ${now.length} installed skills are now the expected set`);
+      return 0;
+    }
+    default: return stop('usage: gstack-fork-check tree|refresh|after-setup|accept-skills (see the header of this file)');
+  }
+}
+
+if (import.meta.main) {
+  try { process.exit(main(process.argv.slice(2))); }
+  catch (e) {
+    console.error(`gstack-fork-check: could not run: ${e instanceof Error ? e.message : e}`);
+    process.exit(2);
+  }
+}

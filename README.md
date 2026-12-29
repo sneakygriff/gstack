@@ -164,6 +164,25 @@ The plan reviews have not shown a measured gain yet, and the tests so far left t
 
 Design, browser, iOS, memory, Capy factory and maintainer skills are listed by tier in [docs/skills.md](docs/skills.md#skills-by-tier), with a deep dive for each.
 
+## What this fork adds
+
+This is [sneakygriff/gstack](https://github.com/sneakygriff/gstack), a fork of [garrytan/gstack](https://github.com/garrytan/gstack). To install it, clone its newest `skills/port-*` branch (`main` is a plain copy of upstream) and run `./setup --pack full`: the fork's skills are in the opt-in `dev-tools` pack, so a bare `./setup` leaves them out.
+
+| Skill | What it does |
+|-------|--------------|
+| `/plan-deliverables` | Authors per-milestone acceptance criteria, each paired with a validating test (the deliverable), and bakes them into the plan. |
+| `/autobuilder-loop` | Drives an already-approved plan, spec or backlog to completion unattended: model-routed subagents per milestone, review gates and Docker verification. Claude Code only. |
+
+`/plan-ceo-review` and `/plan-eng-review` also end with the outside-voices advisory panel: independent second opinions from other AI vendors, tallied into one recommendation that never blocks.
+
+Updating from upstream without losing any of this: [docs/fork/README.md](docs/fork/README.md).
+
+### Token cost and small repos
+
+Every skill invocation loads its `SKILL.md` plus a shared preamble: about 3,600 tokens for the median skill and up to about 19,000 for the heaviest ([context bill](docs/context-bill.md)). Sections load only when a run reaches them, so skipped phases cost nothing.
+
+That overhead is **fixed per invocation**; it does not scale down with your codebase. On a large project it amortizes to noise. On a very small repo (a few hundred lines) a heavy skill can read more instruction text than source code. For small or throwaway projects, prefer the lighter skills (`/qa-only`, `/context-save`) over the full pipelines (`/autoplan`, `/gstack-ship`), or use your agent directly and reach for gstack when the plan, review, ship loop is worth the structure. Power users can rebuild with `bun run gen:skill-docs --explain-level=terse` to strip the style guidance from the generated files.
+
 ## Running parallel crews
 
 In [Capy](https://capy.ai), [`/captain`](crew/docs/captain.md) runs a coordinator thread that directs parallel crews of agent threads and lands verified PRs in batched releases ([setup](crew/docs/recommended-harness.md)). Without Capy, run local Claude Code or Codex CLI worktrees via `crew/bin/gstack-crew` ([Captain without Capy (local worktrees)](docs/captain-without-capy.md)).

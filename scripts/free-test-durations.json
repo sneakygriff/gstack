@@ -852,6 +852,7 @@
     "test/gstack-doctor.test.ts": 11075,
     "test/gstack-egress-cli.test.ts": 543,
     "test/gstack-ff-update.test.ts": 15296,
+    "test/gstack-fork-check.test.ts": 3300,
     "test/gstack-gbrain-detect-mcp-mode.test.ts": 2603,
     "test/gstack-gbrain-mcp-verify.test.ts": 2290,
     "test/gstack-gbrain-source-wireup.test.ts": 3856,
