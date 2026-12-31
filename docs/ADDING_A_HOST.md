@@ -108,6 +108,11 @@ other root (project install, `CLAUDE_CONFIG_DIR`, renamed checkout) is made
 with `gen-skill-docs --host <h> --install-root <abs path> --out-dir <tmp>
 --link-root <dir>`: every default-root path becomes the given root, and
 resolvers see it as `TemplateContext.installRoot` (null keeps committed bytes).
+Trailing path separators on `installRoot` are stripped (bare filesystem or drive
+roots are no-ops for rewriting and masking), and external-host `pathRewrites`
+and `toolRewrites` mask occurrences of the normalized install root at path
+boundaries (matching `/` and `\` variants) and restore them verbatim so a
+checkout under `~/.claude/skills/gstack` keeps its absolute path intact.
 Per-install renders live in `$GSTACK_STATE_ROOT/render/installs/<host>-<id>/`
 (`<id>` keyed by the root's realpath) and are recorded in the registry's render
 column. Setup makes one for a Claude install outside `~/.claude/skills/gstack`
@@ -411,11 +416,11 @@ That expands to the full `HostConfig` with these defaults:
   `$GSTACK_ROOT/<path>` (`bin`, `lib`, the compiled tools, `freeze/bin`, the
   review checklists and specialists, the jargon list and question registry,
   the AskUserQuestion docs, the DX Hall of Fame, the browser `extension`,
-  `VERSION`, and the office-hours, plan-design-review and document-release
-  `SKILL.md` copies). It mirrors setup's
+  `VERSION`, `BROWSER.md`, and the office-hours, plan-design-review,
+  document-release and browse `SKILL.md` copies). It mirrors setup's
   `_link_runtime_dists` and `_copy_runtime_skill_refs`;
   `test/runtime-root-assets.test.ts` checks each staged root on disk. A host
-  with extra assets passes them: `sharedRuntimeRoot(['qa/templates'])`.
+  with extra assets passes them: `sharedRuntimeRoot(['review/specialists'])`.
 - `install`: `{ linkingStrategy: 'symlink-generated' }`
 - `learningsMode: 'basic'`
 
@@ -431,9 +436,8 @@ Override any field by passing it to `defineHost()`. Two path-rewrite options:
 The two are mutually exclusive (the factory throws if you pass both).
 
 Shared constants exported from `define-host.ts` for spread-composition:
-`CROSS_MODEL_RESOLVERS` (outside-provider review resolvers plus Review Army,
-suppressed on hosts that opt out; Codex keeps outside reviews and suppresses
-Review Army), `GBRAIN_RESOLVERS` (the default
+`CROSS_MODEL_RESOLVERS` (outside-provider review resolvers, suppressed on hosts
+that opt out), `GBRAIN_RESOLVERS` (the default
 suppression pair), and `EXEC_STYLE_TOOL_REWRITES` (the OpenClaw-style
 lowercase-tool rewrites shared by openclaw and gbrain).
 
@@ -514,7 +518,7 @@ Key fields:
 | `frontmatter.conditionalFields` | Add fields based on template values, in allowlist and denylist mode. Two template flags map to `disable-model-invocation: true`: `sensitive` (broad: /gstack-ship, /land-and-deploy, /modernize and the safety skills; Copilot and Factory) and `manual_only` (narrow: /land-and-deploy and /modernize only; Claude Code and Cursor, where "ship it" must still start /gstack-ship). A host whose docs honor `disable-model-invocation` picks one |
 | `frontmatter.renameFields` | Rename template fields (e.g., voice-triggers → triggers) |
 | `generation.generateMetadata` | Emit `agents/openai.yaml` beside each skill (Codex only today; the format is hardcoded in `gen-skill-docs.ts`). Its `default_prompt` comes from the template's `codex_default_prompt:` frontmatter key, else `Use <name> for this task.` |
-| `pathRewrites` | Literal replaceAll on content. Order matters. Replaces the derived trio. |
+| `pathRewrites` | Literal replaceAll on content, with normalized `--install-root` occurrences masked at path boundaries and restored verbatim. Order matters. Replaces the derived trio. |
 | `extraPathRewrites` | (defineHost input only) Appended after the derived trio. |
 | `toolRewrites` | Rewrite Claude tool names (e.g., "use the Bash tool" → "run this command") |
 | `suppressedResolvers` | Resolver functions that return empty for this host |

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** Reproducible local comparison; fake agents, no provider calls or quota claims.
  * bun scripts/measure-autobuilder.ts [base-ref]
  */
@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+// @ts-expect-error — the harness is plain .mjs without type declarations
 import { runScenario } from '../test/fixtures/autobuilder-unit/harness.mjs';
 const root = path.resolve(import.meta.dir, '..');
 const base = process.argv[2] || 'ba1a3153';
@@ -32,6 +33,6 @@ try {
   }
   console.log(JSON.stringify({ base, disclaimer: 'Static text and mock-Workflow logical calls only. Excludes tool/schema/file-read tokens and nested CLI usage. No billed-token or latency savings measured.',
     entrypoint: diff(prior('autobuilder-loop/SKILL.md'), now('autobuilder-loop/SKILL.md')),
-    seat_c_required_read: diff(prior('plan-eng-review/SKILL.md') + prior('review/SKILL.md') + prior('review/checklist.md'), now('autobuilder-loop/sections/seat-c-review.md') + now('review/checklist.md')),
+    seat_c_required_read: diff(prior('plan-eng-review/SKILL.md') + prior('review/SKILL.md') + prior('review/checklist.md'), now('autobuilder-loop/sections/seat-c-review.md') + now('autobuilder-loop/references/review-checklist.md')),
     scenarios }, null, 2));
 } finally { fs.rmSync(tmp, { recursive: true, force: true }); }

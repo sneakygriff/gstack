@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { outsideVoiceCommand, outsideVoicePreflight } from '../scripts/resolvers/outside-voice';
 import { RESOLVERS } from '../scripts/resolvers/index';
-import { generateAdversarialStep, generateCodexDocReview, generateCodexPlanReview, generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
+import { generateAdversarialStep, generateCodexPlanReview, generateCodexSecondOpinion } from '../scripts/resolvers/outside-voice-steps';
 import { generateDesignOutsideVoices } from '../scripts/resolvers/design';
 import { generateImplementationModelHandoff } from '../scripts/resolvers/plan-review';
 import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
@@ -31,6 +31,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 if (args[0] === 'sandbox') process.exit(0);
 if (args[0] === 'debug') process.exit(1);
+if (args.includes('mcp')) { console.log('[]'); process.exit(0); }
 if (args[0] === '--version') { if (process.env.FAKE_VERSION_IGNORE_TERM) process.on('SIGTERM', () => {}); if (process.env.FAKE_VERSION_SLEEP) Bun.sleepSync(Number(process.env.FAKE_VERSION_SLEEP) * 1000); console.log('codex-cli ' + (process.env.FAKE_CODEX_VERSION ?? '0.160.0')); process.exit(0); }
 const claude = process.env.FAKE_AS === 'claude';
 const probe = !claude && args.includes('reply OK');
@@ -143,7 +144,6 @@ describe('plan-review role membership in shared generators', () => {
   });
 
   const roleBearing: Array<[string, (ctx: TemplateContext) => string]> = [
-    ['autoplan', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['autoplan'])],
     ['spec', ctx => RESOLVERS.OUTSIDE_INVOCATION(ctx, ['spec'])],
     ['plan-ceo-review', generateCodexPlanReview],
     ['plan-eng-review', generateCodexPlanReview],
@@ -157,8 +157,6 @@ describe('plan-review role membership in shared generators', () => {
     ['office-hours', ctx => RESOLVERS.DESIGN_SKETCH(ctx)],
     ['review', generateAdversarialStep],
     ['ship', generateAdversarialStep],
-    ['ship', ctx => RESOLVERS.DESIGN_REVIEW_LITE(ctx)],
-    ['document-release', generateCodexDocReview],
   ];
   for (const host of ['claude', 'codex'] as const) {
     const roleMarker = host === 'claude' ? '_CODEX_OUT=$("$_CODEX_PROBE" role-ready exec) || exit $?' : '--role plan-review';
@@ -192,7 +190,6 @@ describe('plan-review role membership in shared generators', () => {
   test('role-bearing availability checks pay for no model probe; no-role checks keep theirs', () => {
     for (const host of ['claude', 'codex'] as const) {
       for (const text of [
-        RESOLVERS.OUTSIDE_PREFLIGHT(ctxFor('autoplan', host, HOST_PATHS.claude), ['autoplan']),
         RESOLVERS.OUTSIDE_PREFLIGHT(ctxFor('spec', host, HOST_PATHS.claude), ['opt-in', 'plan-review']),
         outsideVoicePreflight(ctxFor('plan-eng-review', host, HOST_PATHS.claude), { disabledBehavior: 'skip-all', role: 'plan-review' }),
       ]) {
@@ -205,9 +202,8 @@ describe('plan-review role membership in shared generators', () => {
     expect(noRoleSpec).not.toContain('probe-model');
     expect(noRoleSpec).not.toContain('model-policy.md');
     const probeLoop = '_CODEX_PO=$("$_CODEX_PROBE" probe-model $_CODEX_KIND); _CODEX_MP=$?';
-    expect(generateCodexDocReview(ctxFor('document-release', 'claude', HOST_PATHS.claude))).toContain(probeLoop);
     const adversarial = generateAdversarialStep(ctxFor('review', 'claude', HOST_PATHS.claude));
-    expect(adversarial).toContain('for _CODEX_KIND in exec review; do');
+    expect(adversarial).toContain('for _CODEX_KIND in exec; do');
     expect(adversarial).toContain(probeLoop);
   });
 });

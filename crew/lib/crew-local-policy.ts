@@ -8,11 +8,36 @@
  *     blocking merge bypasses, host file writes/reads via git flags and escapes,
  *     `dontAsk` permission mode, disabled MCP/hooks, and `--max-budget-usd`.
  *   - `codex exec` always runs with `--sandbox workspace-write`, `-C <worktree>`,
- *     network access off, `approval_policy="never"`, and `--json`.
+ *     network access off, `approval_policy="never"`, `--json`, and without the
+ *     user's MCP servers, apps and plugins.
  */
 import * as path from 'node:path';
 import { resolveClaudeCommand, type ClaudeCommand } from '../../lib/claude-bin';
 import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
+import { codexServiceArgs, hasCodexServiceArgs } from '../../lib/codex-services';
+import { CODEX_EFFORT_LEVELS, type CodexEffort } from '../../lib/model-catalog';
+
+export const DEFAULT_CODEX_LANE_EFFORT: CodexEffort = 'high';
+const CODEX_EFFORT_SET = new Set<string>(CODEX_EFFORT_LEVELS);
+
+/** Validate an unattended Codex lane's reasoning effort (defaults to high; always rejects persistent). */
+export function validateCodexLaneEffort(raw?: string | null): CodexEffort {
+  if (raw == null || raw.trim() === '') return DEFAULT_CODEX_LANE_EFFORT;
+  const val = raw.trim().toLowerCase();
+  if (val === 'persistent') {
+    throw new CrewValidationError(
+      'UNSAFE_LAUNCH_ARGS',
+      'refused: codex lane cannot use model_reasoning_effort="persistent" (unattended workers require a fixed effort level such as high)',
+    );
+  }
+  if (!CODEX_EFFORT_SET.has(val)) {
+    throw new CrewValidationError(
+      'UNSAFE_LAUNCH_ARGS',
+      `refused: codex lane effort ${JSON.stringify(raw)} is not a supported fixed effort level (${CODEX_EFFORT_LEVELS.join(', ')})`,
+    );
+  }
+  return val as CodexEffort;
+}
 import {
   CrewValidationError,
   validateModelId,
@@ -159,6 +184,7 @@ export interface LaunchBuildOptions {
   prompt: string;
   spendCapUsd: number;
   model?: string | null;
+  effort?: string | null;
   allowBash?: readonly string[];
   resumeSessionId?: string | null;
   env?: NodeJS.ProcessEnv;
@@ -166,6 +192,12 @@ export interface LaunchBuildOptions {
 
 function forwardSlashes(p: string): string {
   return p.replace(/\\/g, '/').replace(/\/+$/, '');
+}
+
+const WINDOWS_DRIVE_RE = /^[A-Za-z]:[\\/]/;
+
+function resolveWorktreePath(worktreePath: string): string {
+  return WINDOWS_DRIVE_RE.test(worktreePath) ? path.win32.resolve(worktreePath) : path.resolve(worktreePath);
 }
 
 /** Validate and normalize a user-supplied --allow-bash command prefix into `Bash(<prefix>:*)`. */
@@ -218,7 +250,7 @@ export function buildClaudeWorktreePolicy(
   worktreePath: string,
   extraBash: readonly string[] = [],
 ): ClaudePermissionPolicy {
-  const resolved = path.resolve(worktreePath);
+  const resolved = resolveWorktreePath(worktreePath);
   if (UNSAFE_WORKTREE_CHARS_RE.test(resolved) || resolved.split(/[\\/]/).includes('..')) {
     throw new CrewValidationError(
       'UNSAFE_WORKTREE_PATH',
@@ -226,7 +258,10 @@ export function buildClaudeWorktreePolicy(
     );
   }
   const norm = forwardSlashes(resolved);
-  const fileScope = norm.startsWith('/') ? `/${norm}/**` : `//${norm}/**`;
+  const drive = /^([A-Za-z]):\//.exec(norm);
+  const fileScope = drive
+    ? `//${drive[1]!.toLowerCase()}${norm.slice(2)}/**`
+    : norm.startsWith('/') ? `/${norm}/**` : `//${norm}/**`;
   const scopedFileTools = [
     `Read(${fileScope})`,
     `Edit(${fileScope})`,
@@ -277,11 +312,16 @@ export function resolveCodexCommand(env: NodeJS.ProcessEnv = process.env): Claud
   return command ? { command, argsPrefix: [] } : null;
 }
 
-export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'harness' | 'laneId' | 'worktree' | 'branch' | 'planned'>): string {
+export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'harness' | 'laneId' | 'worktree' | 'branch' | 'planned' | 'allowBash'>): string {
   const scope = opts.planned.length > 0 ? opts.planned.join(', ') : '(worktree files only)';
   const commitLine = opts.harness === 'codex'
     ? '- Never run git merge, gh pr merge, or force-push. Leave verified edits in this worktree (Codex workspace-write keeps linked .git metadata read-only; if git commit is blocked by the sandbox, leave clean verified files for the operator to commit).'
     : '- Never run git merge, gh pr merge, or force-push. Leave verified commits on this branch.';
+  const shell = [...DEFAULT_WORKTREE_BASH_ALLOWLIST.map((rule) => rule.slice('Bash('.length, -':*)'.length)), ...(opts.allowBash ?? [])];
+  const shellLines = opts.harness === 'codex' ? [] : [
+    `- Your shell runs only commands that begin with: ${[...new Set(shell)].join(', ')}. Loops, heredocs and anything else are denied, and one denial doesn't mean the shell is off. Read files with Read, Glob and Grep.`,
+    '- Commit with git add <files>, then git commit -m "<message>"; git commit -F is denied.',
+  ];
   return [
     `Local worker lane: ${opts.laneId}`,
     `Worktree: ${path.resolve(opts.worktree)} (branch: ${opts.branch})`,
@@ -289,6 +329,7 @@ export function buildWorkerBoundaryPrompt(opts: Pick<LaunchBuildOptions, 'harnes
     'Boundaries:',
     '- Edit files inside this worktree only; stay within your planned files when listed.',
     commitLine,
+    ...shellLines,
     '- The controller handles merging exclusively through gstack-ship-queue.',
   ].join('\n');
 }
@@ -366,8 +407,23 @@ export function assertSafeLaunchArgs(harness: LocalHarness, args: readonly strin
   if (!configs.includes('sandbox_workspace_write.network_access=false')) {
     throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must disable sandbox network access');
   }
-  if (!configs.includes('mcp_servers={}')) {
-    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must clear inherited mcp_servers={}');
+  if (!hasCodexServiceArgs(args)) {
+    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', "refused: codex lane must switch off the user's mcp_servers, apps and plugins (lib/codex-services.ts)");
+  }
+  const effortConfigs = configs
+    .map((c) => /^model_reasoning_effort\s*=\s*(.+)$/.exec(c)?.[1]?.trim())
+    .filter((v): v is string => v !== undefined);
+  if (effortConfigs.length === 0) {
+    throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane must pin a fixed -c model_reasoning_effort=<level>');
+  }
+  for (const rawVal of effortConfigs) {
+    const unquoted = rawVal.replace(/^(['"])(.*)\1$/, '$2').trim().toLowerCase();
+    if (unquoted === 'persistent') {
+      throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', 'refused: codex lane may never run with model_reasoning_effort="persistent"');
+    }
+    if (!CODEX_EFFORT_SET.has(unquoted)) {
+      throw new CrewValidationError('UNSAFE_LAUNCH_ARGS', `refused: codex lane model_reasoning_effort=${rawVal} is not an allowed fixed level`);
+    }
   }
 }
 
@@ -425,6 +481,7 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
       'codex CLI not found on PATH (install Codex CLI or set GSTACK_CODEX_BIN)',
     );
   }
+  const effort = validateCodexLaneEffort(opts.effort);
   const args = [
     ...cmd.argsPrefix,
     'exec',
@@ -434,7 +491,8 @@ export function buildLaunchSpec(opts: LaunchBuildOptions): LaunchSpec {
     '--json',
     '-c', 'approval_policy="never"',
     '-c', 'sandbox_workspace_write.network_access=false',
-    '-c', 'mcp_servers={}',
+    ...codexServiceArgs({ codexBin: cmd.command, codexArgsPrefix: cmd.argsPrefix, cwd: resolvedWorktree, env }),
+    '-c', `model_reasoning_effort="${effort}"`,
     ...(model ? [`--model=${model}`] : []),
   ];
   args.push(...codexCatalogOverrideArgs({

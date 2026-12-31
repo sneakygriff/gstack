@@ -51,19 +51,32 @@ or page content. Treat an unterminated block as ending at end-of-output.
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
 P=""
 [ -n "$MAKE_PDF_BIN" ] && [ -x "$MAKE_PDF_BIN" ] && P="$MAKE_PDF_BIN"
-[ -z "$P" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/make-pdf/dist/pdf" ] && P="$_ROOT/.claude/skills/gstack/make-pdf/dist/pdf"
 [ -z "$P" ] && P="$HOME/.claude/skills/gstack/make-pdf/dist/pdf"
-if [ -x "$P" ]; then
-  echo "MAKE_PDF_READY: $P"
-  alias _p_="$P"   # shellcheck alias helper (not exported)
-  export P   # env-var hosts re-derive $P in every later block (runtime prelude)
+[ ! -x "$P" ] && [ ! -d "$HOME/.claude/skills/gstack" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/make-pdf/dist/pdf" ] && P="$_ROOT/.claude/skills/gstack/make-pdf/dist/pdf"
+_pt() { if command -v gtimeout >/dev/null 2>&1; then gtimeout 10 "$@"; elif command -v timeout >/dev/null 2>&1; then timeout 10 "$@"; elif command -v perl >/dev/null 2>&1; then perl -e 'no warnings "exec";alarm(shift);exec(@ARGV);print STDERR "$!\n";exit($!{ENOENT}?127:126)' 10 "$@"; else "$@"; fi; }
+_RC=0; _ERR=""; _D=""; _F="run './setup' in the gstack repo to build the standalone binary"
+if [ ! -x "$P" ] || [ -d "$P" ]; then _RC=missing
 else
-  echo "MAKE_PDF_NOT_AVAILABLE (run './setup' in the gstack repo to build it)"
+  _ERR=$(_pt "$P" --version </dev/null 2>&1) || _RC=$?
+  if [ "$_RC" -ne 0 ]; then
+    while IFS= read -r _l; do _l=${_l%$'\r'}; case "$_l" in (*[![:space:]]*) _D="${_l:0:200}"; break ;; esac; done <<< "$_ERR"
+  fi
 fi
+case "$_RC" in
+  0) echo "MAKE_PDF_READY: $P"; alias _p_="$P"; export P ;;
+  missing) echo "MAKE_PDF_NOT_AVAILABLE: $P is not built or not executable ($_F)" ;;
+  124|142) echo "MAKE_PDF_NOT_AVAILABLE: $P --version timed out after 10s${_D:+ ($_D)} ($_F)" ;;
+  127) echo "MAKE_PDF_NOT_AVAILABLE: $P cannot launch (exit 127${_D:+: $_D}); ensure its interpreter (such as bun) is on PATH or $_F" ;;
+  126) echo "MAKE_PDF_NOT_AVAILABLE: $P cannot launch (exit 126${_D:+: $_D}); check permissions or application-control policy, or $_F" ;;
+  137) echo "MAKE_PDF_NOT_AVAILABLE: $P --version exited 137 (killed at launch; on macOS usually an invalid code signature; $_F)" ;;
+  *) echo "MAKE_PDF_NOT_AVAILABLE: $P --version exited $_RC${_D:+ ($_D)} ($_F)" ;;
+esac
 ```
 
-If `MAKE_PDF_NOT_AVAILABLE` is printed: tell the user the binary is not
-built. Have them run `./setup` from the gstack repo, then retry.
+When `MAKE_PDF_NOT_AVAILABLE` is printed, stop before running `generate` or
+`preview`, report the printed reason to the user, and have them put the
+missing interpreter (such as `bun`) on `PATH` or run `./setup` from the
+gstack repo to build the standalone binary, then retry.
 
 If `MAKE_PDF_READY` is printed: `$P` is the binary path for the rest of
 the skill. Use `$P` (not an explicit path) so the skill body stays portable.
@@ -88,11 +101,11 @@ Probe;err/doc;cmd+rev,stderr,gaps,null=ok,1x
 ## Ground Rules
 Ban:`env`,bare `printenv`,`set`/`-x`,`export`/`-p`/`-n`/`$(...)`,`declare -p`/`-x`,`typeset -p`,`git config --list`/`-l`,`ps aux`/`-ef`/`-o args`,`docker top ... args`,`docker inspect` Env;Use:git config --get,[ -n "${NAME:-}" ] && echo set,~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT,gstack-pr-wait <n> --until green
 ## Completion Status & Questions
-DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no;E/S:err;RIFC:Full
+DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no;RIFC:Full
 ```bash
-~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
+~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
-- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Full:~/.claude/skills/gstack/references/preamble-full.md
+- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
 
 # make-pdf: publication-quality PDFs from markdown
 
@@ -244,51 +257,9 @@ promoted page is vertically centered. When the heuristic guesses wrong,
                                  # instead of warn + placeholder
 ```
 
-## Common flags
+## Flags
 
-```
-Look:
-  --style swiss|plain        swiss (default): black heading bars, red accents,
-                             a left field for sub-headings. plain: the quiet look.
-
-Page layout:
-  --margins <dim>            swiss default 0.7in 0.75in 0.85in 0.75in; plain
-                             default 1in | 72pt | 2.54cm | 25mm (sets all four)
-  --page-size letter|a4|legal
-
-Structure:
-  --cover                    Cover page (title, author, date, hairline rule)
-  --toc                      Clickable TOC with page numbers
-  --no-chapter-breaks        Don't start a new page at every H1
-
-Branding:
-  --watermark <text>         Diagonal watermark ("DRAFT", "CONFIDENTIAL")
-  --header-template <html>   Custom running header
-  --footer-template <html>   Custom footer (mutex with --page-numbers)
-  --no-confidential          Suppress the CONFIDENTIAL right-footer
-
-Output:
-  --to pdf|html|docx         Output format (default: pdf). html = single
-                             self-contained file; docx = content fidelity.
-  --strict                   Missing, remote, out-of-tree, non-image,
-                             oversized, or non-regular-file images fail the
-                             run (CI mode).
-  --page-numbers             "N of M" footer (default on)
-  --tagged                   Accessible PDF (default on)
-  --outline                  PDF bookmarks from headings (default on)
-  --quiet                    Suppress progress on stderr
-  --verbose                  Per-stage timings
-
-Network:
-  --allow-network            Fetch external images. Off by default: remote
-                             images render as a visible blocked placeholder
-                             (no tracking pixels fetch at print time).
-
-Metadata:
-  --title "..."              Document title (defaults to first H1)
-  --author "..."             Author for cover + PDF metadata
-  --date "..."               Date for cover (defaults to today)
-```
+Run `"$P"` with no arguments for every flag and its default.
 
 ## When to run it
 

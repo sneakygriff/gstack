@@ -9,6 +9,7 @@
  * effect that depends on it.
  */
 import { spawnSync } from '../../lib/spawn-sync';
+import { isLabSession } from '../../lib/lab-provenance';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -16,7 +17,6 @@ import { redactFindingSpans } from '../../lib/redact-engine';
 import { git, sha256, writeJsonAtomic } from './ship-queue-gate';
 import { resolveStateRoot } from '../../lib/state-root';
 import type { PlanRecord } from '../../lib/plan-record';
-import type { ApprovalRow } from '../../lib/approval-record';
 
 export const TRAIN_SCHEMA = 1;
 export const NOTES_REF = 'refs/notes/gstack-trains';
@@ -124,25 +124,31 @@ export interface ReadyReceipt {
   base_red?: BaseRedCondition; fixes_base_red?: string[];
   /** The PR body's Plan line as ready resolved it (lib/plan-record.ts); absent before plan_record or when it did not resolve. */
   plan?: PlanRecord;
-  /** The signed non-security gate disposition rows ready's store applied at the head, for a lander on another machine (lib/gate-dispositions.ts). */
-  gate_dispositions?: ApprovalRow[];
 }
-/** One release-gate bisect round (crew/lib/release-gate.ts): the prefixes it dispatched on release-gate/<id> and what each case did there. */
-export interface ReleaseBisectRound { nonce: string; ref: string; run: { id: number; url: string } | null; prefixes: Array<{ sha: string; results: Record<string, PrefixResult> }>; created_at?: string }
-/** A red release gate's bisect over the first-parent commits after the last green gate: first_bad once good and bad are adjacent. */
-export interface ReleaseBisect {
-  cases: string[]; good: string | null; bad: string; first_bad: string | null; spend_cap: number; spent_usd: number;
-  state: 'running' | 'found' | 'unknown' | 'capped'; detail: string; rounds: ReleaseBisectRound[];
-}
+/** Which commit's gate run passed these cases; null is every other case of the full gate. `why`: on a reused pass, why it still counts at the record's commit. */
+export interface ReleasePass { sha: string; run: number; cases: string[] | null; why?: string }
 /** The release gate's verdict on one commit of the gated branch (crew/lib/release-gate.ts), the evidence crew/scripts/release-cut.ts reads. */
 export interface ReleaseRecord {
-  schema: 1; kind: 'release'; repo_key: string; sha: string; tree: string; branch: string; stable: string | null; since: string | null;
-  nonce: string; attempts: number; run: { id: number; url: string } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
+  schema: 1; kind: 'release'; repo_key: string; sha: string; tree: string; branch: string; stable: string | null;
+  nonce: string; attempts: number; run: { id: number; url: string; attempt?: number } | null; verdict: 'PENDING' | 'GREEN' | 'RED' | 'INCOMPLETE';
+  /** The earlier gated commit whose passes this gate reused; absent or null for a full gate. */
+  rerun_from?: string | null;
+  passes?: ReleasePass[];
+  /** Cases this gate had to run and pass whatever changed: they failed or had no result on an earlier commit. */
+  owed?: string[];
+  /** Cases that failed on an earlier commit and are gone from the gate, so nothing shows they are fixed: named in the release notes. */
+  removed_red?: string[];
+  /** Failing cases that also fail on Stable: named in the release notes, never a reason to hold. red_cases are new. */
+  existing_red?: string[];
+  /** Planned cases the run gave no verdict on. */
+  no_result?: string[];
+  /** The run of a red gate's failing cases on Stable's commit. */
+  stable_check?: { sha: string; nonce: string; dispatched_at: string } | null;
   /** ISO timestamp when gh workflow run accepted this nonce; absent or null while a pre-dispatch send is unconfirmed. */
   dispatched_at?: string | null;
   /** Set to 'dispatch_unconfirmed' past the confirmation window; excluded from automatic re-dispatch while still followed for late verdicts. */
   incomplete_reason?: 'dispatch_unconfirmed' | null;
-  red_cases: string[]; flaky: string[]; cost_usd: number | null; detail: string; bisect: ReleaseBisect | null; created_at: string; updated_at: string;
+  red_cases: string[]; flaky: string[]; cost_usd: number | null; detail: string; created_at: string; updated_at: string;
 }
 /** What `land --pin` merged (docs/ship-policy.md#land-direct): the pin, the base it landed on and the verified merge commit. */
 export interface LandNote { schema: 1; kind: 'land'; repo_key: string; pr: string; pin: string; base_sha: string; merge_sha: string; tree: string; landed_at: string; updated_at: string }
@@ -175,15 +181,63 @@ export const landPath = (repoKey: string, pr: string, pin: string) => path.join(
 
 /** Hosts that serve GitHub repositories at /<owner>/<repo> (git.capy.ai is Capy's GitHub proxy, set through url.insteadOf). */
 const GITHUB_HOSTS = ['github.com', 'www.github.com', 'ssh.github.com', 'git.capy.ai'];
+const GITHUB_NETWORK_SCHEMES = new Set(['https', 'http', 'ssh', 'git', 'git+ssh', 'ssh+git']);
+const HAS_SPACE_OR_CTRL = /[\s\x00-\x1f\x7f]/;
+const GITHUB_SEG_RE = /^[A-Za-z0-9_.-]+$/;
 
 /** Before 1.91.187.0 the key hashed origin's URL with only .git, git@github.com: and trailing slashes normalized. */
 const legacyNorm = (url: string) => url.replace(/\.git$/, '').replace(/^git@github\.com:/, 'https://github.com/').replace(/\/+$/, '');
 
-/** A remote URL as https://github.com/<owner>/<repo> when it names a GitHub repository in any form (scp, ssh, http(s), credentials, proxy host); otherwise the legacy form. */
+function parseGithubOwnerRepo(rawPath: string): readonly [string, string] | null {
+  if (!rawPath || /[?#\\]/.test(rawPath) || HAS_SPACE_OR_CTRL.test(rawPath)) return null;
+  const segs = rawPath.replace(/\/+$/, '').split('/');
+  if (segs.length !== 2) return null;
+  const owner = segs[0]!;
+  const repo = segs[1]!.replace(/\.git$/i, '');
+  if (!owner || !repo || owner === '.' || owner === '..' || repo === '.' || repo === '..') return null;
+  if (!GITHUB_SEG_RE.test(owner) || !GITHUB_SEG_RE.test(repo)) return null;
+  return [owner.toLowerCase(), repo.toLowerCase()];
+}
+
+/** A remote URL as https://github.com/<owner>/<repo> when it names a GitHub repository in any form (scp, ssh, http(s), credentials, proxy host); otherwise credential-stripped legacy form. */
 export function normalizeRemoteUrl(url: string): string {
-  const m = /^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[:/]+([^/]+)\/([^/]+?)(?:\.git)?\/*$/i.exec(url.trim());
-  if (m && GITHUB_HOSTS.includes(m[1]!.toLowerCase())) return `https://github.com/${m[2]!.toLowerCase()}/${m[3]!.toLowerCase()}`;
-  return legacyNorm(url.trim().replace(/^([a-z+]+:\/\/)[^@/]+@/i, '$1'));
+  const raw = url.trim();
+  const schemeIdx = raw.indexOf('://');
+  if (schemeIdx > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(raw.slice(0, schemeIdx))) {
+    const scheme = raw.slice(0, schemeIdx).toLowerCase();
+    const rest = raw.slice(schemeIdx + 3);
+    if (!HAS_SPACE_OR_CTRL.test(raw) && GITHUB_NETWORK_SCHEMES.has(scheme)) {
+      const slashIdx = rest.indexOf('/');
+      const auth = slashIdx > 0 ? rest.slice(0, slashIdx) : '';
+      if (auth && !/[?#\\]/.test(auth)) {
+        const hostPort = auth.slice(auth.lastIndexOf('@') + 1);
+        const hp = /^([^:]+)(?::([1-9]\d{0,4}))?$/.exec(hostPort);
+        const port = hp?.[2] ? Number(hp[2]) : null;
+        if (hp && (port === null || port <= 65535) && GITHUB_HOSTS.includes(hp[1]!.toLowerCase())) {
+          const parsed = parseGithubOwnerRepo(rest.slice(slashIdx + 1));
+          if (parsed) return `https://github.com/${parsed[0]}/${parsed[1]}`;
+        }
+      }
+    }
+    const stripped = scheme !== 'file'
+      ? raw.replace(/^([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/?#\\\s\x00-\x1f\x7f]*@/, '$1')
+      : raw;
+    return stripped.replace(/([^/])\.git$/, '$1').replace(/\/+$/, '');
+  }
+  const colonIdx = raw.indexOf(':');
+  if (!HAS_SPACE_OR_CTRL.test(raw) && colonIdx > 0) {
+    const auth = raw.slice(0, colonIdx);
+    if (!/[/\\?#]/.test(auth)) {
+      const host = auth.slice(auth.lastIndexOf('@') + 1).toLowerCase();
+      if (GITHUB_HOSTS.includes(host)) {
+        const afterColon = raw.slice(colonIdx + 1);
+        const scpPath = afterColon.startsWith('/') ? afterColon.slice(1) : afterColon;
+        const parsed = parseGithubOwnerRepo(scpPath);
+        if (parsed) return `https://github.com/${parsed[0]}/${parsed[1]}`;
+      }
+    }
+  }
+  return raw.replace(/([^/])\.git$/, '$1').replace(/\/+$/, '');
 }
 
 /**
@@ -276,16 +330,55 @@ export function noteName(r: AnyRecord): string {
 const NOTES_IDENTITY = { GIT_AUTHOR_NAME: 'gstack-ship-queue', GIT_AUTHOR_EMAIL: 'ship-queue@gstack.local', GIT_COMMITTER_NAME: 'gstack-ship-queue', GIT_COMMITTER_EMAIL: 'ship-queue@gstack.local' };
 const notesEnv = () => ({ ...process.env, ...NOTES_IDENTITY });
 
+export function isPartialRemote(repoRoot: string, remote: string): boolean {
+  const escaped = remote.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cfg = git(repoRoot, ['config', '--get-regexp', '-z', `^remote\\.${escaped}\\.(partialclonefilter|promisor)$`]);
+  if (!cfg.ok || !cfg.out) return false;
+  let lastFilter = '';
+  let lastPromisor: string | undefined;
+  for (const rec of cfg.out.split('\0')) {
+    if (!rec) continue;
+    const nl = rec.indexOf('\n');
+    const key = (nl < 0 ? rec : rec.slice(0, nl)).toLowerCase();
+    const hasVal = nl >= 0;
+    const val = hasVal ? rec.slice(nl + 1).trim() : '';
+    if (key.endsWith('.partialclonefilter')) lastFilter = val;
+    else if (key.endsWith('.promisor')) lastPromisor = hasVal ? val : 'true';
+  }
+  if (lastFilter) return true;
+  if (lastPromisor === undefined) return false;
+  if (/^(?:true|yes|on)$/i.test(lastPromisor)) return true;
+  if (/^(?:false|no|off|)$/i.test(lastPromisor)) return false;
+  const num = Number(lastPromisor);
+  return Number.isFinite(num) && num !== 0;
+}
+const partialFetchArgs = (repoRoot: string, remote: string): string[] => (isPartialRemote(repoRoot, remote) ? ['--no-filter'] : []);
+
 /** Fetch origin's notes and fold them into the local notes ref (the local side wins a same-record conflict). */
 export function fetchNotes(repoRoot: string, remote = 'origin'): { ok: boolean; detail: string } {
-  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  const partial = isPartialRemote(repoRoot, remote);
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...(partial ? ['--no-filter'] : []), remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
   if (!f.ok) {
     const absent = /couldn't find remote ref|no such ref/i.test(f.err);
     return { ok: absent, detail: absent ? `${remote} has no ${NOTES_REF} yet` : `git fetch ${NOTES_REF} failed: ${f.err.slice(0, 160)}` };
   }
+  let fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
+  if (!fetched) return { ok: false, detail: `git fetch ${NOTES_REF} succeeded but ${NOTES_REMOTE_REF} could not be resolved` };
+  if (partial) {
+    const miss = git(repoRoot, ['rev-list', '--objects', '--missing=print', '--no-object-names', '-1', fetched]);
+    if (!miss.ok) return { ok: false, detail: `git rev-list ${NOTES_REF} failed: ${miss.err.slice(0, 160)}` };
+    if (miss.out.split('\n').some(l => l.startsWith('?'))) {
+      const rf = git(repoRoot, ['fetch', '--no-tags', '-q', '--refetch', '--no-filter', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+      if (!rf.ok) return { ok: false, detail: `git fetch --refetch ${NOTES_REF} failed: ${rf.err.slice(0, 160)}` };
+      fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
+      if (!fetched) return { ok: false, detail: `git fetch --refetch ${NOTES_REF} succeeded but ${NOTES_REMOTE_REF} could not be resolved` };
+    }
+  }
   const local = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out;
-  const fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
-  if (!local) { git(repoRoot, ['update-ref', NOTES_REF, fetched]); return { ok: true, detail: 'notes fetched' }; }
+  if (!local) {
+    const upd = git(repoRoot, ['update-ref', NOTES_REF, fetched]);
+    return upd.ok ? { ok: true, detail: 'notes fetched' } : { ok: false, detail: `git update-ref ${NOTES_REF} failed: ${upd.err.slice(0, 160)}` };
+  }
   if (local === fetched || git(repoRoot, ['merge-base', '--is-ancestor', fetched, local]).ok) return { ok: true, detail: 'notes current' };
   const m = git(repoRoot, ['notes', `--ref=${NOTES_REF}`, 'merge', '-q', '-s', 'ours', NOTES_REMOTE_REF], notesEnv());
   return m.ok ? { ok: true, detail: 'notes merged' } : { ok: false, detail: `git notes merge failed: ${m.err.slice(0, 160)}` };
@@ -304,7 +397,7 @@ function addNote(repoRoot: string, r: AnyRecord): boolean {
  */
 function remoteHoldsNotes(repoRoot: string, remote: string): { ok: boolean; detail: string } {
   const tip = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REF]).out;
-  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...partialFetchArgs(repoRoot, remote), remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
   if (!f.ok) return { ok: false, detail: /couldn't find remote ref|no such ref/i.test(f.err) ? `the push exited 0 but ${remote} has no ${NOTES_REF}` : `${remote} ${NOTES_REF} could not be read back after the push: ${f.err.slice(0, 160)}` };
   const fetched = git(repoRoot, ['rev-parse', '--verify', '--quiet', NOTES_REMOTE_REF]).out;
   if (tip && (fetched === tip || git(repoRoot, ['merge-base', '--is-ancestor', tip, fetched]).ok)) return { ok: true, detail: '' };
@@ -318,6 +411,7 @@ function remoteHoldsNotes(repoRoot: string, remote: string): { ok: boolean; deta
  * next write to carry, and says so.
  */
 export function persist(repoRoot: string, records: AnyRecord[], opts: { push?: boolean; remote?: string } = {}): { pushed: boolean; detail: string } {
+  if (isLabSession(process.env)) return { pushed: false, detail: 'LAB_PR_MUTATION_REFUSED: refusing to write or push shared merge-queue train records from an experimental lab session' };
   for (const r of records) writeJsonAtomic(recordPath(r), r);
   if (!records.every(r => addNote(repoRoot, r))) return { pushed: false, detail: 'could not write the notes locally' };
   if (opts.push === false) return { pushed: false, detail: 'notes written locally (not pushed)' };
@@ -353,10 +447,11 @@ export function persistExclusive(
   const suffix = `${process.pid}-${randomBytes(6).toString('hex')}`;
   const tempRef = `refs/notes/gstack-claim-${suffix}`;
   const tempRemoteRef = `refs/notes/gstack-claim-remote-${suffix}`;
+  const fetchExtra = partialFetchArgs(repoRoot, remote);
   let last = '';
   try {
     for (let i = 0; i < 3; i++) {
-      const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${tempRemoteRef}`]);
+      const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...fetchExtra, remote, `+${NOTES_REF}:${tempRemoteRef}`]);
       const absent = !f.ok && /couldn't find remote ref|no such ref/i.test(f.err);
       if (!f.ok && !absent) return { status: 'error', detail: `git fetch ${NOTES_REF} failed: ${f.err.slice(0, 160)}` };
       const remoteTip = absent ? '' : git(repoRoot, ['rev-parse', '--verify', '--quiet', tempRemoteRef]).out;
@@ -392,7 +487,7 @@ export function persistExclusive(
       if (!candidateOid) return { status: 'error', detail: 'could not resolve staged release note commit' };
       const p = git(repoRoot, ['push', '-q', `--force-with-lease=${NOTES_REF}:${remoteTip}`, remote, `${candidateOid}:${NOTES_REF}`]);
       if (!p.ok) { last = p.err.slice(0, 160); continue; }
-      const vf = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${tempRemoteRef}`]);
+      const vf = git(repoRoot, ['fetch', '--no-tags', '-q', ...fetchExtra, remote, `+${NOTES_REF}:${tempRemoteRef}`]);
       if (!vf.ok) { last = `could not verify remote ${NOTES_REF} after push: ${vf.err.slice(0, 160)}`; continue; }
       const verifiedTip = git(repoRoot, ['rev-parse', '--verify', '--quiet', tempRemoteRef]).out;
       if (!verifiedTip || (verifiedTip !== candidateOid && !git(repoRoot, ['merge-base', '--is-ancestor', candidateOid, verifiedTip]).ok)) {
@@ -433,13 +528,12 @@ export function sameReadyPayload(a: ReadyReceipt, b: ReadyReceipt): boolean {
     ...(r.base_red ? { base_red: r.base_red } : {}),
     ...(r.fixes_base_red ? { fixes_base_red: r.fixes_base_red } : {}),
     ...(r.plan ? { plan: r.plan } : {}),
-    ...(r.gate_dispositions ? { gate_dispositions: r.gate_dispositions } : {}),
   });
   return canonicalJson(payload(a)) === canonicalJson(payload(b));
 }
 
 function readRemoteReadyNote(repoRoot: string, remote: string, receipt: ReadyReceipt): ReadyReceipt | null {
-  const f = git(repoRoot, ['fetch', '--no-tags', '-q', remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
+  const f = git(repoRoot, ['fetch', '--no-tags', '-q', ...partialFetchArgs(repoRoot, remote), remote, `+${NOTES_REF}:${NOTES_REMOTE_REF}`]);
   if (!f.ok) return null;
   const target = git(repoRoot, ['hash-object', '--stdin'], undefined, noteName(receipt));
   if (!target.ok || !target.out.trim()) return null;

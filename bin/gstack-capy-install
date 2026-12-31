@@ -199,7 +199,7 @@ PINS_OUT="" PINS_MODE=none RUNNER="" PIN="" PIN_SRC="" PIN_EXACT="" PIN_ALTS=""
 read_pins() {
   RUNNER="$1" PINS_OUT="" PINS_MODE=none PIN="" PIN_SRC="" PIN_EXACT="" PIN_ALTS=""
   [ -n "$PROJECT" ] && [ "$PROFILE" -eq 0 ] || return 0
-  [ -n "$RUNNER" ] && [ -f "$ROOT/bin/gstack-runtime-pins.ts" ] && PINS_OUT=$("$RUNNER" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$ROOT/bin/gstack-runtime-pins.ts" --project "$PROJECT" 2>/dev/null)
+  [ -n "$RUNNER" ] && [ -f "$ROOT/bin/gstack-runtime-pins.ts" ] && PINS_OUT=$("$RUNNER" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$ROOT/bin/gstack-runtime-pins.ts" --project "$PROJECT" 2>/dev/null)
   if printf '%s\n' "$PINS_OUT" | grep -q '^PINS_VERDICT: '; then
     PINS_MODE=parser
     _exact=$(printf '%s\n' "$PINS_OUT" | sed -n 's/^PIN_EXACT_REQUIRED: bun \([^ ]*\) \([^ ]*\)$/\1 \2/p')
@@ -238,7 +238,7 @@ read_pins() {
 # pins_accept VERSION — the resolver's eligibility hook: VERSION satisfies every project pin.
 pins_accept() {
   case "$PINS_MODE" in
-    parser) "$RUNNER" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$ROOT/bin/gstack-runtime-pins.ts" --project "$PROJECT" --bun "$1" 2>/dev/null | grep -Eq '^PINS_VERDICT: (pass|none)$' ;;
+    parser) "$RUNNER" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$ROOT/bin/gstack-runtime-pins.ts" --project "$PROJECT" --bun "$1" 2>/dev/null | grep -Eq '^PINS_VERDICT: (pass|none)$' ;;
     jq) case "$PIN" in
           '>='*) _gstack_bun_below "$1" "${PIN#>=}"; [ $? -eq 1 ] ;;
           [0-9]*.[0-9]*.[0-9]*) [ "$1" = "$PIN" ] ;;
@@ -362,7 +362,7 @@ fi
 # satisfies the pins, and never installs.
 NODE_STORE=$(gstack_node_store "$GSTACK_STATE_ROOT")
 NODE_BIN="" NODE_VER="" NODE_RULE="" NODE_WANT=""
-node_accept() { ! "$RUNNER" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" "$ROOT/bin/gstack-runtime-pins.ts" --project "$PROJECT" --node "$1" 2>/dev/null | grep -q '^PIN_FAIL: node '; }
+node_accept() { ! "$RUNNER" --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" "$ROOT/bin/gstack-runtime-pins.ts" --project "$PROJECT" --node "$1" 2>/dev/null | grep -q '^PIN_FAIL: node '; }
 node_pins_text() { printf '%s\n' "$PINS_OUT" | sed -n 's/^PIN_SUMMARY: //p' | grep '^node' | tr '\n' ';' | sed 's/;$//; s/;/; /g'; }
 if [ "$PINS_MODE" = parser ] && printf '%s\n' "$PINS_OUT" | grep -q '^PIN: node '; then
   _nreq=$(printf '%s\n' "$PINS_OUT" | sed -n 's/^PIN_EXACT_REQUIRED: node \([^ ]*\) \([^ ]*\)$/\1 \2/p')
@@ -445,8 +445,11 @@ verdict_kept() {
 # workflow (comma-separated). A failing run, another HEAD or another Bun replaces the verdict, so
 # each run also records its own workflow's verdict at <verdict>.for/<workflow>.json, which admission
 # falls back to: a later install for another workflow never drops this one (GST-1233).
+# On a failing --check, only verdicts that already exist are updated (so a degraded Capy install
+# still revokes a prior ok verdict, while a non-Capy host with no prior verdict never gets a new
+# ok:false file that would break pregate, #5299).
 record_verdict() { # TRAILER OK — --check keeps the recorded resolution (drift is reported, never re-recorded)
-  local v_for="${FOR:-}" v_req v_plan e_for id
+  local v_for="${FOR:-}" v_req v_plan e_for id v_own v_legacy had_own=0
   if verdict_kept; then
     say "kept the install verdict for=$(gstack_install_verdict_field "$VERDICT" for) at $VERDICT (it covers more than $FOR; the trailer below is this check's)"
     return 0
@@ -455,8 +458,20 @@ record_verdict() { # TRAILER OK — --check keeps the recorded resolution (drift
   else set -- "$1" "$2" "$RES_BIN" "$RES_VER" "$RES_RULE" "${BUN_INSTALL:-}"; fi
   v_req=$(printf '%s\n' "${OUT:-}" | sed -n 's/^required: //p' | head -1)
   v_plan=$(printf '%s\n' "${OUT:-}" | grep -q '^SKIP pins (planning-only' && echo 1 || echo 0)
-  case "$FOR" in ''|*[!A-Za-z0-9._-]*) ;; *) [ "$PROFILE" -eq 1 ] || gstack_install_verdict_write "${VERDICT%.json}.for/$FOR.json" "$ROOT_REAL" "$HEAD_SHA" "$FOR" "$v_req" "$v_plan" "$2" "$1" "${MIN_REVISION:-}" "$LAUNCH_DIR" \
-    "$PROJECT_REAL" "$PIN_EXACT" "$3" "$4" "$5" "$6" "$NODE_BIN" "$NODE_VER" "$NODE_RULE" || say "could not write the install verdict ${VERDICT%.json}.for/$FOR.json" ;; esac
+  v_own="${VERDICT%.json}.for/$FOR.json"
+  case "$FOR" in ''|*[!A-Za-z0-9._-]*) ;; *)
+    [ "$PROFILE" -eq 0 ] && [ -f "$v_own" ] && had_own=1
+    if [ "$PROFILE" -eq 0 ] && { [ "$CHECK_ONLY" -eq 0 ] || [ "$2" = 1 ] || [ "$had_own" -eq 1 ]; }; then
+      gstack_install_verdict_write "$v_own" "$ROOT_REAL" "$HEAD_SHA" "$FOR" "$v_req" "$v_plan" "$2" "$1" "${MIN_REVISION:-}" "$LAUNCH_DIR" \
+        "$PROJECT_REAL" "$PIN_EXACT" "$3" "$4" "$5" "$6" "$NODE_BIN" "$NODE_VER" "$NODE_RULE" \
+        || say "could not write the install verdict $v_own"
+    fi ;; esac
+  v_legacy=$(gstack_install_verdict_legacy_path "$GSTACK_STATE_ROOT" "$ROOT_REAL" 2>/dev/null || true)
+  if [ "$CHECK_ONLY" -eq 1 ] && [ "$2" = 0 ] && [ ! -f "$VERDICT" ] && [ "$had_own" -eq 0 ] \
+     && { [ -z "$v_legacy" ] || [ ! -f "$v_legacy" ]; } \
+     && { [ -z "${GSTACK_INSTALL_VERDICT:-}" ] || [ ! -f "${GSTACK_INSTALL_VERDICT:-}" ] || [ "$(gstack_install_verdict_field "$GSTACK_INSTALL_VERDICT" checkout 2>/dev/null)" != "$ROOT_REAL" ]; }; then
+    return 0
+  fi
   if [ "$2" = 1 ] && [ "$PROFILE" -eq 0 ] && [ -f "$VERDICT" ] && [ "$(gstack_install_verdict_field "$VERDICT" ok)" = true ] \
      && [ "$(gstack_install_verdict_field "$VERDICT" head)" = "$HEAD_SHA" ] && [ "$(gstack_install_verdict_field "$VERDICT" checkout)" = "$ROOT_REAL" ] \
      && [ "$(gstack_install_verdict_field "$VERDICT" bun_path)" = "$3" ] && e_for=$(gstack_install_verdict_field "$VERDICT" for) \
@@ -715,7 +730,7 @@ esac
 # The launch file: the same assignments as a sourceable script, mode 0600,
 # beside the verdict. It also appends the checkout's bin directory to PATH
 # (after everything already there, so it shadows nothing): a skill's bare
-# `gstack-ship-budget` resolves in a shell that sourced only this file. `. <file>` applies them without ever printing them; the
+# `gstack-land-check` resolves in a shell that sourced only this file. `. <file>` applies them without ever printing them; the
 # line carries no secret, but a caller that re-typed it as `export $(...)`
 # ran a bare `export` when the substitution came back empty and dumped the
 # whole environment, API keys included, into its tool output (GSTA-96). The
@@ -766,7 +781,7 @@ record_verdict "$TRAILER" "$([ "$RC" -eq 0 ] && echo 1 || echo 0)"
 LOADOUT_LINES=""
 if [ "$RC" -eq 0 ] && [ -z "$MODEL" ] && [ -n "${GSTACK_PREFERENCES_FILE:-}" ] && [ -z "${GSTACK_EVAL_DIR:-}${EVALS_RUN_ID:-}" ] && [ "$PROFILE" -eq 0 ] && [ -n "$LAUNCH_FILE" ]; then
   _ag_out=$(cd "$ROOT" && bin/gstack-models resolve --role agent 2>&1) && _ag_rc=0 || _ag_rc=$?
-  _ag_first=$(printf '%s\n' "$_ag_out" | head -1)
+  _ag_first=$(printf '%s\n' "$_ag_out" | sed '/^Internal error: directory mismatch/d' | head -1)
   case "$_ag_first" in
     *", this machine") MODEL_SOURCE=config ;;
     *", the preferences file") MODEL_SOURCE=preferences ;;
@@ -775,7 +790,8 @@ if [ "$RC" -eq 0 ] && [ -z "$MODEL" ] && [ -n "${GSTACK_PREFERENCES_FILE:-}" ] &
   [ "$MODEL_SOURCE" = GSTACK_MODEL ] || MODEL=$(printf '%s' "$_ag_first" | sed -n 's|^agent: [a-z0-9-]*/\([A-Za-z0-9._-]*\) .*|\1|p')
 fi
 if [ "$RC" -eq 0 ] && [ -n "$MODEL" ] && [ "$PROFILE" -eq 0 ] && [ -n "$LAUNCH_FILE" ]; then
-  _lo_full=$(. "$SELF/bin/gstack-claude-root.sh" && dirname "$(gstack_canonical_claude_root)")
+  _lo_root_raw=$(. "$SELF/bin/gstack-claude-root.sh" && gstack_canonical_claude_root) || { echo "gstack-capy-install: invalid GSTACK_CLAUDE_INSTALL_ROOT" >&2; exit 1; }
+  _lo_full=$(dirname "$_lo_root_raw")
   if [ "$MODEL_SOURCE" = GSTACK_MODEL ]; then
     _lo_out=$(cd "$ROOT" && GSTACK_MODEL=$MODEL bin/gstack-modules install --full-root "$_lo_full" 2>&1)
   else

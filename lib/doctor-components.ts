@@ -144,9 +144,6 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   ship: PLANNING,
   codex: { requires: ['claude', 'codex', 'patch', 'codex-cli'], optional: [] },
   browse: BROWSER,
-  qa: BROWSER,
-  'qa-only': BROWSER,
-  'design-review': BROWSER,
   'design-consultation': BROWSER,
   'design-html': BROWSER,
   'design-motion': BROWSER,
@@ -167,6 +164,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   captain: CLAUDE_ONLY,
   careful: CLAUDE_ONLY,
   'ci-audit': CLAUDE_ONLY,
+  'complexity-killer': CLAUDE_ONLY,
   'claude-code': CLAUDE_ONLY,
   'context-restore': CLAUDE_ONLY,
   'context-save': CLAUDE_ONLY,
@@ -186,6 +184,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
   'ios-qa': CLAUDE_ONLY,
   'ios-sync': CLAUDE_ONLY,
   'landing-report': CLAUDE_ONLY,
+  'merge-queue': CLAUDE_ONLY,
   learn: CLAUDE_ONLY,
   'write-skill': CLAUDE_ONLY,
   modernize: CLAUDE_ONLY,
@@ -206,7 +205,7 @@ export const SKILL_REQUIREMENTS: Readonly<Record<string, SkillRequirement>> = {
  * Planning-only workflows: they read and review a plan but never run the
  * target repository's tests, so a repo test-pin mismatch is reported as
  * `SKIP pins (planning-only; ...)` for `--for <skill>` instead of failing.
- * Workflows that run the repo's tests (ship, review, qa, pregate) keep `pins`
+ * Workflows that run the repo's tests (ship, review, pregate) keep `pins`
  * required.
  */
 export const PINS_ADVISORY_SKILLS: readonly string[] = [

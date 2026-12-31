@@ -1,9 +1,9 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
- * gstack-render — render a local HTML file through a browser: Aside when it
- * is running, otherwise gstack's own headless browser (the browse daemon).
+ * gstack-render — render a local HTML file, or a page at an http(s) address,
+ * through a browser: Aside when it is running, otherwise gstack's own headless browser (the browse daemon).
  *
- *   bun run ~/.claude/skills/gstack/bin/gstack-render.ts <file.html> [options] [steps...]
+ *   bun run ~/.claude/skills/gstack/bin/gstack-render.ts <file.html|http(s)://...> [options] [steps...]
  *
  * Options
  *   --serve-root <dir>        directory served over loopback (default: the file's dir)
@@ -23,10 +23,15 @@
  *   --pdf <out.pdf> [--paper letter|a4|... | --paper-in WxH] [--margin <len>] [--margin-top <len>] ...
  *                   [--header <html>] [--footer <html>] [--page-numbers] [--tagged] [--outline]
  *                   [--print-background] [--prefer-css-page-size] [--landscape] [--wait-pagedjs]
- *   --screenshot <out> [--width <px>] [--height <px>] [--selector <css>] [--viewport-only] [--jpeg [--quality <n>]]
+ *   --screenshot <out> [--width <px> [--height <px>]] [--selector <css>] [--viewport-only] [--jpeg [--quality <n>]]
  *   --eval <js> [--out <file>]    evaluate in the page (promises awaited); with --out the result is
  *                                 written to the file (strings verbatim, data: URLs decoded to bytes,
  *                                 anything else as JSON); without --out it is printed as EVAL <i>: ...
+ *
+ *   --screens                 on its own: the whole page at phone (390x844) and desktop (1440x900)
+ *                             size, one full-width picture per screen, in a new temporary folder.
+ *                             A page that needs more pictures than --timeout allows is an error.
+ *                             A single picture of a long page is shrunk until nobody can read it.
  *
  * Output: `ENGINE=aside|browse` first (the engine that actually rendered — Aside
  * dying mid-run falls back to gstack's own browser), then one `OK <path>` line per
@@ -45,6 +50,7 @@
  * that directory resolve; anything outside it does not.
  */
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   pickEngine, render, renderTmpDir, lengthToInches, paperInches, PAGE_NUMBER_FOOTER,
@@ -52,7 +58,7 @@ import {
 } from '../lib/aside-render';
 import type { VerifyDiagramOptions, VerifyTargetInput } from '../lib/diagram-verify';
 
-const USAGE = 'usage: gstack-render <file.html|file.svg> [--serve-root DIR] [--wait-selector SEL] [--wait-expr JS] [--wait-timeout MS] [--timeout MS] [--quiet] [--verify [--verify-width PX] [--verify-max-pixels N] [--verify-json]] (--pdf OUT [pdf opts] | --screenshot OUT [--width N] [--height N] [--selector CSS] [--jpeg] | --eval JS [--out FILE])...';
+const USAGE = 'usage: gstack-render <file.html|file.svg|URL> [--serve-root DIR] [--wait-selector SEL] [--wait-expr JS] [--wait-timeout MS] [--timeout MS] [--quiet] [--verify [--verify-width PX] [--verify-max-pixels N] [--verify-json]] (--screens | --pdf OUT [pdf opts] | --screenshot OUT [--width N [--height N]] [--selector CSS] [--viewport-only] [--jpeg [--quality N]] | --eval JS [--out FILE])...';
 
 const argv = process.argv.slice(2);
 const hasVerifyArg = argv.some((a) => a === '--verify' || a.startsWith('--verify-'));
@@ -71,10 +77,12 @@ function emitUntrustedBlock(lines: string[]): void {
 }
 if (argv[0] === '-h' || argv[0] === '--help') { console.log(USAGE); process.exit(0); }
 if (argv.length === 0) usage();
-const file = path.resolve(argv[0]);
+const isUrl = /^https?:\/\//i.test(argv[0]);
+const file = isUrl ? argv[0] : path.resolve(argv[0]);
 const spec: RenderSpec = { file, steps: [] };
 let quiet = false;
 let verify = false;
+let screens = false;
 let verifyJson = false;
 const verifyOpts: VerifyDiagramOptions = {};
 let verifySubFlagSeen: string | null = null;
@@ -92,7 +100,15 @@ const num = (flag: string): number => {
   return v;
 };
 let current: RenderStep | null = null;
-const commit = () => { if (current) spec.steps.push(current); current = null; };
+const commit = () => {
+  if (current) {
+    if (current.kind === 'screenshot' && current.height !== undefined && current.width === undefined) {
+      usage('--height requires --width');
+    }
+    spec.steps.push(current);
+  }
+  current = null;
+};
 const pdfOf = (): PdfStepOptions => {
   if (!current || current.kind !== 'pdf') usage('pdf option given before --pdf');
   current.options ??= {};
@@ -113,6 +129,7 @@ for (; i < argv.length; i++) {
     case '--timeout': spec.timeoutMs = num(a); break;
     case '--quiet': quiet = true; break;
     case '--verify': verify = true; break;
+    case '--screens': screens = true; break;
     case '--verify-width': {
       verifySubFlagSeen ??= a;
       const w = num(a);
@@ -165,8 +182,20 @@ for (; i < argv.length; i++) {
     case '--landscape': pdfOf().landscape = true; break;
     case '--wait-pagedjs': pdfOf().waitForPagedJs = true; break;
     // screenshot options
-    case '--width': shotOf().width = num(a); break;
-    case '--height': shotOf().height = num(a); break;
+    case '--width': {
+      const s = shotOf();
+      const w = num(a);
+      if (w <= 0) usage('--width must be > 0');
+      s.width = w;
+      break;
+    }
+    case '--height': {
+      const s = shotOf();
+      const h = num(a);
+      if (h <= 0) usage('--height must be > 0');
+      s.height = h;
+      break;
+    }
     case '--selector': shotOf().selector = take(a); break;
     case '--viewport-only': shotOf().fullPage = false; break;
     case '--jpeg': shotOf().type = 'jpeg'; break;
@@ -176,13 +205,14 @@ for (; i < argv.length; i++) {
 }
 commit();
 if (verifySubFlagSeen && !verify) usage(`${verifySubFlagSeen} requires --verify`);
-const isSvgInput = file.toLowerCase().endsWith('.svg');
+if (screens && (verify || spec.steps.length > 0)) usage('--screens is used on its own, without other steps or --verify');
+const isSvgInput = !isUrl && file.toLowerCase().endsWith('.svg');
 if (verify && isSvgInput && spec.steps.length > 0) {
   usage('standalone .svg --verify does not accept --pdf, --screenshot, or --eval steps');
 }
 const standaloneSvgVerify = verify && isSvgInput && spec.steps.length === 0;
-if (!standaloneSvgVerify && spec.steps.length === 0) {
-  usage('no steps given (--pdf, --screenshot, or --eval)');
+if (!standaloneSvgVerify && !screens && spec.steps.length === 0) {
+  usage('no steps given (--screens, --pdf, --screenshot, or --eval)');
 }
 
 const engine = pickEngine();
@@ -192,9 +222,67 @@ if (!engine.engine) {
   process.exit(verify ? 2 : 1);
 }
 
-if (standaloneSvgVerify) {
+const SCREENS = [{ name: 'phone', width: 390, height: 844 }, { name: 'desktop', width: 1440, height: 900 }];
+/** Neighbouring pictures share this many pixels, so a fixed header and a fixed bottom bar never hide a strip of the page. */
+const SCREEN_OVERLAP = 200;
+/** Time planned per picture; a page that needs more than the time limit is refused before the first one. */
+const SCREEN_MS = 1_000;
+
+/** Scroll the page through both sizes and keep one viewport picture per stop. */
+async function renderScreens(): Promise<number> {
+  const budget = spec.timeoutMs ?? 120_000;
+  const failed = (r: { engine?: string; error?: string; stdout: string }): number => {
+    const after = r.engine ? null : pickEngine();
+    console.log(after && !after.engine ? after.probe.reason : `ENGINE=${r.engine ?? engine.engine}`);
+    console.error(`ERROR: ${r.error}`);
+    if (!quiet) console.error(r.stdout.trim().split('\n').slice(-12).join('\n'));
+    return 1;
+  };
+  const pageHeight = '(document.scrollingElement ?? document.documentElement).scrollHeight';
+  const at = (top: string, value: string) => `(async () => { await document.fonts.ready; window.scrollTo({ top: ${top}, behavior: 'instant' }); await new Promise((r) => setTimeout(r, 400)); return ${value}; })()`;
+  const measured = await render({ ...spec, timeoutMs: budget, strictTimeout: true, steps: SCREENS.map(({ width, height }) => ({ kind: 'eval', width, height, expression: at(pageHeight, pageHeight) })) });
+  if (!measured.ok) return failed(measured);
+  const heights = SCREENS.map((_, s) => Number(measured.evals[s]));
+  if (heights.some((h) => !(Number.isFinite(h) && h > 0))) return failed({ ...measured, error: 'could not measure the page height' });
+
+  const lasts = SCREENS.map(({ height }, s) => Math.max(0, heights[s]! - height));
+  const counts = SCREENS.map(({ height }, s) => 1 + Math.ceil(lasts[s]! / (height - SCREEN_OVERLAP)));
+  const pictures = counts.reduce((a, b) => a + b, 0);
+  if (pictures * SCREEN_MS > budget) return failed({ ...measured, error: `the page is ${Math.max(...heights)} pixels tall and needs ${pictures} pictures, more than fit in ${Math.round(budget / 1000)} seconds. Shorten it for the check (fewer rows), or raise --timeout` });
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-screens-'));
+  const steps: RenderStep[] = SCREENS.flatMap(({ name, width, height }, s) => {
+    return Array.from({ length: counts[s]! }, (_, n): RenderStep[] => [
+      { kind: 'eval', width, height, expression: at(String(Math.min(lasts[s]!, n * (height - SCREEN_OVERLAP))), 'true') },
+      { kind: 'screenshot', width, height, fullPage: false, out: path.join(dir, `${name}-${n + 1}.png`) },
+    ]).flat();
+  });
+  const result = await render({ ...spec, timeoutMs: budget, strictTimeout: true, steps });
+  if (!result.ok) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return failed(result);
+  }
+  console.log(`ENGINE=${result.engine}`);
+  for (const out of result.outputs) console.log(`OK ${out}`);
+  const errs = result.stdout.match(/^PAGE_ERRORS=(.+)$/m)?.[1];
+  if (errs && errs !== '[]') emitUntrustedBlock([`PAGE_ERRORS=${errs}`]);
+  return 0;
+}
+
+if (screens) {
+  const code = await renderScreens();
+  if (code) process.exit(code);
+} else if (standaloneSvgVerify) {
   const dv = await import('../lib/diagram-verify');
   const verified = await dv.verifySvgFile(file, { ...verifyOpts, timeoutMs: spec.timeoutMs });
+  if (verified.summary.exitCode !== 0 && !verified.engine) {
+    const after = pickEngine();
+    if (!after.engine) {
+      console.log(after.probe.reason);
+      console.error(`ERROR: ${verified.renderError ?? after.error}`);
+      process.exit(2);
+    }
+  }
   console.log(`ENGINE=${verified.engine ?? engine.engine}`);
   if (verified.renderError) console.error(`ERROR: ${verified.renderError}`);
   for (const line of dv.formatVerifySummaryLines(verified.summary)) console.log(line);
@@ -240,14 +328,21 @@ if (standaloneSvgVerify) {
   let exitCode = 0;
   try {
     const result = await render(spec);
-    // The engine is reported from the RESULT: render() may have fallen back to
-    // gstack's own browser when Aside died mid-run, and this line must say so.
-    console.log(`ENGINE=${result.engine ?? engine.engine}`);
-    if (!result.ok) {
+    const after = !result.ok && !result.engine ? pickEngine() : null;
+    if (after && !after.engine) {
+      console.log(after.probe.reason);
+      console.error(`ERROR: ${result.error ?? after.error}`);
+      if (!quiet && result.stdout.trim()) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
+      exitCode = verify ? 2 : 1;
+    } else if (!result.ok) {
+      console.log(`ENGINE=${result.engine ?? engine.engine}`);
       console.error(`ERROR: ${result.error}`);
       if (!quiet) console.error(result.stdout.trim().split('\n').slice(-12).join('\n'));
       exitCode = verify ? 2 : 1;
     } else {
+      // The engine is reported from the RESULT: render() may have fallen back to
+      // gstack's own browser when Aside died mid-run, and this line must say so.
+      console.log(`ENGINE=${result.engine ?? engine.engine}`);
       for (const out of result.outputs) {
         if (fallbackSvgPath && out === fallbackSvgPath) continue;
         console.log(`OK ${out}`);

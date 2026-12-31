@@ -53,7 +53,9 @@ export interface LandPolicy {
   merged_ci?: { workflow: string; profile: string };
 }
 
-const MAX_CHECKS = 16, MAX_COMMAND = 512, CHECK_TIMEOUT_MS = 900_000;
+const MAX_CHECKS = 16, MAX_COMMAND = 512;
+/** The longest one of land.merged_checks may run. */
+export const CHECK_TIMEOUT_MS = 900_000;
 const KEPT_ENV = ['PATH', 'LANG', 'LC_ALL', 'TERM', 'TMPDIR'];
 /** No hook or fsmonitor from the repository's config or the merged tree runs in the git calls around the checks. */
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false'];
@@ -142,13 +144,27 @@ export const LAND_EXPLANATION = '{ merged_checks, docs_only_skip? } or null, rea
 
 /** The keys this gstack reads under land; any other is a warning (lib/ship-policy.ts policyWarnings), never an error. */
 export const LAND_KEYS: readonly string[] = ['merged_checks', 'docs_only_skip', 'merge_commit_paths', 'merged_ci'];
+export const MAX_MERGE_COMMIT_PATHS = 64;
+export const MAX_MERGE_COMMIT_PATH_LEN = 256;
+
+/** Canonical validator for one land.merge_commit_paths git :(glob) pathspec (rejects outer whitespace, leading `:` or `/`, control newlines/NUL, and `..`). */
+export function isValidMergeCommitPathspec(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || !raw.length || raw.length > MAX_MERGE_COMMIT_PATH_LEN || raw !== raw.trim()) return false;
+  if (/[\0\r\n]/.test(raw) || raw.startsWith('/') || raw.startsWith(':')) return false;
+  return !raw.split(/[\\/]+/).includes('..');
+}
+
+/** Canonical validator for a non-empty land.merge_commit_paths list (1 to 64 valid relative git glob pathspecs). */
+export function isValidMergeCommitPaths(raw: unknown): raw is readonly string[] {
+  return Array.isArray(raw) && raw.length > 0 && raw.length <= MAX_MERGE_COMMIT_PATHS && raw.every(isValidMergeCommitPathspec);
+}
 
 export function landPolicyErrors(raw: unknown): PolicyError[] {
   const l = raw as Record<string, unknown> | null;
   if (!l || typeof l !== 'object' || Array.isArray(l)) return [{ code: 'POLICY_INVALID', path: 'land', message: 'must be { merged_checks } or null' }];
   const out: PolicyError[] = [];
   const paths = l.merge_commit_paths;
-  if (paths !== undefined && (!Array.isArray(paths) || !paths.length || paths.length > 64 || paths.some(p => typeof p !== 'string' || !p.trim() || p.length > 256 || /[\0\r\n]/.test(p) || p.startsWith('/') || p.split(/[\\/]+/).includes('..')))) out.push({ code: 'POLICY_INVALID', path: 'land.merge_commit_paths', message: 'must list 1 to 64 relative git glob pathspecs of at most 256 characters, with no `..`' });
+  if (paths !== undefined && !isValidMergeCommitPaths(paths)) out.push({ code: 'POLICY_INVALID', path: 'land.merge_commit_paths', message: 'must list 1 to 64 relative git glob pathspecs of at most 256 characters, with no leading `:`, outer whitespace, or `..`' });
   const ci = l.merged_ci as Record<string, unknown> | undefined;
   if (ci !== undefined && (!ci || typeof ci !== 'object' || Array.isArray(ci) || Object.keys(ci).some(k => k !== 'workflow' && k !== 'profile') || typeof ci.workflow !== 'string' || !/^[A-Za-z0-9_.-]+\.ya?ml$/.test(ci.workflow) || typeof ci.profile !== 'string' || !/^[A-Za-z0-9_.\/-]{1,128}$/.test(ci.profile))) out.push({ code: 'POLICY_INVALID', path: 'land.merged_ci', message: 'must be { workflow, profile }: a workflow file name under .github/workflows and a run_profiles name in .gstack/pregate.json' });
   const c = l.merged_checks;
@@ -214,8 +230,8 @@ export function mergedCommit(root: string, base: string, pin: string): { ok: tru
   return commit.ok ? { ok: true, tree, commit: commit.out } : { ok: false, conflict: false, setup: true, tree, detail: `cannot build the merged tree ${tree.slice(0, 12)}: ${commit.err.split('\n')[0]}` };
 }
 
-/** Run `checks` on a throwaway commit of `pin` merged onto `base` (HEAD is that commit), in a fresh clone of `root` with a copy of its node_modules, deleted afterwards, with a scrubbed environment; a check that does not finish (its whole process group is killed), moves HEAD or changes a tracked file fails, one that changes a file land's later git or gh calls read fails as tampered, and a merged tree whose dependencies differ from the checkout's is refused before any check runs. */
-export function runMergedChecks(root: string, base: string, pin: string, checks: string[], timeoutMs = CHECK_TIMEOUT_MS): MergedRun {
+/** Run `checks` on a throwaway commit of `pin` merged onto `base` (HEAD is that commit), in a fresh clone of `root` with a copy of its node_modules, deleted afterwards, with a scrubbed environment; a check that does not finish (its whole process group is killed), moves HEAD or changes a tracked file fails, one that changes a file land's later git or gh calls read fails as tampered, and a merged tree whose dependencies differ from the checkout's is refused before any check runs. `beforeEach` runs before each command, never once a check changed a guarded path; a reason it returns stops the run. */
+export function runMergedChecks(root: string, base: string, pin: string, checks: string[], timeoutMs = CHECK_TIMEOUT_MS, beforeEach?: () => string | null): MergedRun {
   const merged = mergedCommit(root, base, pin);
   if (!merged.ok) return merged;
   const { tree } = merged;
@@ -244,6 +260,8 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
     let touched: string[] = [];
     try {
       for (const cmd of checks) {
+        const stop = beforeEach?.();
+        if (stop) { setup = true; failed = stop; break; }
         const group = process.platform !== 'win32';
         const log = path.join(scratch, 'check.log');
         const fd = fs.openSync(log, 'w');
@@ -252,6 +270,7 @@ export function runMergedChecks(root: string, base: string, pin: string, checks:
         fs.closeSync(fd);
         if (group && r.pid) try { process.kill(-r.pid, 'SIGKILL'); } catch {}
         if (linux && !killStrays()) { failed = `\`${cmd}\` left processes running that land could not stop on the merged tree ${tree.slice(0, 12)}`; break; }
+        if (guarded.guard.changed().length) { failed = `\`${cmd}\` changed git files`; break; }
         if (r.status === 0 && !r.error) continue;
         const tail = fs.readFileSync(log, 'utf8').trim().split('\n').slice(-6).join('\n');
         failed = `\`${cmd}\` ${r.error ? `did not finish (${r.error.message})` : `exited ${r.status ?? r.signal}`} on the merged tree ${tree.slice(0, 12)}${tail ? `:\n${tail}` : ''}`;

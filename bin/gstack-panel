@@ -366,7 +366,7 @@ _panel_json() { # <mode> <voice> [status] [reason]   (raw via stdin for parse)
   PANEL_REGISTRY="$REGISTRY" PANEL_MODE="$1" PANEL_VOICE="$2" \
   PANEL_STATUS="${3:-}" PANEL_REASON="${4:-}" PANEL_DATAMARK="${DATAMARK:-}" \
   PANEL_ISOLATION="${PANEL_ISOLATION:-}" \
-    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$_PANEL_BUN_SCRIPT" 2>/dev/null
+    bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e "$_PANEL_BUN_SCRIPT" 2>/dev/null
 }
 
 # Bun-less copy of the registry's degraded-isolation note (the registry — the
@@ -468,7 +468,7 @@ _panel_assemble() {
   local assembled="$OUT_DIR/panel.assembled.txt"
   if [ -n "$UNTRUSTED_FILE" ]; then
     PANEL_REGISTRY="$REGISTRY" PANEL_PROMPT="$PROMPT_FILE" PANEL_UNTRUSTED="$UNTRUSTED_FILE" \
-    PANEL_OUT="$assembled" PANEL_DATAMARK="${DATAMARK:-}" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
+    PANEL_OUT="$assembled" PANEL_DATAMARK="${DATAMARK:-}" bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e '
       const reg = await import(process.env.PANEL_REGISTRY);
       const fs = await import("node:fs");
       const prompt = fs.readFileSync(process.env.PANEL_PROMPT, "utf8");
@@ -554,7 +554,7 @@ _panel_redact_gate() { # <assembled-file>
       echo "  redaction: clean (repo=$vis)"; return 0 ;;
     2|3)
       # HIGH and/or MEDIUM present. Both gate now (see the deviation note above).
-      oversize="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log(j.oversize?"1":"0")}catch{console.log("0")}' 2>/dev/null)"
+      oversize="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log(j.oversize?"1":"0")}catch{console.log("0")}' 2>/dev/null)"
       if [ "$oversize" = "1" ]; then
         rm -f "$assembled"   # do not leave an unsendable secret-bearing intermediate
         REDACT_RESULT="voice-absent"; REDACTION_BLOCKED=1; REDACT_CAUSE="redaction-oversize"
@@ -568,7 +568,7 @@ _panel_redact_gate() { # <assembled-file>
       # mangles it — the re-scan can then read a lower tier or even "clean" while
       # partial secret bytes remain in the payload. So when a secret is present we
       # fail CLOSED outright (block by original tier), never masking.
-      has_secret="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log((j.findings||[]).some(f=>f.category==="secret"&&(f.severity==="HIGH"||f.severity==="MEDIUM"))?"1":"0")}catch{console.log("1")}' 2>/dev/null)"
+      has_secret="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log((j.findings||[]).some(f=>f.category==="secret"&&(f.severity==="HIGH"||f.severity==="MEDIUM"))?"1":"0")}catch{console.log("1")}' 2>/dev/null)"
       if [ "$has_secret" = "1" ]; then
         rm -f "$PAYLOAD_FILE" "$assembled"
         REDACT_RESULT="voice-absent"; REDACTION_BLOCKED=1
@@ -585,7 +585,7 @@ _panel_redact_gate() { # <assembled-file>
       # the maskable ones (PII email/phone/ssn/cc) into a NEW file, RE-SCAN, and
       # adopt ONLY if the re-scan is fully clean. A non-maskable non-secret hit
       # (internal hostname, named criticism, …) that survives → fail closed.
-      gate_ids="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log((j.findings||[]).filter(f=>f.severity==="HIGH"||f.severity==="MEDIUM").map(f=>f.id).join(","))}catch{console.log("")}' 2>/dev/null)"
+      gate_ids="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log((j.findings||[]).filter(f=>f.severity==="HIGH"||f.severity==="MEDIUM").map(f=>f.id).join(","))}catch{console.log("")}' 2>/dev/null)"
       masked="$OUT_DIR/panel.masked.txt"
       "$REDACT_BIN" --from-file "$assembled" --repo-visibility "$vis" --self-email "$SELF_EMAIL" --auto-redact "$gate_ids" >"$masked" 2>/dev/null
       autoredact_rc=$?
@@ -747,9 +747,9 @@ _panel_finish_run() { # <voice> <rc> <raw-file> [isolation]
     json="$(_panel_bash_absent_json "$voice" error "voice ran (exit $rc) but output could not be parsed")"
   fi
   printf '%s\n' "$json" > "$OUT_DIR/$voice.result.json"
-  status="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log(j.status)}catch{console.log("error")}' 2>/dev/null)"
+  status="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log(j.status)}catch{console.log("error")}' 2>/dev/null)"
   [ -z "$status" ] && status="error"
-  verdict="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log(j.verdict==null?"null":JSON.stringify(j.verdict))}catch{console.log("null")}' 2>/dev/null)"
+  verdict="$(printf '%s' "$json" | bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const j=JSON.parse(await Bun.stdin.text());console.log(j.verdict==null?"null":JSON.stringify(j.verdict))}catch{console.log("null")}' 2>/dev/null)"
   [ -z "$verdict" ] && verdict="null"
   _panel_review_log "$voice" "$status" "$verdict"
   case "$status" in
@@ -1363,7 +1363,7 @@ run_collect() {
   local voice status
   for voice in $CLI_VOICES; do
     if [ -f "$OUT_DIR/$voice.result.json" ]; then
-      status="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const fs=await import("node:fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.status||"?")}catch{console.log("unparseable")}' -- "$OUT_DIR/$voice.result.json" 2>/dev/null)"
+      status="$(bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" -e 'try{const fs=await import("node:fs");const j=JSON.parse(fs.readFileSync(process.argv[1],"utf8"));console.log(j.status||"?")}catch{console.log("unparseable")}' -- "$OUT_DIR/$voice.result.json" 2>/dev/null)"
       [ -z "$status" ] && status="present"
       echo "  $voice: $status (result file present)"
     else

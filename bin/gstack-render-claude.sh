@@ -35,6 +35,7 @@ _gstack_render_say() {
   if declare -F log >/dev/null 2>&1; then log "$@"; else echo "$@"; fi
 }
 
+GSTACK_BUN_CONFIG=/dev/null; case "${OSTYPE:-}" in msys*|cygwin*) if command -v cygpath >/dev/null 2>&1; then GSTACK_BUN_CONFIG=NUL; fi ;; esac
 _gstack_render_bun() {
   if declare -F bun_cmd >/dev/null 2>&1; then bun_cmd "$@"; else bun "$@"; fi
 }
@@ -54,7 +55,8 @@ gstack_claude_overlay() {
   "$CONFIG_BIN" has claude_overlay_model >/dev/null 2>&1 || return 0
   _GSTACK_OVERLAY_SOURCE=explicit
   _GSTACK_OVERLAY_ID="$("$CONFIG_BIN" get claude_overlay_model 2>/dev/null || true)"
-  out="$(cd "$src" && _gstack_render_bun run scripts/models.ts claude-overlay "$_GSTACK_OVERLAY_ID" 2>&1)" || rc=$?
+  out="$(cd "$src" && _gstack_render_bun --no-env-file --config="${GSTACK_BUN_CONFIG:-/dev/null}" --tsconfig-override="${GSTACK_BUN_CONFIG:-/dev/null}" run scripts/models.ts claude-overlay "$_GSTACK_OVERLAY_ID" 2>&1)" || rc=$?
+  out="$(printf '%s\n' "$out" | sed '/^Internal error: directory mismatch/d')"
   if [ "$rc" -eq 0 ]; then
     _GSTACK_OVERLAY="$(printf '%s' "$out" | tail -1 | cut -f1)"
     _GSTACK_OVERLAY_GENERIC="$(printf '%s' "$out" | tail -1 | cut -f2)"
@@ -140,11 +142,11 @@ _GSTACK_RENDER_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # without brain blocks into a temp dir, apply the saved skill_prefix to its
 # name: fields (#4413), and swap it in only on success.
 gstack_claude_render_plain() {
-  local src="$1" RENDER_DIR="$2" RENDER_TMP out rc=0
+  local src="$1" RENDER_DIR="$2" install_root="${3:-}" RENDER_TMP out rc=0
   RENDER_TMP="$RENDER_DIR.tmp.$$"
   rm -rf "$RENDER_TMP"
   _gstack_render_say "Rendering Claude skills with the $_GSTACK_OVERLAY overlay${_PLAN_MODE_ARG:+ and no plan-mode preamble}${_OP_LEARN_ARG:+ and no operational learnings}${_LOADOUT_ARG:+ and the ${_LOADOUT_ARG#--loadout=} loadout} into $RENDER_DIR (source checkout stays clean)..."
-  out="$(cd "$src" && _gstack_render_bun run gen:skill-docs --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)" || rc=$?
+  out="$(cd "$src" && _gstack_render_bun run gen:skill-docs --host claude --out-dir "$RENDER_TMP" --link-root "$RENDER_DIR" ${install_root:+"--install-root" "$install_root"} --model "$_GSTACK_OVERLAY" ${_DISABLED_CSV:+"--disabled-skills=$_DISABLED_CSV"} ${_PLAN_MODE_ARG:+"$_PLAN_MODE_ARG"} ${_OP_LEARN_ARG:+"$_OP_LEARN_ARG"} ${_LOADOUT_ARG:+"$_LOADOUT_ARG"} 2>&1)" || rc=$?
   [ "$rc" -ne 0 ] || out="$("$_GSTACK_RENDER_BIN/gstack-patch-names" "$RENDER_TMP" "$("$_GSTACK_RENDER_BIN/gstack-config" get skill_prefix 2>/dev/null || echo false)" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     rm -rf "$RENDER_TMP"

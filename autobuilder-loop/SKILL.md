@@ -81,6 +81,8 @@ D-numbering: first question in a skill invocation is `D1`; increment yourself. T
 
 ELI10 is always present, in plain English, not function names; Recommendation is ALWAYS present. Keep the `(recommended)` label; AUTO_DECIDE depends on it.
 
+**Move fast where you can recover (owner cards):** In `ELI10` and `Stakes if we pick wrong`, explain consequences in plain English (no internal jargon or acronyms) by answering: *can you undo the harm to the user, not just revert the code?* Ship faster for bounded, detectable, genuinely reversible behavior bugs when the time saved warrants it; prevent catastrophic data loss, privacy, or security harm before shipping (a fast patch cannot unpublish a document or recover erased history). Unknown reversibility is not evidence (unproven != reversible). Preserve human decisions, required checks, and existing mandatory controls — no new gate and no skipping required approvals.
+
 Completeness: use `Completeness: N/10` only when options differ in coverage. 10 = complete, 7 = happy path, 3 = shortcut. If options differ in kind, write: `Note: options differ in kind, not coverage — no completeness score.`
 
 Accepted shortcuts leave a trail: when the user selects an option that is BOTH Completeness ≤ 7 AND a durable-scope call (architecture or scope-cut, never a turn-level choice), log it via `gstack-decision-log` with the ceiling and the upgrade trigger in the rationale, and, while implementing that option (same edit, no follow-up question), mark each cut corner in code with `gstack-shortcut(dec-<id>): <ceiling>, upgrade when <trigger>` in the language's comment syntax. Never agent-initiated: the marker exists only downstream of the user's explicit choice. /retro harvests these into a debt ledger, joined on the decision id.
@@ -127,6 +129,7 @@ Before calling AskUserQuestion, verify:
 - [ ] (recommended) label on one option (even for neutral-posture)
 - [ ] Dual-scale effort labels on effort-bearing options (human/CC)
 - [ ] `Net:` closes question text
+- [ ] When user harm or reversibility is at stake, user-harm reversibility is stated in plain English (can harm be undone, not just code reverted; unknown != reversible; no internal jargon or acronyms; controls intact).
 - [ ] You are calling the tool, not writing prose — unless `CONDUCTOR_SESSION: true` (then prose is the DEFAULT, not the tool) OR the documented failure fallback applies (then: the prose fallback's mandatory triad + a "reply with a letter" instruction, then STOP); in `SESSION_KIND: spawned` or `unattended` (the echoed STATUS line only) you should never reach this checklist — auto-choose the recommended option, no tool call, no prose
 - [ ] Non-ASCII characters (CJK / accents) written directly, NOT \u-escaped
 - [ ] If you had 5+ options, you split (or batched into ≤4-groups) — did NOT drop any
@@ -160,33 +163,33 @@ Read sections in full when directed; do not work from memory.
 
 | When | Read this section |
 |------|-------------------|
-| executing a gate manually without Workflow, or diagnosing gate evidence | `sections/manual-gate.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| Seat C reviews an immutable range (reviewer reads this reference) | `sections/seat-c-review.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| starting or resuming a run, before any repository or provider action | `sections/run-setup.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| classifying or dispatching work, selecting a model or resolving an authority question | `sections/contracts.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| resolving the next milestone or building with the static-wave fallback | `sections/build.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| verifying a completed milestone, including Docker, mutation and either review seat | `sections/gate.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| checkpointing, merging, repeating or declaring the whole plan complete | `sections/release.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| launching or resuming Workflow, using PATCH, or diagnosing gate evidence | `sections/workflow-reference.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
-| using the experimental continuous queue or shared exploration, including recovery and cancellation | `sections/continuous-queue.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory |
+| executing a gate manually without Workflow, or diagnosing gate evidence | `sections/manual-gate.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| Seat C reviews an immutable range (reviewer reads this reference) | `sections/seat-c-review.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| starting or resuming a run, before any repository or provider action | `sections/run-setup.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| classifying or dispatching work, selecting a model or resolving an authority question | `sections/contracts.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| resolving the next milestone or building with the static-wave fallback | `sections/build.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| verifying a completed milestone, including Docker, mutation and either review seat | `sections/gate.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| checkpointing, merging, repeating or declaring the whole plan complete | `sections/release.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| launching or resuming Workflow, using PATCH, or diagnosing gate evidence | `sections/workflow-reference.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
+| using the experimental continuous queue or shared exploration, including recovery and cancellation | `sections/continuous-queue.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory |
 
 ## Execution
 
-1. **Initialize or recover.** > **STOP.** Before starting or resuming a run, before any repository or provider action, Read `sections/run-setup.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory in full and follow it.
+1. **Initialize or recover.** > **STOP.** Before starting or resuming a run, before any repository or provider action, Read `sections/run-setup.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > Missing or unreadable section: BLOCKED. Never infer gate instructions from memory.
    Resolve absolute run/repository/lane paths, approved policy and immutable ship base.
    Preserve resume identity, PR mappings, lane health and evidence. Two configuration
    folders do not establish separate subscription quotas; deduplicate by authenticated
    identity. A missing identity or usage value is unknown, not available capacity.
-2. **Route.** > **STOP.** Before classifying or dispatching work, selecting a model or resolving an authority question, Read `sections/contracts.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory in full and follow it.
+2. **Route.** > **STOP.** Before classifying or dispatching work, selecting a model or resolving an authority question, Read `sections/contracts.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > Missing or unreadable section: BLOCKED. Never infer gate instructions from memory.
    Classify every dispatch as R or T0-T3 and name its lane/model/effort explicitly.
    Preserve model floors, substitutions, credit guards and reserved review capacity.
    Fable headless is not a subscription fallback. Never enable credit billing to make
    an unavailable lane appear available. Code implementation is not review evidence.
-3. **Resolve and build one unit.** > **STOP.** Before resolving the next milestone or building with the static-wave fallback, Read `sections/build.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory in full and follow it.
+3. **Resolve and build one unit.** > **STOP.** Before resolving the next milestone or building with the static-wave fallback, Read `sections/build.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > Missing or unreadable section: BLOCKED. Never infer gate instructions from memory.
    Keep narrow verifiable slices, explicit dependencies, declared writes and named
@@ -195,7 +198,7 @@ Read sections in full when directed; do not work from memory.
    load `continuous-queue` before using it. It adds private worktrees for every worker,
    persistent admission and a single integrator. Shared exploration is reusable only
    while its declared inputs match the task's starting and integration revisions.
-4. **Integrate and gate.** > **STOP.** Before verifying a completed milestone, including Docker, mutation and either review seat, Read `sections/gate.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory in full and follow it.
+4. **Integrate and gate.** > **STOP.** Before verifying a completed milestone, including Docker, mutation and either review seat, Read `sections/gate.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > Missing or unreadable section: BLOCKED. Never infer gate instructions from memory.
    For the original Workflow path, or after a host queue finishes building, load the
@@ -203,7 +206,7 @@ Read sections in full when directed; do not work from memory.
    Use the existing `prebuilt` path for queue-built code; retain integration verification,
    full/targeted checks, meter, both seats, Docker/mutation triggers, bounded fixes and
    immutable review endpoints. Freeze further unit writes while review is active.
-5. **Checkpoint and repeat.** > **STOP.** Before checkpointing, merging, repeating or declaring the whole plan complete, Read `sections/release.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory in full and follow it.
+5. **Checkpoint and repeat.** > **STOP.** Before checkpointing, merging, repeating or declaring the whole plan complete, Read `sections/release.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > Missing or unreadable section: BLOCKED. Never infer gate instructions from memory.
    Run the existing skip-listed `/gstack-ship` only after the required gate. Workflow stops at

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** Offline usage evidence adapter. See docs/autobuilder-usage.md for the v1 input contract. */
 import fs from 'node:fs';
 import path from 'node:path';

@@ -17,7 +17,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { TEMPLATE_TAG, isTemplateCandidate } from './frontend-scope';
-import { classifyPath } from './review-depth';
+import { classifyPath } from './path-class';
 
 export const UI_TERMS = ['component', 'screen', 'form', 'button', 'modal', 'layout', 'dashboard', 'sidebar', 'nav', 'dialog', 'row', 'list', 'picker', 'menu', 'section'] as const;
 export const VISUAL_NOUNS = ['page', 'layout', 'style', 'pixel', 'view', 'browser', 'css'] as const;
@@ -68,7 +68,7 @@ export function detectUiScope(implementationPlan: string, root?: string): UiScop
   return { uiRequired: files.length > 0 || visual.length > 0, uiMatches: terms.reduce((s, t) => s + t.count, 0), uiEvidence: { terms, visual: [...new Set(visual)], files } };
 }
 
-/** Docs-class: what /ship's review classifies as docs (lib/review-depth.ts classifyPath: README, CHANGELOG, TODOS and prose markdown outside agent-read and skill-directory paths), plus a docs directory named without a file. */
+/** Docs-class: what /ship's review classifies as docs (lib/path-class.ts classifyPath: README, CHANGELOG, TODOS and prose markdown outside agent-read and skill-directory paths), plus a docs directory named without a file. */
 export function docsClassPath(file: string, root: string): boolean {
   const p = file.replace(/^\.\//, '');
   if (p.startsWith('docs/') && !/\.mdx?$/i.test(p)) return true;
@@ -84,18 +84,31 @@ export function detectDocsOnly(implementationPlan: string, root: string): DocsOn
   return { docsOnly: paths.length > 0 && code.length === 0, paths, code };
 }
 
-export interface ScopeFlags { ui?: boolean; developerTool?: boolean; agentPrimary?: boolean; dx?: boolean; docsOnly?: boolean; firstVersion?: boolean }
+export interface ScopeFlags { ui?: boolean; developerTool?: boolean; agentPrimary?: boolean; dx?: boolean; docsOnly?: boolean; firstVersion?: boolean; ambition?: 'narrow' | 'standard' | 'ambitious'; crossfire?: 'auto' | '1' | '2' | '3' | 'off' }
 export const SCOPE_FLAG_TOKENS = ['--ui', '--no-ui', '--no-dx', '--developer-tool', '--agent-primary', '--docs-only', '--first-version'] as const;
 export const MARKER_RE = /^<!--\s*gstack-autoplan-scope:(.*?)-->\s*$/;
+const AMBITION_TOKEN_RE = /^--ambition=(narrow|standard|ambitious)$/;
+const CROSSFIRE_TOKEN_RE = /^--crossfire=(auto|1|2|3|off)$/;
 
 export function scopeTokens(f: ScopeFlags): string[] {
   return [...(f.ui === true ? ['--ui'] : f.ui === false ? ['--no-ui'] : []), ...(f.dx === false ? ['--no-dx'] : []),
-    ...(f.developerTool ? ['--developer-tool'] : []), ...(f.agentPrimary ? ['--agent-primary'] : []), ...(f.docsOnly ? ['--docs-only'] : []), ...(f.firstVersion ? ['--first-version'] : [])];
+    ...(f.developerTool ? ['--developer-tool'] : []), ...(f.agentPrimary ? ['--agent-primary'] : []), ...(f.docsOnly ? ['--docs-only'] : []), ...(f.firstVersion ? ['--first-version'] : []),
+    ...(f.ambition ? [`--ambition=${f.ambition}`] : []), ...(f.crossfire ? [`--crossfire=${f.crossfire}`] : [])];
 }
 
 export function parseScopeTokens(tokens: readonly string[], where: string): ScopeFlags {
-  const unknown = tokens.filter(t => !(SCOPE_FLAG_TOKENS as readonly string[]).includes(t));
-  if (unknown.length) throw new Error(`${where}: unknown scope flag ${unknown.join(', ')} (known: ${SCOPE_FLAG_TOKENS.join(' ')})`);
+  let ambition: ScopeFlags['ambition'];
+  let crossfire: ScopeFlags['crossfire'];
+  const unknown: string[] = [];
+  for (const t of tokens) {
+    if ((SCOPE_FLAG_TOKENS as readonly string[]).includes(t)) continue;
+    const am = AMBITION_TOKEN_RE.exec(t);
+    if (am) { ambition = am[1] as ScopeFlags['ambition']; continue; }
+    const cf = CROSSFIRE_TOKEN_RE.exec(t);
+    if (cf) { crossfire = cf[1] as ScopeFlags['crossfire']; continue; }
+    unknown.push(t);
+  }
+  if (unknown.length) throw new Error(`${where}: unknown scope flag ${unknown.join(', ')} (known: ${SCOPE_FLAG_TOKENS.join(' ')} --ambition=<narrow|standard|ambitious> --crossfire=<auto|1|2|3|off>)`);
   if (tokens.includes('--ui') && tokens.includes('--no-ui')) throw new Error(`${where}: --ui and --no-ui conflict`);
   return {
     ...(tokens.includes('--ui') ? { ui: true } : tokens.includes('--no-ui') ? { ui: false } : {}),
@@ -104,6 +117,8 @@ export function parseScopeTokens(tokens: readonly string[], where: string): Scop
     ...(tokens.includes('--agent-primary') ? { agentPrimary: true } : {}),
     ...(tokens.includes('--docs-only') ? { docsOnly: true } : {}),
     ...(tokens.includes('--first-version') ? { firstVersion: true } : {}),
+    ...(ambition ? { ambition } : {}),
+    ...(crossfire ? { crossfire } : {}),
   };
 }
 

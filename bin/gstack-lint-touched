@@ -20,7 +20,7 @@ INPUT=$(cat)
 # Extract tool_input.file_path — JSON parse first (a grep fast-path can match a
 # "file_path" literal embedded in earlier fields like Write's content and lint
 # the wrong file); grep only as fallback when python3 is unavailable.
-FILE=$(printf '%s' "$INPUT" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read()).get("tool_input",{}).get("file_path",""))' 2>/dev/null || true)
+FILE=$(printf '%s' "$INPUT" | python3 -I -c 'import sys,json; print(json.loads(sys.stdin.read()).get("tool_input",{}).get("file_path",""))' 2>/dev/null || true)
 if [ -z "$FILE" ]; then
   FILE=$(printf '%s' "$INPUT" | grep -o '"file_path"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*:[[:space:]]*"//;s/"$//' || true)
 fi

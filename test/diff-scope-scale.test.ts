@@ -1,7 +1,7 @@
 /**
  * Scale and parity regressions for lib/diff-scope.ts and bin/gstack-diff-scope:
  * proves 250k+ changed/deleted paths classify in a few seconds instead of hitting
- * the 60 s timeout in gstack-review-plan and lib/ship-receipt-depth.ts.
+ * the 60 s timeout around the scan.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -15,6 +15,7 @@ import {
   formatScopeOutput,
   isAuthPath,
   isDataFile,
+  runDiffScope,
   templateTaggedLines,
 } from '../lib/diff-scope';
 
@@ -179,5 +180,13 @@ describe.skipIf(process.platform === 'win32')('bin/gstack-diff-scope end-to-end 
     expect(ranged.status, ranged.stderr).toBe(0);
     expect(headMs).toBeLessThan(15_000);
     expect(ranged.stdout).toBe(live.stdout);
+
+    const nativeLive = runDiffScope(['main'], { cwd: dir });
+    expect(nativeLive.exitCode).toBe(0);
+    expect(nativeLive.stdout).toBe(live.stdout);
+
+    const nativeHead = runDiffScope(['main', '--head', head], { cwd: dir });
+    expect(nativeHead.exitCode).toBe(0);
+    expect(nativeHead.stdout).toBe(ranged.stdout);
   }, 60_000);
 });

@@ -22,7 +22,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/devex-review/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/devex-review/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/devex-review/sections/preamble.md`
 
@@ -57,36 +57,13 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 ## Step 0: Detect platform and base branch
 
-First, detect the git hosting platform from the remote URL:
-
 ```bash
-git remote get-url origin 2>/dev/null
+~/.claude/skills/gstack/bin/gstack-base-branch
 ```
 
-- If the URL contains "github.com" → platform is **GitHub**
-- If the URL contains "gitlab" → platform is **GitLab**
-- Otherwise, check CLI availability:
-  - `gh auth status 2>/dev/null` succeeds → platform is **GitHub** (covers GitHub Enterprise)
-  - `glab auth status 2>/dev/null` succeeds → platform is **GitLab** (covers self-hosted)
-  - Neither → **unknown** (use git-native commands only)
-
-Determine which branch this PR/MR targets, or the repo's default branch if no
-PR/MR exists. Use the result as "the base branch" in all subsequent steps.
-
-**If GitHub:**
-1. `gh pr view --json baseRefName -q .baseRefName` — if succeeds, use it
-2. `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` — if succeeds, use it
-
-**If GitLab:**
-1. `glab mr view -F json 2>/dev/null` and extract the `target_branch` field — if succeeds, use it
-2. `glab repo view -F json 2>/dev/null` and extract the `default_branch` field — if succeeds, use it
-
-**Git-native fallback (if unknown platform, or CLI commands fail):**
-1. `git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|refs/remotes/origin/||'`
-2. If that fails: `git rev-parse --verify origin/main 2>/dev/null` → use `main`
-3. If that fails: `git rev-parse --verify origin/master 2>/dev/null` → use `master`
-
-If all fail, fall back to `main`.
+It prints `PLATFORM:` (GitHub, GitLab or unknown; with unknown use git commands only) and
+`BASE_BRANCH:`, the branch this PR/MR targets or the repo's default branch. If it can't run,
+use the branch `origin/HEAD` names, else `main`.
 
 Print the detected base branch name. In every subsequent `git diff`, `git log`,
 `git fetch`, `git merge`, and PR/MR creation command, substitute the detected
@@ -102,7 +79,8 @@ Use Aside first: the user's real browser and signed-in sessions. If unavailable,
 _gs_d() { if command -v gtimeout >/dev/null; then gtimeout 30 "$@"; elif command -v timeout >/dev/null; then timeout 30 "$@"
 elif command -v perl >/dev/null; then perl -e 'alarm(shift);exec(@ARGV)' 30 "$@"; else return 125; fi; }
 _A=aside; command -v aside >/dev/null || _A=$(command -v ~/.local/bin/aside)
-if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ] || [ -z "$_A" ]; then
+if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then echo "ASIDE_SKIPPED: GSTACK_SKIP_ASIDE=1 (don't offer Aside)"
+elif [ -z "$_A" ]; then
   echo "NEEDS_ASIDE: ${GSTACK_PLATFORM:-$(uname)}"
 elif case ${BROWSE_PUBLIC_ONLY-} in ''|0|false|off) false;; esac; then echo "ASIDE_SKIPPED: BROWSE_PUBLIC_ONLY"
 else
@@ -146,13 +124,12 @@ Applies to any non-READY BROWSER SETUP result (absent, stopped, timed-out, unava
 
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-B=""
-[ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
-[ -z "$B" ] && B="$HOME/.claude/skills/gstack/browse/dist/browse"
+B="$HOME/.claude/skills/gstack/browse/dist/browse"
+[ ! -d "$HOME/.claude/skills/gstack" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
 [ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
 ```
 
-If `NEEDS_SETUP`: tell the user "gstack's own browser needs a one-time build (~10 seconds). OK to proceed?", STOP for the answer, then run `cd <SKILL_DIR> && ./setup` (it installs bun when missing). If neither Aside nor `$B` is available after that, stop and say so — never substitute unit tests or curl for the browser step.
+If Chromium is missing, this check downloads it once (~115 MiB): tell the user when it does. If `NEEDS_SETUP`: tell the user "gstack's own browser needs a one-time build (~10 seconds). OK to proceed?", STOP for the answer, then run `cd <SKILL_DIR> && ./setup` (it installs bun when missing). If neither Aside nor `$B` is available after that, stop and say so — never substitute unit tests or curl for the browser step.
 
 ### Translate the Aside scripts step by step
 
@@ -168,7 +145,7 @@ Every `aside repl` script in this skill maps onto `$B` commands. State persists 
 | `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` (active tab + uncaught pageerrors since pass-start `$B console --clear`) |
 | `pg.screenshot()` + `saveArtifact` | `$B screenshot <path>` (already on disk) |
 | `annotatedScreenshot(pg)` | `$B snapshot -i -a -o <path>` |
-| the responsive loop (`Emulation.setDeviceMetricsOverride`) | `$B responsive <prefix>` |
+| the responsive loop (`pg.setViewportSize`) | `$B responsive <prefix>` |
 | the links script (`LINK <status> <url>`) | `$B links` (`text → href`, no status); for statuses run the HEAD-fetch loop via `$B js` |
 | `document.body.innerText` (`TEXT_START`/`TEXT_END`) | `$B text` |
 | `NAV=` / `RESOURCES=` | `$B perf` (+ `$B js "<expr>"` for resources) |
@@ -192,13 +169,15 @@ Each block is one `aside repl` call (saving ones via `gstack-aside-repl`, rule 8
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);                                                   // refs like [ref=e12] name every interactive element
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");
 saveArtifact("initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 await closeTab(pg);
@@ -212,10 +191,12 @@ Then Read the printed `SAVED=` file.
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 await snapshot(pg, { interactive: true });                            // establishes the baseline for .diff
 saveArtifact("issue-001-step-1.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await pg.fill("#email", "qa@example.com");                           // CSS selectors work; so do refs: pg.locator("e12"), pg.getByRole("button", { name: "Save" }), pg.getByLabel("Email")
@@ -224,14 +205,14 @@ await sleep(500);                                                      // or: aw
 const s = await snapshot(pg);
 console.log("DIFF_START"); console.log(s.diff); console.log("DIFF_END");   // what changed since the baseline snapshot
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 saveArtifact("issue-001-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await closeTab(pg);
 console.log("GSTACK_STEP_OK");
 '
 ```
 
-A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`.
+A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`. Note: `pg.console.logs()` captures `console.error` on the current document and `window.__gstackErrs` captures post-commit uncaught exceptions on the hooked document (a full-page navigation clears prior logs and listeners; use the fallback browser for first-parse or cross-navigation error capture).
 
 **Annotated screenshot (ref labels drawn on the page):**
 
@@ -250,25 +231,15 @@ await closeTab(pg); console.log("GSTACK_STEP_OK");
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
 const pg = await openTab("<url>");
 for (const [name, width, height] of [["mobile", 375, 812], ["tablet", 768, 1024], ["desktop", 1440, 900]]) {
-  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 1024 });
+  await pg.setViewportSize({ width, height });
   await sleep(300);
   saveArtifact(`page-${name}.jpg`, await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 }
-await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 ```
 
-**Touch (verified in Aside 1.26; add the Responsive override for phone size):**
-
-```bash
-aside repl '
-const pg = await openTab("<url>"), t = (m, p) => pg._sendToTarget(m, p);
-await t("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-for (const [type, touchPoints] of [["touchStart", [{ x: <tap-x>, y: <tap-y> }]], ["touchEnd", []]]) await t("Input.dispatchTouchEvent", { type, touchPoints });
-await closeTab(pg); console.log("GSTACK_STEP_OK");
-'
-```
+**Phone & touch emulation:** `pg.setViewportSize` resizes the CSS viewport without `mobile: true` viewport-meta or touch emulation (`pg.touchscreen` is undefined and raw CDP is private). Check phone-specific or touch-only behaviour on the fallback browser.
 
 **Links and their status (same-origin; on a LOCAL target each link is HEAD-checked, on a real site the user's cookies would ride every request so links are listed as `LINK ?` unfetched — consent to LOOK is not consent to hit every URL):**
 
@@ -627,15 +598,15 @@ After completing the review, read the review log and config to display the dashb
 ```
 
 **1. Choose the records to display.** Use the latest record for each row below.
-Do not use a record older than 7 days to clear a row, and never substitute an older
-success for a newer failure. Ship metrics are not review records.
+A record never expires because of its age. Never substitute an older success for a
+newer failure. Ship metrics are not review records.
 
 | Row | Choose the latest of | Status suffix |
 |---|---|---|
 | Eng Review | `review` or `plan-eng-review` | (DIFF) or (PLAN) |
 | CEO Review | `plan-ceo-review` | — |
 | Design Review | `plan-design-review` or `design-review-lite` | (FULL) or (LITE) |
-| Adversarial | `adversarial-review`, `edge-case-audit`, or legacy `codex-review` | — |
+| Outside voice (code) | `adversarial-review`, `edge-case-audit`, or legacy `codex-review` | — |
 | Outside Voice | `codex-plan-review` from CEO or Eng review | — |
 
 Keep each record's host, source, outside_provider, outside_status and phase.
@@ -660,8 +631,8 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   Show recorded cycles, completed/converged fields and missing source/phase
   coverage. Unknown coverage is not a pass.
 - **Plan records** (plan-ceo-review, plan-eng-review, plan-design-review and
-  codex-plan-review) use the 7-day window, not the working-tree fingerprint.
-  If `plan_sha256` is set, compare the plan file and report a mismatch.
+  codex-plan-review) use the plan and commit checks below, not the working-tree fingerprint.
+  If `plan_sha256` is set, compare the plan file; a mismatch makes the record stale.
   Compare the recorded commit with `---HEAD---`; if different, run
   `git rev-list --count STORED_COMMIT..HEAD` and report
   "Note: {skill} review from {date} may be stale — {N} commits since review".
@@ -669,7 +640,7 @@ and outside_status; retain partial coverage. These details do not clear Eng Revi
   suggest a re-run. Omit notes when all reviews are current.
 
 **3. Choose the historical verdict.** CLEARED requires the selected Eng Review
-to be `clean`, within 7 days and fresh under step 2. Otherwise report NOT CLEARED
+to be `clean` and fresh under step 2. Otherwise report NOT CLEARED
 and its missing, stale or open-issue reason. If `skip_eng_review` is true, show
 "SKIPPED (global)" for Eng Review and CLEARED for this dashboard.
 Eng Review is required by default; `gstack-config set skip_eng_review true` disables that requirement.
@@ -677,8 +648,7 @@ Eng Review is required by default; `gstack-config set skip_eng_review true` disa
 Other rows add context, not a substitute for Eng Review:
 - Recommend CEO Review for product/scope decisions, not routine fixes.
 - Recommend Design Review for UI/UX work, not backend, infrastructure or prompt-only work.
-- Adversarial review always includes a native pass. Available, enabled outside
-  challenges supplement it; diffs of 200+ lines also get the structured P1 gate.
+- A code review is the Red Team and the outside voice, nothing else.
 - Outside Voice is the default-on plan review after CEO/Eng review. `codex_reviews`
   disables that extra step. Provider failure uses native fallback and records
   missing outside coverage; this dashboard row never gates shipping.
@@ -770,7 +740,7 @@ rule) with exactly one: the exact unbolded line \`NO UNRESOLVED DECISIONS\` (a b
 does NOT count), OR a \`**UNRESOLVED DECISIONS:**\` header + one bullet per open item
 (last bullet = final line; add \`+ N unresolved from prior reviews\` only when N > 0).
 This avoids double-counting: list THIS review's open items from context; for prior reviews
-sum \`unresolved\` over the latest fresh row per skill (dashboard 7-day window) after you
+sum \`unresolved\` over the latest row per skill after you
 DROP the current skill's row; emit the sentinel only when both are zero.
 
 ### Write to the plan file

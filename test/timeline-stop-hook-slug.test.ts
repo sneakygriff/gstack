@@ -33,13 +33,12 @@ const HOOK_FILES = [
   'lib/result-codes.ts',
   'lib/result-codes-release.ts',
   'lib/result-codes-capy.ts',
-  'lib/result-codes-budget.ts',
   'lib/result-codes-eval.ts',
   'lib/result-codes-plan.ts',
   'lib/result-codes-autoplan.ts',
   'lib/result-codes-browse.ts',
   'lib/result-codes-clean.ts',
-  'lib/result-codes-plain.ts', 'lib/result-codes-pregate.ts', 'lib/result-codes-e2e.ts', 'lib/result-codes-ci-audit.ts', 'lib/result-codes-port.ts',
+  'lib/result-codes-plain.ts', 'lib/result-codes-pregate.ts', 'lib/result-codes-e2e.ts', 'lib/result-codes-ci-audit.ts', 'lib/result-codes-port.ts', 'lib/result-codes-complexity-killer.ts',
 ];
 const SLUG = 'stop-hook-slug-test';
 const BUDGET_MS = 2000;

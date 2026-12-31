@@ -200,7 +200,12 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     //   $B command reference + snapshot-flag tables inline. /browse drives the
     //   Aside browser first and carries the Aside contract in the skeleton; the
     //   command tables live in the carved browse/sections/command-list.md.
+    // - design-html: rewritten as one page that loads nothing else.
     const INTENTIONAL_SHRINKS = new Set<string>([
+      'land-and-deploy', // one page instead of 87 KB: merge, release, use it live twice
+      'document-release', // one page instead of 101 KB: it only corrects docs, commit by commit
+      'plan-eng-review', // one page instead of 117 KB: it finds what the plan forgot and fixes the plan
+      'design-html',
       'spec',
       'scrape', 'diagram', 'open-gstack-browser',
       'landing-report', 'pair-agent', 'skillify',
@@ -211,6 +216,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
     // Keep a tight 85% floor against their lean-preamble startup bytes so accidental body
     // strips are still caught on every one of these skills.
     const LEAN_PREAMBLE_FLOOR_BYTES: Record<string, number> = {
+      'autoplan': 9_800, // One pass and one approval step; the review phases are gone (measured startup 11.5 KB)
       'benchmark-models': 9_100,
       'canary': 23_400,
       'context-save': 4_200, // Minimal housekeeping tier (preamble-tier: 0, no shared preamble; measured startup 5,037 B)
@@ -227,6 +233,7 @@ describe('SKILL.md size budget regression (gate, free)', () => {
       'setup-browser-cookies': 6_800,
       'setup-deploy': 17_000,
       'sync-gbrain': 31_600,
+      'unfreeze': 950, // Removed ungated inline analytics/skill-usage.jsonl bash block (measured 1,146 B)
     };
 
     const undershoots: Array<{

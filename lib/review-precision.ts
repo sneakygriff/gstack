@@ -1,11 +1,21 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { applyDismissalMemory, type DismissalRecord, type StaleInvalidation, type SuppressedFinding } from './review-dismissal-memory';
-export type { DismissalRecord, StaleInvalidation, SuppressedFinding } from './review-dismissal-memory';
-export const REVIEW_SKILL_TOKEN_BUDGET = 2_000;
-export const REVIEW_SKILL_BYTE_BUDGET = 8_000;
-export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 8_000;
+import { baseContainsHead, defaultBaseBranch, isOfflineEnv, noDefaultBaseLine } from './default-base';
+import { sha256Hex, writeReceipt } from './egress-receipt';
+import {
+  breaksTest,
+  HUNK_CONTEXT_LINES,
+  isTestFile,
+  isTestGapCategory,
+  locusOf,
+  normalizePath,
+  parseHunks,
+  type HunkMap,
+} from './review-hunks';
+export const REVIEW_SKILL_TOKEN_BUDGET = 2_500;
+export const REVIEW_SKILL_BYTE_BUDGET = 10_000;
+export const REVIEW_EXCL_PREAMBLE_BYTE_BUDGET = 10_000;
 export const LEAN_PREAMBLE_BYTE_ALLOWANCE = 1_400;
 export const REVIEW_BODY_BYTE_BUDGET = REVIEW_SKILL_BYTE_BUDGET - LEAN_PREAMBLE_BYTE_ALLOWANCE;
 
@@ -21,12 +31,18 @@ export const GATE_JSONL_SCHEMA_EXAMPLE =
 export const GATE_JSONL_SCHEMA_HINT =
   'Schema (1 JSON object per line): ' + GATE_JSONL_SCHEMA_EXAMPLE;
 
+export const FORCED_CRITICAL_CLASSES = [
+  'data_loss', 'trust_boundary_bypass', 'trust_boundary_violation', 'uncapped_spend',
+] as const;
+export type ForcedCriticalClass = (typeof FORCED_CRITICAL_CLASSES)[number];
+
 export const ALWAYS_BLOCKING_VERIFIED_CLASSES = [
-  'data_loss', 'trust_boundary_bypass', 'uncapped_spend', 'silent_safety_or_upgrade_gate_bypass', 'broken_cli_contract',
+  'data_loss', 'trust_boundary_bypass', 'trust_boundary_violation', 'uncapped_spend', 'silent_safety_or_upgrade_gate_bypass', 'broken_cli_contract',
 ] as const;
 export type AlwaysBlockingVerifiedClass = (typeof ALWAYS_BLOCKING_VERIFIED_CLASSES)[number];
 
-export type ReviewSeverity = 'CRITICAL' | 'INFORMATIONAL';
+export type ReviewSeverity = 'CRITICAL' | 'MEDIUM' | 'LOW' | 'INFORMATIONAL';
+export type CandidateSeverityInput = ReviewSeverity | 'SHOULD' | 'P2' | 'P3';
 
 export interface SecondaryPathAnchor { path: string; line?: number }
 export interface PathLineAnchor { path: string; line: number; role: 'primary' | 'secondary' }
@@ -37,6 +53,7 @@ export interface CandidateFinding {
   file?: string; file_path?: string; filePath?: string;
   claim?: string; title?: string; description?: string; issue?: string; message?: string;
   secondaryPaths?: SecondaryPathAnchor[]; secondary_paths?: SecondaryPathAnchor[];
+  cause?: SecondaryPathAnchor;
   blocking?: boolean; confidence?: number; category?: string; specialist?: string;
   quote?: string; verbatim_quote?: string; verbatimQuote?: string; snippet?: string; excerpt?: string; code?: string;
   trigger?: string; executionTrace?: string; execution_trace?: string;
@@ -49,9 +66,11 @@ export interface CandidateFinding {
   evidence_paths?: string[]; helper_target?: HelperTarget; fingerprint?: string; fix?: string;
 }
 
-export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary'> & {
+export type CandidateFindingInput = Omit<CandidateFinding, 'path' | 'summary' | 'severity' | 'caller_guard_checked'> & {
   path?: string;
+  caller_guard_checked?: boolean | string;
   summary?: string;
+  severity: CandidateSeverityInput;
 };
 
 export type BlockerRejectionReason =
@@ -60,7 +79,8 @@ export type BlockerRejectionReason =
   | 'missing_secondary_line_anchor' | 'invalid_secondary_line_anchor' | 'file_absent_at_head'
   | 'missing_source_quote' | 'source_quote_mismatch' | 'missing_trigger_or_trace'
   | 'missing_caller_guard_check' | 'speculative_what_if' | 'style_or_nit'
-  | 'defensive_null_paranoia' | 'invented_restriction' | 'low_confidence_unverified';
+  | 'defensive_null_paranoia' | 'invented_restriction' | 'low_confidence_unverified'
+  | 'outside_diff_preexisting' | 'test_gap';
 
 export interface BlockerGateDecision {
   action: 'keep_blocking' | 'needs_evidence' | 'downgrade_non_blocking' | 'drop';
@@ -84,85 +104,26 @@ export interface MergedDuplicate { absorbed: CandidateFinding; intoRootCauseKey:
 export interface PrecisionFilterOptions {
   readFile?: (relativePath: string) => string | null; preImageReadFile?: (relativePath: string) => string | null;
   repoRoot?: string; sandboxReadOnly?: boolean; lineWindow?: number; dedupLineProximity?: number;
-  dismissals?: DismissalRecord[]; dismissalPath?: string; diffBase?: string; diffText?: string;
+  diffBase?: string; diffText?: string;
+  diffHunks?: HunkMap | null; diffContextLines?: number;
   now?: Date | string | number; pythonBin?: string;
 }
 
 export interface PrecisionFilterResult {
   acceptedBlockers: CanonicalFinding[]; needsEvidence: CanonicalFinding[];
   nonBlocking: CanonicalFinding[]; dropped: DroppedFinding[]; mergedDuplicates: MergedDuplicate[];
-  suppressed?: SuppressedFinding[]; stale_invalidations?: StaleInvalidation[];
-}
-
-export const FOCUSED_SPECIALISTS = [
-  'security',
-  'data-migration',
-  'api-contract',
-  'design',
-  'performance',
-  'state-machines',
-  'testing',
-  'maintainability',
-  'simplification',
-  'cross-cutting',
-] as const;
-
-export type FocusedSpecialist = (typeof FOCUSED_SPECIALISTS)[number];
-
-const FOCUSED_SPECIALIST_SET = new Set<string>(FOCUSED_SPECIALISTS);
-
-export function normalizeForcedSpecialist(raw: string): FocusedSpecialist | null {
-  const norm = raw.trim().toLowerCase().replace(/^--/, '').replace(/[\s_]+/g, '-');
-  const mapped = norm === 'red-team' ? 'cross-cutting' : norm;
-  return FOCUSED_SPECIALIST_SET.has(mapped) ? (mapped as FocusedSpecialist) : null;
-}
-
-export interface SpecialistSelection {
-  name: FocusedSpecialist;
-  checklistPath: string;
-  reason: string;
-  advisoryOnly: boolean;
 }
 
 export const SINGLE_PASS_LINE_LIMIT = 100;
 export const SINGLE_PASS_TOTAL_LINE_LIMIT = 500;
-export type ReviewExecutionMode = 'single-pass-inline' | 'multi-agent';
-export type EdgeCaseAuditMode = 'inline' | 'subagent';
 
-export interface DiffLineSplit {
-  totalDiffLines: number;
-  prodDiffLines: number;
-  testDiffLines: number;
-  changedPaths: string[];
-}
-
-export interface SpecialistSelectionResult {
-  selected: SpecialistSelection[];
-  skipped: Array<{ name: FocusedSpecialist; reason: string }>;
-  gated: FocusedSpecialist[];
-  dispatchLine: string;
-  smallLowRisk: boolean;
-  reviewMode: ReviewExecutionMode;
-  edgeCaseAuditMode: EdgeCaseAuditMode;
-  highRiskTriggers: string[];
-  modeLine: string;
-  prodDiffLines: number;
-  testDiffLines: number;
-  totalDiffLines: number;
-}
-
-export interface SpecialistSelectionInput {
+export interface RiskInput {
   changedPaths: string[];
   diffLines: number;
   prodDiffLines?: number;
   testDiffLines?: number;
   scope?: Record<string, boolean | string | undefined>;
-  forceSpecialists?: string[];
-  allSpecialists?: boolean;
   deep?: boolean;
-  army?: boolean;
-  gatedOut?: string[];
-  hasVerifiedBlocker?: boolean;
 }
 
 const SAFE_RELATIVE_PATH = /^(?![\\/])(?![A-Za-z]:)[^\x00\r\n]+$/;
@@ -191,7 +152,7 @@ const INVENTED_RESTRICTION_RE =
   /\b(?:policy not yet confirmed|not yet approved|should not send internal|prohibit sending internal|restrict endpoint access|security policy unclear|unapproved ai endpoint|restrict tool access)\b/i;
 
 const CONCRETE_HARM_RE =
-  /\b(?:(?:credential|secret|token|password|api[_ -]?key)s?\s+(?:leak|expos|log|commit|bypass|theft|disclos)|(?:leak|expos|exfiltrat)\w*\s+(?:a\s+|the\s+)?(?:credential|secret|token|password|api[_ -]?key)|public\s+exposure|unauthorized\s+third\s+party|data\s+loss|corrupt\w*|state\s+corruption|stale\s+state|dropped?\s+write|partial\s+write|overwrites?\s+(?:existing|unrelated|valid)|bypass\w*|fail[- ]open|silent(?:ly)?\s+(?:bypass|skip|ignore|swallow|drop|fail|regress)\w*|skips?\s+(?:a\s+|the\s+)?(?:safety|upgrade|verification|preflight|integrity|auth|validation|permission|policy)\s+(?:gate|check|guard)|exit(?:s|ing)?\s+0\s+on\s+(?:error|fail\w*)|wrong\s+exit\s+(?:code|status)|non-zero\s+exit\s+(?:on\s+success|ignored|swallowed|masked)|broken\s+(?:cli|api)\s+(?:flag|option|arg(?:ument)?|contract|response|endpoint)|(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)\s+(?:is\s+|are\s+|gets?\s+)?(?:ignored|dropped|misparsed|broken|rejected|no-op|overridden)|(?:ignores?|drops?|misparses?|breaks?)\s+(?:the\s+|a\s+)?(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)|wrong\s+(?:output|return(?:\s+value)?|result|value|status|behavior|calculation|order|count|precedence|slice|index)|returns?\s+(?:the\s+)?wrong|off[- ]by[- ]one|incorrect(?:ly)?\s+(?:returns?|computes?|calculates?|parses?|handles?|formats?|maps?|filters?|sorts?|compares?|matches?|writes?|reads?)|denial\s+of\s+service|dos|exhaust\w*|crash(?:es|ing)?|unhandled\s+(?:error|exception|rejection|promise)|exception|throws?|panic(?:s|king)?|segfault|typeerror|referenceerror|zero[- ]?division|divide\s+by\s+zero|infinite\s+loop|stack\s+overflow|oom|hangs?|sql\s+injection|xss|ssrf|rce|command\s+injection|path\s+traversal|privilege\s+escalation|broken\s+contract|mismatch|deadlock|race\s+condition|data\s+race|toctou|lost\s+update|truncat\w*|(?:resource|memory|fd|file\s+descriptor|socket|connection|handle|process)\s+leak|leaks?\s+(?:a\s+|the\s+)?(?:file\s+descriptor|fd|socket|connection|handle|process|memory|resource|child\s+process)|zombie\s+process|orphan(?:ed)?\s+process|unclosed\s+(?:file|handle|socket|connection|stream)|regression|never\s+executes|always\s+returns|leak)\b/i;
+  /\b(?:(?:credential|secret|token|password|api[_ -]?key)s?\s+(?:leak|expos|log|commit|bypass|theft|disclos)|(?:leak|expos|exfiltrat)\w*\s+(?:a\s+|the\s+)?(?:credential|secret|token|password|api[_ -]?key)|public\s+exposure|unauthorized\s+third\s+party|data\s+loss|corrupt\w*|state\s+corruption|stale\s+state|dropped?\s+write|partial\s+write|overwrites?\s+(?:existing|unrelated|valid)|bypass\w*|fail[- ]open|silent(?:ly)?\s+(?:bypass|skip|ignore|swallow|drop|fail|regress)\w*|skips?\s+(?:a\s+|the\s+)?(?:safety|upgrade|verification|preflight|integrity|auth|validation|permission|policy)\s+(?:gate|check|guard)|exit(?:s|ing)?\s+0\s+on\s+(?:error|fail\w*)|wrong\s+exit\s+(?:code|status)|non-zero\s+exit\s+(?:on\s+success|ignored|swallowed|masked)|broken\s+(?:cli|api)\s+(?:flag|option|arg(?:ument)?|contract|response|endpoint)|(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)\s+(?:is\s+|are\s+|gets?\s+)?(?:ignored|dropped|misparsed|broken|rejected|no-op|overridden)|(?:ignores?|drops?|misparses?|breaks?)\s+(?:the\s+|a\s+)?(?:cli\s+)?(?:flag|option|arg(?:ument)?|opt[- ]out|disable\s+flag)|wrong\s+(?:output|return(?:\s+value)?|result|value|status|behavior|calculation|order|count|precedence|slice|index)|returns?\s+(?:the\s+)?wrong|off[- ]by[- ]one|incorrect(?:ly)?\s+(?:returns?|computes?|calculates?|parses?|handles?|formats?|maps?|filters?|sorts?|compares?|matches?|writes?|reads?)|denial\s+of\s+service|dos|exhaust\w*|crash(?:es|ing)?|unhandled\s+(?:error|exception|rejection|promise)|panic(?:s|king)?|segfault|typeerror|referenceerror|zero[- ]?division|divide\s+by\s+zero|infinite\s+loop|stack\s+overflow|oom|hangs?|sql\s+injection|xss|ssrf|rce|command\s+injection|path\s+traversal|privilege\s+escalation|broken\s+contract|deadlock|race\s+condition|data\s+race|toctou|lost\s+update|truncat\w*|(?:resource|memory|fd|file\s+descriptor|socket|connection|handle|process)\s+leak|leaks?\s+(?:a\s+|the\s+)?(?:file\s+descriptor|fd|socket|connection|handle|process|memory|resource|child\s+process)|zombie\s+process|orphan(?:ed)?\s+process|unclosed\s+(?:file|handle|socket|connection|stream)|never\s+executes|always\s+returns)\b/i;
 
 const STOP_WORDS = new Set([
   'this', 'that', 'with', 'from', 'into', 'when', 'where', 'does', 'will',
@@ -199,8 +160,12 @@ const STOP_WORDS = new Set([
   'file', 'code', 'value', 'values', 'call', 'caller', 'path', 'check',
 ]);
 
+export function normalizeReviewPath(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+}
+
 export function normalizeRepoPath(raw: string): string | null {
-  const cleaned = raw.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  const cleaned = normalizeReviewPath(raw);
   if (!cleaned || !SAFE_RELATIVE_PATH.test(cleaned)) return null;
   const parts = cleaned.split('/');
   if (parts.some((p) => p === '' || p === '.' || p === '..' || p === '.git')) return null;
@@ -318,9 +283,34 @@ function resolveBoolWithAliases(
   return undefined;
 }
 
+const GUARD_NOT_CHECKED_RE = /^(?:(?:false|no)(?:[.!,:;]|$)|(?:not|un)[\s-]*(?:yet\s+)?(?:checked|verified)\b)/i;
+
+/** Models often name the callers and guards they read instead of writing true; that text is the check and its evidence. */
+function readGuardText(raw: string): { checked: boolean; evidence?: string } {
+  const text = raw.trim();
+  if (/^(?:true|yes)[.!]?$/i.test(text)) return { checked: true };
+  if (!text || GUARD_NOT_CHECKED_RE.test(text) || PLACEHOLDER_TEXT_RE.test(text)) return { checked: false };
+  return { checked: true, evidence: text };
+}
+
+function normalizeSeverity(raw: unknown): ReviewSeverity | null {
+  if (typeof raw !== 'string') return null;
+  switch (raw.trim().toUpperCase()) {
+    case 'CRITICAL': return 'CRITICAL';
+    case 'MEDIUM':
+    case 'SHOULD':
+    case 'P2': return 'MEDIUM';
+    case 'LOW':
+    case 'P3': return 'LOW';
+    case 'INFORMATIONAL': return 'INFORMATIONAL';
+    default: return null;
+  }
+}
+
 function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  if (raw.severity !== 'CRITICAL' && raw.severity !== 'INFORMATIONAL') return null;
+  const severity = normalizeSeverity(raw.severity);
+  if (!severity) return null;
   const r = raw as unknown as Record<string, unknown>;
   const resolvedPath = resolveStrWithAliases(r, 'path', [], ['file', 'file_path', 'filePath']);
   const resolvedSummary = resolveStrWithAliases(r, 'summary', [], ['claim', 'title', 'description', 'issue', 'message']);
@@ -328,7 +318,8 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
   const resolvedQuote = typeof rawQuote === 'string' && SCHEMA_PLACEHOLDER_RE.test(rawQuote.trim()) ? undefined : rawQuote;
   const trigger = optStr(r.trigger);
   const resolvedExecutionTrace = resolveStrWithAliases(r, 'executionTrace', ['execution_trace', 'trace'], ['evidence']);
-  const resolvedCallerGuardChecked = resolveBoolWithAliases(
+  const guardText = typeof r.caller_guard_checked === 'string' ? readGuardText(r.caller_guard_checked) : undefined;
+  const resolvedCallerGuardChecked = guardText?.checked ?? resolveBoolWithAliases(
     r,
     'caller_guard_checked',
     ['callerGuardChecked'],
@@ -366,20 +357,34 @@ function normalizeCandidate(raw: CandidateFindingInput): CandidateFinding | null
   if (secRaw !== undefined && !Array.isArray(secRaw)) return null;
   const [cge, cgeS, category, specialist, fix, rck, rckS, testStub, fingerprint] = strFields as Array<string | undefined>;
   const [blocking, ctp, te, sro, sroS, adv] = boolFields as Array<boolean | undefined>;
-  // Per review-army.md: clear stray advisory bit on CRITICAL defects; keep advisory on INFORMATIONAL.
-  const advisory = raw.severity === 'CRITICAL' ? undefined : adv;
+  let cause: SecondaryPathAnchor | undefined;
+  if (r.cause && typeof r.cause === 'object' && !Array.isArray(r.cause)) {
+    const cObj = r.cause as Record<string, unknown>;
+    const normCausePath = typeof cObj.path === 'string' ? normalizeRepoPath(cObj.path) : null;
+    if (normCausePath) {
+      const causeLine = cObj.line === undefined ? undefined : coerceLineNumber(cObj.line as number | string);
+      if (cObj.line === undefined) {
+        cause = { path: normCausePath };
+      } else if (causeLine !== null) {
+        cause = { path: normCausePath, line: causeLine };
+      }
+    }
+  }
+  // Per review-army.md: clear stray advisory bit on CRITICAL defects; keep advisory on non-CRITICAL findings.
+  const advisory = severity === 'CRITICAL' ? undefined : adv;
   return {
     ...raw,
+    severity,
     path: resolvedPath,
     summary: resolvedSummary,
     quote: resolvedQuote,
-    trigger, category, specialist, fix, advisory,
+    trigger, category, specialist, fix, advisory, cause,
     test_stub: testStub, evidence_paths: evidencePaths, helper_target: helperTarget, fingerprint,
     blocking, codeTracedProof: ctp, testsExecuted: te,
     executionTrace: resolvedExecutionTrace,
     callerGuardChecked: resolvedCallerGuardChecked,
     caller_guard_checked: resolvedCallerGuardChecked,
-    callerGuardEvidence: firstStr(cge, cgeS),
+    callerGuardEvidence: firstStr(cge, cgeS, guardText?.evidence),
     secondaryPaths: secRaw as SecondaryPathAnchor[] | undefined,
     sandboxReadOnly: sro ?? sroS,
     rootCauseKey: firstStr(rck, rckS),
@@ -497,11 +502,88 @@ function countPhysicalLines(source: string): number {
   return lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
 }
 
+function normalizeCategoryKey(category: string | undefined): string {
+  return (category ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_');
+}
+
+function isForcedCriticalClass(finding: CandidateFinding): boolean {
+  return !finding.advisory && (FORCED_CRITICAL_CLASSES as readonly string[]).includes(normalizeCategoryKey(finding.category));
+}
+
+function isAlwaysBlockingClass(finding: CandidateFinding): boolean {
+  return !finding.advisory && (ALWAYS_BLOCKING_VERIFIED_CLASSES as readonly string[]).includes(normalizeCategoryKey(finding.category));
+}
+
+function safeRealpath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
+export function loadDiffHunksFromGit(repoRoot: string, diffBase: string): HunkMap | null {
+  const trimmed = diffBase.trim();
+  if (!trimmed || trimmed.startsWith('-')) return null;
+  let topLevel: string;
+  let baseSha: string;
+  try {
+    ({ topLevel, baseSha } = resolveGitDiffBase(repoRoot, trimmed));
+  } catch {
+    return null;
+  }
+  const diff = spawnSync(
+    'git',
+    ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0', '--no-color', baseSha, '--'],
+    { cwd: topLevel, encoding: 'utf8', timeout: 30_000, maxBuffer: MAX_TRACKED_DIFF_BYTES },
+  );
+  if (diff.error || diff.status !== 0) return null;
+  const untracked = spawnSync(
+    'git',
+    ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'],
+    { cwd: topLevel, encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 },
+  );
+  if (untracked.error || untracked.status !== 0) return null;
+  const untrackedPaths = untracked.stdout.split('\0').filter(Boolean);
+  const rawHunks = parseHunks(diff.stdout, untrackedPaths);
+  const rel = path.relative(safeRealpath(topLevel), safeRealpath(path.resolve(repoRoot))).replace(/\\/g, '/');
+  if (!rel || rel === '.' || rel.startsWith('..')) return rawHunks;
+  const prefix = rel + '/';
+  const scoped: HunkMap = {};
+  for (const [k, v] of Object.entries(rawHunks)) {
+    if (k.startsWith(prefix)) scoped[k.slice(prefix.length)] = v;
+  }
+  return scoped;
+}
+
+function resolveDiffHunks(opts: Pick<PrecisionFilterOptions, 'diffHunks' | 'diffText' | 'diffBase' | 'repoRoot'>): HunkMap | null {
+  if (opts.diffHunks !== undefined) return opts.diffHunks;
+  if (opts.diffText !== undefined) return parseHunks(opts.diffText);
+  if (opts.diffBase !== undefined) return loadDiffHunksFromGit(opts.repoRoot ?? process.cwd(), opts.diffBase);
+  return null;
+}
+
+function isValidCauseAnchor(
+  cause: SecondaryPathAnchor,
+  diffHunks: HunkMap | null,
+  reader: ((relativePath: string) => string | null) | undefined,
+): boolean {
+  const norm = normalizePath(cause.path);
+  if (!reader) return true;
+  const src = reader(norm);
+  if (src === null) return diffHunks !== null && Object.hasOwn(diffHunks, norm) && diffHunks[norm] === 'whole';
+  if (cause.line === undefined) return true;
+  return cause.line >= 1 && cause.line <= countPhysicalLines(src);
+}
+
 export function detectBannedBlockerClass(finding: CandidateFinding): BlockerRejectionReason[] {
   const reasons: BlockerRejectionReason[] = [];
   const triggerText = finding.trigger ?? '';
   const traceText = finding.executionTrace ?? '';
   const combined = [finding.summary, triggerText, traceText].join(' ');
+  const summaryUnquoted = stripQuotedSpans(finding.summary);
+  const triggerUnquoted = stripQuotedSpans(triggerText);
+  const traceUnquoted = stripQuotedSpans(traceText);
   const hasConcreteHarm = CONCRETE_HARM_RE.test(combined);
   const triggerOrTraceSpeculative = SPECULATIVE_TRIGGER_RE.test(stripQuotedSpans(triggerText + ' ' + traceText));
   const hasTrace = isConcreteText(triggerText) && isConcreteText(traceText) && !triggerOrTraceSpeculative;
@@ -511,7 +593,9 @@ export function detectBannedBlockerClass(finding: CandidateFinding): BlockerReje
   }
   if (
     triggerOrTraceSpeculative ||
-    (SPECULATIVE_RE.test(combined) && !hasTrace) ||
+    SPECULATIVE_RE.test(summaryUnquoted) ||
+    SPECULATIVE_RE.test(triggerUnquoted) ||
+    (SPECULATIVE_RE.test(traceUnquoted) && !hasTrace) ||
     (SPECULATIVE_SUMMARY_LEAD_RE.test(finding.summary) && !hasConcreteHarm)
   ) {
     reasons.push('speculative_what_if');
@@ -527,7 +611,7 @@ export function detectBannedBlockerClass(finding: CandidateFinding): BlockerReje
 
 export function evaluateBlockerGate(
   rawFinding: CandidateFindingInput,
-  opts: Pick<PrecisionFilterOptions, 'readFile' | 'preImageReadFile' | 'repoRoot' | 'sandboxReadOnly' | 'lineWindow'> = {},
+  opts: Pick<PrecisionFilterOptions, 'readFile' | 'preImageReadFile' | 'repoRoot' | 'sandboxReadOnly' | 'lineWindow' | 'diffBase' | 'diffText' | 'diffHunks' | 'diffContextLines'> = {},
 ): BlockerGateDecision {
   const finding = normalizeCandidate(rawFinding);
   if (!finding) {
@@ -604,9 +688,10 @@ export function evaluateBlockerGate(
     }
   }
 
-  const normalizedCategory = (finding.category ?? '').toLowerCase().trim().replace(/[\s-]+/g, '_');
-  const alwaysBlockingClass = !finding.advisory && (ALWAYS_BLOCKING_VERIFIED_CLASSES as readonly string[]).includes(normalizedCategory);
-  const wantsBlocking = finding.blocking === true || finding.severity === 'CRITICAL' || alwaysBlockingClass;
+  const forcedCritical = isForcedCriticalClass(finding);
+  const alwaysBlockingClass = isAlwaysBlockingClass(finding);
+  const explicitNonBlocking = finding.blocking === false && !forcedCritical;
+  const wantsBlocking = !explicitNonBlocking && (finding.blocking === true || finding.severity === 'CRITICAL' || alwaysBlockingClass);
   const hasTriggerAndTrace = isConcreteText(finding.trigger) && isConcreteText(finding.executionTrace);
   if (wantsBlocking && !hasTriggerAndTrace) {
     reasons.push('missing_trigger_or_trace');
@@ -617,8 +702,47 @@ export function evaluateBlockerGate(
 
   reasons.push(...detectBannedBlockerClass(finding));
 
+  const diffHunks = resolveDiffHunks(opts);
+  const diffContext = opts.diffContextLines ?? HUNK_CONTEXT_LINES;
+  const primaryAnchor = anchors[0];
+  const brokenUntouchedTest =
+    primaryAnchor !== undefined &&
+    (diffHunks !== null
+      ? breaksTest(
+          { path: primaryAnchor.path, line: primaryAnchor.line, category: finding.category, severity: wantsBlocking ? 'CRITICAL' : finding.severity },
+          diffHunks,
+        )
+      : isTestFile(primaryAnchor.path));
+
+  if (wantsBlocking && isTestGapCategory(finding.category) && !brokenUntouchedTest) {
+    reasons.push('test_gap');
+  }
+
+  const causeValid = finding.cause !== undefined && isValidCauseAnchor(finding.cause, diffHunks, reader);
+  const causeInDiff =
+    diffHunks !== null &&
+    causeValid &&
+    locusOf({ cause: finding.cause }, diffHunks, null, diffContext) !== 'outside';
+  if (causeInDiff && finding.cause!.line !== undefined) {
+    const causeAnchor: PathLineAnchor = { path: finding.cause!.path, line: finding.cause!.line, role: 'secondary' };
+    const causeKey = formatAnchor(causeAnchor);
+    if (!anchors.some((a) => formatAnchor(a) === causeKey)) {
+      anchors.push(causeAnchor);
+    }
+  }
+
+  if (wantsBlocking && diffHunks !== null && primaryAnchor !== undefined && !forcedCritical && !brokenUntouchedTest) {
+    const primaryInDiff = locusOf({ path: primaryAnchor.path, line: primaryAnchor.line }, diffHunks, null, diffContext) !== 'outside';
+    const secondaryInDiff =
+      !reasons.includes('invalid_secondary_line_anchor') &&
+      anchors.slice(1).some((sec) => locusOf({ path: sec.path, line: sec.line }, diffHunks, null, diffContext) !== 'outside');
+    if (!primaryInDiff && !secondaryInDiff && !causeInDiff) {
+      reasons.push('outside_diff_preexisting');
+    }
+  }
+
   const confidence = finding.confidence ?? (hasTriggerAndTrace && quote ? 8 : 5);
-  if (confidence <= 4 || (wantsBlocking && confidence < 7)) {
+  if (confidence <= 4 || (wantsBlocking && (confidence < 7 || finding.codeTracedProof === false))) {
     reasons.push('low_confidence_unverified');
   }
 
@@ -642,7 +766,8 @@ export function evaluateBlockerGate(
     return makeDecision('drop', 'INFORMATIONAL', false, reasons);
   }
   if (!wantsBlocking) {
-    return makeDecision('downgrade_non_blocking', 'INFORMATIONAL', false, reasons);
+    const nonBlockingSeverity = finding.severity === 'CRITICAL' ? 'INFORMATIONAL' : finding.severity;
+    return makeDecision('downgrade_non_blocking', nonBlockingSeverity, false, reasons);
   }
   const evidenceOnly =
     reasons.length > 0 &&
@@ -672,21 +797,12 @@ export function evaluateBlockerGate(
 function mechanismTokens(text: string): Set<string> {
   const words = text
     .toLowerCase()
-    .replace(/`[^`]*`/g, ' ')
+    .replace(/`/g, ' ')
     .replace(/[^a-z0-9]+/g, ' ')
     .trim()
     .split(/\s+/)
     .filter((w) => w.length > 3 && !STOP_WORDS.has(w));
   return new Set(words);
-}
-
-function mechanismSimilarity(a: string, b: string): { overlap: number; jaccard: number } {
-  const tokA = mechanismTokens(a);
-  const tokB = mechanismTokens(b);
-  let overlap = 0;
-  for (const t of tokA) if (tokB.has(t)) overlap++;
-  const union = tokA.size + tokB.size - overlap;
-  return { overlap, jaccard: union > 0 ? overlap / union : 0 };
 }
 
 export function rootCauseSignature(finding: CandidateFinding, anchor: PathLineAnchor): string {
@@ -716,21 +832,34 @@ function sameRootCause(
   const candidatePrimary = candidateAnchors[0];
   if (!existingPrimary || !candidatePrimary) return false;
 
+  const sameFile = existingPrimary.path === candidatePrimary.path;
+  const dist = sameFile ? Math.abs(existingPrimary.line - candidatePrimary.line) : Infinity;
   const catConflict =
     Boolean(existing.category && candidate.category) &&
     existing.category!.toLowerCase().trim() !== candidate.category!.toLowerCase().trim();
   const sameQuote =
     Boolean(existing.quote && candidate.quote) &&
     normalizeCodeText(existing.quote) === normalizeCodeText(candidate.quote ?? '');
-  const sim = mechanismSimilarity(existing.summary, candidate.summary);
-  const matchesCause =
-    (sameQuote && sim.overlap >= 1 && !catConflict) ||
-    (!catConflict && sim.overlap >= 2 && sim.jaccard >= 0.45);
-
-  if (existingPrimary.path === candidatePrimary.path) {
-    const dist = Math.abs(existingPrimary.line - candidatePrimary.line);
-    if (dist <= proximity && matchesCause) return true;
+  const tokA = mechanismTokens(existing.summary);
+  const tokB = mechanismTokens(candidate.summary);
+  let overlap = 0;
+  let nonQuoteOverlap = 0;
+  const quoteToks = sameQuote ? mechanismTokens(existing.quote) : null;
+  for (const t of tokA) {
+    if (tokB.has(t)) {
+      overlap++;
+      if (!quoteToks || !quoteToks.has(t)) nonQuoteOverlap++;
+    }
   }
+  const union = tokA.size + tokB.size - overlap;
+  const jaccard = union > 0 ? overlap / union : 0;
+  const matchesCause = !catConflict
+    ? (sameQuote && overlap >= 1 && nonQuoteOverlap >= 1) ||
+      (overlap >= 2 && nonQuoteOverlap >= 1 && jaccard >= 0.45)
+    : (sameFile && sameQuote && overlap >= 2 && nonQuoteOverlap >= 1 && jaccard >= 0.35) ||
+      (sameFile && dist <= 2 && overlap >= 2 && nonQuoteOverlap >= 1 && jaccard >= 0.45);
+
+  if (sameFile && dist <= proximity && matchesCause) return true;
 
   for (const a of existing.anchors) {
     for (const b of candidateAnchors) {
@@ -756,17 +885,41 @@ function mergeAnchors(base: PathLineAnchor[], incoming: PathLineAnchor[]): PathL
   return out;
 }
 
+function nonBlockingSeverityRank(sev: ReviewSeverity): number {
+  if (sev === 'MEDIUM') return 2;
+  if (sev === 'LOW') return 1;
+  return 0;
+}
+
 export function verifyAndDeduplicateFindings(
   findings: CandidateFindingInput[],
   opts: PrecisionFilterOptions = {},
 ): PrecisionFilterResult {
-  const proximity = opts.dedupLineProximity ?? 5;
+  const proximity = opts.dedupLineProximity ?? 25;
+  const diffHunks = resolveDiffHunks(opts);
+  const diffContext = opts.diffContextLines ?? HUNK_CONTEXT_LINES;
+  const reader = opts.readFile ?? (opts.repoRoot ? defaultRepoReader(opts.repoRoot) : undefined);
+  const gateOpts: PrecisionFilterOptions = { ...opts, diffHunks };
   const dropped: DroppedFinding[] = [];
   const mergedDuplicates: MergedDuplicate[] = [];
   const canonicals: CanonicalFinding[] = [];
+  const rankMeta = new Map<CanonicalFinding, { alwaysBlocking: boolean; inDiffHunk: boolean }>();
+  const fileOnlyInDiffCause = new Map<CanonicalFinding, string>();
+  const recordFileOnlyInDiffCause = (target: CanonicalFinding, f: CandidateFinding, primaryPath: string): void => {
+    if (
+      diffHunks !== null &&
+      f.cause !== undefined &&
+      f.cause.line === undefined &&
+      isValidCauseAnchor(f.cause, diffHunks, reader) &&
+      normalizePath(f.cause.path) !== normalizePath(primaryPath) &&
+      locusOf({ cause: f.cause }, diffHunks, null, diffContext) !== 'outside'
+    ) {
+      fileOnlyInDiffCause.set(target, normalizePath(f.cause.path));
+    }
+  };
 
   for (const rawFinding of findings) {
-    const decision = evaluateBlockerGate(rawFinding, opts);
+    const decision = evaluateBlockerGate(rawFinding, gateOpts);
     if (decision.action === 'drop') {
       dropped.push({ finding: rawFinding, reasons: decision.reasons });
       continue;
@@ -780,6 +933,12 @@ export function verifyAndDeduplicateFindings(
       continue;
     }
 
+    const candAlwaysBlocking = isAlwaysBlockingClass(finding);
+    const candInDiffHunk =
+      diffHunks !== null &&
+      decision.anchors[0] !== undefined &&
+      locusOf({ path: decision.anchors[0].path, line: decision.anchors[0].line }, diffHunks, null, diffContext) !== 'outside';
+
     const sourceLabel = typeof finding.specialist === 'string' && finding.specialist.trim()
       ? finding.specialist.trim()
       : 'core';
@@ -790,6 +949,11 @@ export function verifyAndDeduplicateFindings(
 
     if (existing) {
       if (!existing.confirmedBy.includes(sourceLabel)) existing.confirmedBy.push(sourceLabel);
+      const existingMeta = rankMeta.get(existing);
+      if (existingMeta) {
+        existingMeta.alwaysBlocking = existingMeta.alwaysBlocking || candAlwaysBlocking;
+        existingMeta.inDiffHunk = existingMeta.inDiffHunk || candInDiffHunk;
+      }
       if (decision.blocking && !existing.blocking) {
         existing.path = primary.path;
         existing.line = primary.line;
@@ -805,9 +969,17 @@ export function verifyAndDeduplicateFindings(
         existing.calibratedReadOnly = existing.calibratedReadOnly || decision.calibratedReadOnly;
       } else {
         existing.anchors = mergeAnchors(existing.anchors, decision.anchors);
-        if (decision.action === 'needs_evidence' && existing.severity === 'INFORMATIONAL') {
+        if (decision.action === 'needs_evidence' && !existing.blocking && existing.severity !== 'CRITICAL') {
           existing.severity = 'CRITICAL';
           existing.downgradeReasons = decision.reasons;
+        } else if (
+          !existing.blocking &&
+          existing.severity !== 'CRITICAL' &&
+          !decision.blocking &&
+          decision.severity !== 'CRITICAL' &&
+          nonBlockingSeverityRank(decision.severity) > nonBlockingSeverityRank(existing.severity)
+        ) {
+          existing.severity = decision.severity;
         }
       }
       const nextConf = finding.confidence ?? existing.confidence;
@@ -819,6 +991,7 @@ export function verifyAndDeduplicateFindings(
       if (!existing.evidence_paths && finding.evidence_paths) existing.evidence_paths = finding.evidence_paths;
       if (!existing.helper_target && finding.helper_target) existing.helper_target = finding.helper_target;
       if (!existing.fingerprint && finding.fingerprint) existing.fingerprint = finding.fingerprint;
+      recordFileOnlyInDiffCause(existing, finding, existing.path);
       mergedDuplicates.push({
         absorbed: finding,
         intoRootCauseKey: existing.rootCauseKey,
@@ -832,7 +1005,7 @@ export function verifyAndDeduplicateFindings(
         ? decision.reasons
         : decision.reasons.filter((r) => r === 'file_absent_at_head' || r === 'missing_primary_line_anchor');
 
-    canonicals.push({
+    const canonical: CanonicalFinding = {
       path: primary.path,
       line: primary.line,
       anchors: decision.anchors,
@@ -856,17 +1029,29 @@ export function verifyAndDeduplicateFindings(
       fix: typeof finding.fix === 'string' ? finding.fix.trim() : undefined,
       rootCauseKey: key,
       explicitRootCauseKey: finding.rootCauseKey?.trim().toLowerCase(),
-    });
+    };
+    rankMeta.set(canonical, { alwaysBlocking: candAlwaysBlocking, inDiffHunk: candInDiffHunk });
+    recordFileOnlyInDiffCause(canonical, finding, primary.path);
+    canonicals.push(canonical);
   }
 
   const byOrder = (a: CanonicalFinding, b: CanonicalFinding) =>
     b.confidence - a.confidence || a.path.localeCompare(b.path) || a.line - b.line;
-  const acceptedBlockers = canonicals.filter((f) => f.blocking).sort(byOrder);
+  const byBlockerOrder = (a: CanonicalFinding, b: CanonicalFinding) => {
+    const ma = rankMeta.get(a);
+    const mb = rankMeta.get(b);
+    return (
+      Number(Boolean(mb?.alwaysBlocking)) - Number(Boolean(ma?.alwaysBlocking)) ||
+      Number(Boolean(mb?.inDiffHunk)) - Number(Boolean(ma?.inDiffHunk)) ||
+      b.confirmedBy.length - a.confirmedBy.length ||
+      b.confidence - a.confidence ||
+      a.path.localeCompare(b.path) ||
+      a.line - b.line
+    );
+  };
+  const acceptedBlockers = canonicals.filter((f) => f.blocking).sort(byBlockerOrder);
   const needsEvidence = canonicals.filter((f) => !f.blocking && f.severity === 'CRITICAL').sort(byOrder);
-  const nonBlocking = canonicals.filter((f) => !f.blocking && f.severity === 'INFORMATIONAL').sort(byOrder);
-  if (opts.dismissals !== undefined || opts.dismissalPath !== undefined) {
-    return { ...applyDismissalMemory({ acceptedBlockers, needsEvidence, nonBlocking }, opts), dropped, mergedDuplicates };
-  }
+  const nonBlocking = canonicals.filter((f) => !f.blocking && f.severity !== 'CRITICAL').sort(byOrder);
   return { acceptedBlockers, needsEvidence, nonBlocking, dropped, mergedDuplicates };
 }
 
@@ -885,46 +1070,14 @@ const TEST_DIR_CI = /(?:^|\/)(?:tests?|__tests__|e2e|cypress|testdata)\//i;
 const SPEC_DIR_CODE_CI = new RegExp(`(?:^|/)specs?/[^\\0]*\\.${TEST_CODE_EXT}$`, 'i');
 const TEST_HELPERS_DIR_CI = /(?:^|\/)tests?\/helpers\//i;
 const TEST_FILE_PATH_CS = /(?:^|\/)[^/]+Tests\/|(?:Test|Tests)\.(?:swift|java|kt|cs)$/;
-const MAX_UNTRACKED_COUNT_BYTES = 4 * 1024 * 1024;
-const UNTRACKED_READ_CHUNK_BYTES = 64 * 1024;
 
 export function isTestPath(rawPath: string): boolean {
-  const p = rawPath.trim().replace(/^\.\//, '').replace(/\\/g, '/');
+  const p = normalizeReviewPath(rawPath);
   if (!p) return false;
   if (SKILL_OR_PROMPT_PATH.test(p)) return false;
   if (TEST_FILENAME_CI.test(p) || TEST_FILE_PATH_CS.test(p)) return true;
   if (TEST_HELPERS_DIR_CI.test(p)) return false;
   return TEST_DIR_CI.test(p) || SPEC_DIR_CODE_CI.test(p);
-}
-
-function countFileLines(filePath: string, sizeHint?: number): number {
-  if (sizeHint !== undefined && sizeHint > MAX_UNTRACKED_COUNT_BYTES) {
-    return SINGLE_PASS_TOTAL_LINE_LIMIT;
-  }
-  const chunk = Buffer.allocUnsafe(UNTRACKED_READ_CHUNK_BYTES);
-  const fd = fs.openSync(filePath, 'r');
-  try {
-    let totalBytes = 0;
-    let lines = 0;
-    let lastByte = -1;
-    for (;;) {
-      const n = fs.readSync(fd, chunk, 0, chunk.length, null);
-      if (n <= 0) break;
-      totalBytes += n;
-      if (totalBytes > MAX_UNTRACKED_COUNT_BYTES) {
-        return SINGLE_PASS_TOTAL_LINE_LIMIT;
-      }
-      for (let i = 0; i < n; i++) {
-        if (chunk[i] === 0x0a) lines++;
-      }
-      lastByte = chunk[n - 1]!;
-    }
-    if (totalBytes === 0) return 0;
-    if (lastByte !== 0x0a) lines++;
-    return lines;
-  } finally {
-    fs.closeSync(fd);
-  }
 }
 
 function resolveGitDiffBase(repoRoot: string, diffBase: string): { topLevel: string; baseSha: string } {
@@ -946,234 +1099,297 @@ function resolveGitDiffBase(repoRoot: string, diffBase: string): { topLevel: str
   return { topLevel, baseSha: verified.stdout.trim() };
 }
 
-const STATE_MACHINE_NON_CODE_PATH =
-  /(?:^|\/)(?:test|tests|spec|__tests__|fixtures?|docs?)\/|\.(?:test|spec)\.[a-z0-9]+$|_(?:test|spec)\.[a-z0-9]+$|\.(?:md|txt|json|ya?ml|lock)$/i;
-// Mirrors SUBJECT / ACTION / words in lib/state-matrix.ts without pulling review-brief -> scripts/ into lib/ hook bundles.
-const STATE_MACHINE_SUBJECT_WORDS = new Set([
-  'proposal', 'proposals', 'propose', 'proposed', 'hold', 'holds', 'held', 'approval', 'approvals', 'pending',
-]);
-const STATE_MACHINE_ACTION_WORDS = new Set([
-  'accept', 'accepted', 'accepts', 'approve', 'approved', 'approves', 'drop', 'dropped', 'drops',
-  'reject', 'rejected', 'rejects', 'deny', 'denied', 'dismiss', 'dismissed', 'withdraw', 'withdrawn', 'release', 'released',
-]);
-
-function isStateMachineCandidatePath(normPath: string): boolean {
-  return !isDocOnlyPath(normPath) && !isTestPath(normPath) && !STATE_MACHINE_NON_CODE_PATH.test(normPath);
+export interface ResolvedBaseBranch {
+  topLevel: string;
+  baseRef: string;
+  mergeBaseSha: string;
+  shortRev: string;
 }
 
-function detectStateMachineLines(files: Map<string, Array<{ line: number; text: string }>>): boolean {
-  let hasSubject = false;
-  let hasAction = false;
-  for (const [file, lines] of files) {
-    if (!isStateMachineCandidatePath(file)) continue;
-    for (const l of lines) {
-      const words = l.text
-        .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-        .split(/[^A-Za-z0-9]+/)
-        .filter(Boolean)
-        .map((w) => w.toLowerCase());
-      for (const w of words) {
-        if (STATE_MACHINE_SUBJECT_WORDS.has(w)) hasSubject = true;
-        if (STATE_MACHINE_ACTION_WORDS.has(w)) hasAction = true;
-        if (hasSubject && hasAction) return true;
+function isUnambiguousRevExpr(rev: string): boolean {
+  return (
+    rev === 'HEAD' ||
+    rev === '@' ||
+    /^(?:HEAD|@)[~^]/.test(rev) ||
+    rev.includes('@{') ||
+    /[~^:]/.test(rev)
+  );
+}
+
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const DNS_TLD_RE = /^(?:[a-z]{2,63}|xn--[a-z0-9](?:[a-z0-9-]{0,57}[a-z0-9])?)$/i;
+const AT_PATH_ALLOW_RE = /^\/(?:[^/?#\\@.\s]+\/)*@([a-zA-Z0-9_-]+)(?:\/[^?#\\@\s]*)?$/;
+
+function isStrictIPv4(host: string): boolean {
+  const parts = host.split('.');
+  return parts.length === 4 && parts.every((p) => /^(?:0|[1-9]\d{0,2})$/.test(p) && Number(p) <= 255);
+}
+
+function isValidIPv6(addr: string): boolean {
+  const halves = addr.split('::');
+  if (halves.length > 2) return false;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const tail = halves.length === 2 ? right : left;
+  let ipv4Groups = 0;
+  if (tail.length > 0 && tail[tail.length - 1]!.includes('.')) {
+    if (!isStrictIPv4(tail.pop()!)) return false;
+    ipv4Groups = 2;
+  }
+  const isHex = (s: string) => /^[0-9a-fA-F]{1,4}$/.test(s);
+  if (!left.every(isHex) || !right.every(isHex)) return false;
+  const total = left.length + right.length + ipv4Groups;
+  return halves.length === 1 ? total === 8 : total <= 7;
+}
+
+function isValidRemoteHost(host: string, requireStrictAtHost: boolean): boolean {
+  if (host.startsWith('[')) {
+    return host.endsWith(']') && isValidIPv6(host.slice(1, -1));
+  }
+  if (!host || host.length > 253) return false;
+  const lower = host.toLowerCase();
+  if (lower === 'localhost' || isStrictIPv4(lower)) return true;
+  const labels = lower.split('.');
+  if (!labels.every((l) => DNS_LABEL_RE.test(l))) return false;
+  if (labels.length === 1) {
+    return !requireStrictAtHost && /[a-z]/.test(lower) && !/^0x[0-9a-f]+$/.test(lower);
+  }
+  return DNS_TLD_RE.test(labels[labels.length - 1]!);
+}
+
+function isAllowedAtPath(pathStr: string): boolean {
+  if (/%2e/i.test(pathStr)) return false;
+  const m = AT_PATH_ALLOW_RE.exec(pathStr);
+  if (!m) return false;
+  const org = m[1]!.toLowerCase();
+  if (org === 'localhost' || /^\d+$/.test(org) || /^0x[0-9a-f]+$/.test(org)) return false;
+  return !pathStr.split('/').some((seg) => seg === '.' || seg === '..');
+}
+
+export function extractRemoteHost(remoteUrl: string): string {
+  let trimmed = remoteUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f]/.test(trimmed)) return 'local';
+  while (/^[a-z0-9+.-]+::/i.test(trimmed)) {
+    if (/^(?:ext|fd)::/i.test(trimmed)) return 'local';
+    trimmed = trimmed.replace(/^[a-z0-9+.-]+::/i, '');
+  }
+  if (!trimmed) return 'local';
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    const m = /^([a-z][a-z0-9+.-]*):\/\/([^/?#\\]+)([/?#\\].*)?$/i.exec(trimmed);
+    if (!m || m[1]!.toLowerCase() === 'file') return 'local';
+    const rawAuthority = m[2]!;
+    const rawRemainder = m[3] ?? '';
+    const hasAt = rawRemainder.includes('@');
+    const atInAuth = rawAuthority.lastIndexOf('@');
+    const rawUserinfo = atInAuth >= 0 ? rawAuthority.slice(0, atInAuth) : '';
+    const rawHostPort = atInAuth >= 0 ? rawAuthority.slice(atInAuth + 1) : rawAuthority;
+    if (!rawHostPort) return 'local';
+    let rawHost: string;
+    let portStr = '';
+    let hasColon = false;
+    if (rawHostPort.startsWith('[')) {
+      const close = rawHostPort.indexOf(']');
+      if (close < 2) return 'local';
+      rawHost = rawHostPort.slice(0, close + 1);
+      const after = rawHostPort.slice(close + 1);
+      if (after) {
+        if (!after.startsWith(':')) return 'local';
+        hasColon = true;
+        portStr = after.slice(1);
+      }
+    } else {
+      const colon = rawHostPort.indexOf(':');
+      hasColon = colon >= 0;
+      rawHost = hasColon ? rawHostPort.slice(0, colon) : rawHostPort;
+      portStr = hasColon ? rawHostPort.slice(colon + 1) : '';
+    }
+    if (hasColon) {
+      if (!portStr) {
+        if (hasAt) return 'local';
+      } else if (!/^\d{1,5}$/.test(portStr) || Number(portStr) > 65535) {
+        return 'local';
+      }
+    }
+    if (!isValidRemoteHost(rawHost, hasAt)) return 'local';
+    if (hasAt) {
+      if (rawUserinfo.includes(':') || rawUserinfo.includes('@')) return 'local';
+      if (!isAllowedAtPath(rawRemainder)) return 'local';
+    }
+    return rawHost.toLowerCase();
+  }
+  if (!/^(?:\/|\.|~|[a-z]:)/i.test(trimmed)) {
+    const scp = /^(?:([^:@/\\\s]+)@)?(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+):(.+)$/.exec(trimmed);
+    if (scp) {
+      const host = scp[2]!;
+      const rest = scp[3]!;
+      const hasAt = rest.includes('@');
+      if (!isValidRemoteHost(host, hasAt)) return 'local';
+      if (hasAt) {
+        if (rest.includes(':')) return 'local';
+        if (!isAllowedAtPath(rest.startsWith('/') ? rest : `/${rest}`)) return 'local';
+      }
+      return host.toLowerCase();
+    }
+  }
+  return 'local';
+}
+
+function configuredOtherRemotes(topLevel: string, env: NodeJS.ProcessEnv): string[] {
+  const r = spawnSync('git', ['remote'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
+  if (r.error || r.status !== 0) return [];
+  return r.stdout.trim().split('\n').filter((name) => name && name !== 'origin');
+}
+
+function resolveDefaultBaseTarget(
+  topLevel: string,
+  base: string,
+  env: NodeJS.ProcessEnv,
+): { target: string; fromDefaultBase: boolean } {
+  if (base !== 'origin/HEAD' && base !== 'refs/remotes/origin/HEAD') {
+    return { target: base, fromDefaultBase: false };
+  }
+  const def = defaultBaseBranch(topLevel, ['origin'], env);
+  if (def.branch) {
+    const target = def.remote && def.remote !== 'origin' ? `refs/remotes/${def.remote}/${def.branch}` : def.branch;
+    return { target, fromDefaultBase: true };
+  }
+  if (def.skipped) throw new Error(noDefaultBaseLine(def.skipped));
+  return { target: base, fromDefaultBase: false };
+}
+
+export function resolveBaseBranchMergeBase(
+  repoRoot: string,
+  baseBranch: string,
+  env: NodeJS.ProcessEnv = process.env,
+): ResolvedBaseBranch {
+  const base = baseBranch.trim();
+  if (!base || base.startsWith('-') || /[\s\0]/.test(base)) {
+    throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
+  }
+  const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], probeOpts);
+  if (top.error || top.status !== 0 || !top.stdout.trim()) {
+    throw new Error(`Unable to resolve git repository root from: ${repoRoot}`);
+  }
+  const topLevel = top.stdout.trim();
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  const { target, fromDefaultBase } = resolveDefaultBaseTarget(topLevel, base, env);
+  const unambiguousRev = isUnambiguousRevExpr(target);
+  const otherRemotes = !target.startsWith('refs/') && !target.startsWith('origin/') && target.includes('/')
+    ? configuredOtherRemotes(topLevel, env)
+    : [];
+  const isOtherRemoteRef = otherRemotes.some((r) => target.startsWith(`${r}/`));
+  const candidates =
+    target.startsWith('refs/') || unambiguousRev
+      ? [target]
+      : target.startsWith('origin/') || isOtherRemoteRef
+        ? [`refs/remotes/${target}`, target]
+        : [`refs/remotes/origin/${target}`, `refs/heads/${target}`, target];
+  for (const ref of candidates) {
+    const verified = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], gitOpts);
+    if (verified.error || verified.status !== 0 || !verified.stdout.trim()) continue;
+    const commitSha = verified.stdout.trim();
+    const mb = spawnSync('git', ['merge-base', commitSha, 'HEAD'], gitOpts);
+    if (mb.error || mb.status !== 0 || !mb.stdout.trim()) continue;
+    const resolvedAsBranch = ref.startsWith('refs/remotes/') || ref.startsWith('refs/heads/') || fromDefaultBase;
+    if (!unambiguousRev && resolvedAsBranch) {
+      const selfCompare = baseContainsHead(topLevel, ref, 'HEAD', env);
+      if (selfCompare) throw new Error(selfCompare);
+    }
+    const short = spawnSync('git', ['rev-parse', '--short', commitSha], gitOpts);
+    const shortRev = !short.error && short.status === 0 && short.stdout.trim() ? short.stdout.trim() : commitSha.slice(0, 7);
+    return { topLevel, baseRef: ref, mergeBaseSha: mb.stdout.trim(), shortRev };
+  }
+  throw new Error(`Unresolvable base branch: ${base}`);
+}
+
+export interface BaseRefreshResult extends ResolvedBaseBranch {
+  refreshStatus: 'fresh' | 'stale';
+  diffStat: string;
+}
+
+export function refreshBaseBranch(
+  repoRoot: string,
+  baseBranch: string,
+  env: NodeJS.ProcessEnv = process.env,
+): BaseRefreshResult {
+  const base = baseBranch.trim();
+  if (!base || base.startsWith('-') || /[\s\0*?\[\\]/.test(base) || base.includes('..') || base === '@' || base.includes('@{')) {
+    throw new Error(`Invalid base branch: ${JSON.stringify(baseBranch)}`);
+  }
+  const probeOpts = { cwd: repoRoot, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], probeOpts);
+  if (top.error || top.status !== 0 || !top.stdout.trim()) {
+    throw new Error(`Unable to resolve git repository root from: ${repoRoot}`);
+  }
+  const topLevel = top.stdout.trim();
+  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024, env };
+  let refreshStatus: 'fresh' | 'stale' = 'stale';
+  let resolveTarget = resolveDefaultBaseTarget(topLevel, base, env).target;
+  const hasCommitRef = (ref: string): boolean => {
+    const r = spawnSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], gitOpts);
+    return !r.error && r.status === 0;
+  };
+  const isHexObjectId = /^[0-9a-f]{7,64}$/i.test(resolveTarget);
+  const hasLocalBranchRef = isHexObjectId && (hasCommitRef(`refs/remotes/origin/${resolveTarget}`) || hasCommitRef(`refs/heads/${resolveTarget}`));
+  const explicitRev = isUnambiguousRevExpr(resolveTarget) || (isHexObjectId && !hasLocalBranchRef && hasCommitRef(resolveTarget));
+  if (explicitRev) refreshStatus = 'fresh';
+  const isOtherRemoteRef = !resolveTarget.startsWith('refs/') && !resolveTarget.startsWith('origin/') && resolveTarget.includes('/')
+    && configuredOtherRemotes(topLevel, env).some((r) => resolveTarget.startsWith(`${r}/`));
+  const fetchableRef = !explicitRev && !isOtherRemoteRef && (!resolveTarget.startsWith('refs/') || resolveTarget.startsWith('refs/remotes/origin/'));
+  if (!isOfflineEnv(env) && fetchableRef) {
+    const remote = spawnSync('git', ['remote', 'get-url', 'origin'], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env });
+    if (!remote.error && remote.status === 0) {
+      const fetchBranch = resolveTarget.startsWith('refs/remotes/origin/')
+        ? resolveTarget.slice('refs/remotes/origin/'.length)
+        : resolveTarget.startsWith('origin/')
+          ? resolveTarget.slice('origin/'.length)
+          : resolveTarget;
+      const validRef = fetchBranch && fetchBranch !== 'HEAD'
+        ? spawnSync('git', ['check-ref-format', `refs/heads/${fetchBranch}`], { cwd: topLevel, encoding: 'utf8', timeout: 10_000, env })
+        : null;
+      if (validRef && !validRef.error && validRef.status === 0) {
+        const remoteHost = extractRemoteHost(remote.stdout.trim());
+        try {
+          writeReceipt({
+            sink: 'review-base-refresh',
+            host: remoteHost,
+            payloadClass: 'base-branch-fetch',
+            bytes: 0,
+            sha256: sha256Hex(fetchBranch),
+            consent: 'user invoked /review base-refresh to update origin/<base> before computing the diff',
+            env,
+          });
+        } catch (err) {
+          process.stderr.write(`[review-base-refresh] egress receipt could not be written (${(err as Error).message}); proceeding (fail-open)\n`);
+        }
+        const trackingRef = `refs/remotes/origin/${fetchBranch}`;
+        const fetched = spawnSync('git', ['fetch', '-q', 'origin', '--', `+refs/heads/${fetchBranch}:${trackingRef}`], {
+          cwd: topLevel,
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: { ...env, GIT_TERMINAL_PROMPT: '0' },
+        });
+        if (!fetched.error && fetched.status === 0) {
+          refreshStatus = 'fresh';
+          resolveTarget = trackingRef;
+        }
       }
     }
   }
-  return false;
-}
-
-function changedDiffLines(diff: string): Map<string, Array<{ line: number; text: string }>> {
-  const out = new Map<string, Array<{ line: number; text: string }>>();
-  let oldFile = '';
-  let newFile = '';
-  let oldLine = 0;
-  let newLine = 0;
-  let inHunk = false;
-  for (const raw of diff.split('\n')) {
-    if (raw.startsWith('diff --git ')) {
-      oldFile = '';
-      newFile = '';
-      inHunk = false;
-      continue;
-    }
-    if (!inHunk) {
-      if (raw.startsWith('--- ')) {
-        oldFile = raw.slice(4).replace(/^a\//, '').replace(/\t.*$/, '');
-        if (oldFile === '/dev/null') oldFile = '';
-        continue;
-      }
-      if (raw.startsWith('+++ ')) {
-        newFile = raw.slice(4).replace(/^b\//, '').replace(/\t.*$/, '');
-        if (newFile === '/dev/null') newFile = '';
-        continue;
-      }
-      if (raw.startsWith('index ')) continue;
-    }
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(raw);
-    if (hunk) {
-      oldLine = Number(hunk[1]);
-      newLine = Number(hunk[2]);
-      inHunk = true;
-      continue;
-    }
-    if (!inHunk) continue;
-    const file = newFile || oldFile;
-    if (!file) continue;
-    if (raw.startsWith('+')) {
-      (out.get(file) ?? out.set(file, []).get(file)!).push({ line: newLine++, text: raw.slice(1) });
-    } else if (raw.startsWith('-')) {
-      (out.get(file) ?? out.set(file, []).get(file)!).push({ line: oldLine++, text: raw.slice(1) });
-    } else if (!raw.startsWith('\\')) {
-      oldLine += 1;
-      newLine += 1;
-    }
+  const resolved = resolveBaseBranchMergeBase(topLevel, resolveTarget, env);
+  const stat = spawnSync(
+    'git',
+    ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--no-color', resolved.mergeBaseSha, '--stat'],
+    gitOpts,
+  );
+  if (stat.error || stat.status !== 0) {
+    throw new Error(`git diff --stat failed for ${resolved.mergeBaseSha}`);
   }
-  return out;
+  return { ...resolved, refreshStatus, diffStat: stat.stdout };
 }
 
 const MAX_TRACKED_DIFF_BYTES = 64 * 1024 * 1024;
-const TRACKED_PATH_BATCH_SIZE = 200;
-
-export function detectStateMachineInDiff(repoRoot: string, diffBase: string): 'true' | 'false' | 'unknown' {
-  const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
-  const listOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
-  const diffOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 120_000, maxBuffer: MAX_TRACKED_DIFF_BYTES };
-  const nameOnly = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', baseSha, '--'], listOpts);
-  if (nameOnly.error || nameOnly.status !== 0) {
-    throw new Error(`git diff --name-only failed for ${baseSha}`);
-  }
-  const candidateTracked = nameOnly.stdout
-    .split('\0')
-    .filter(Boolean)
-    .filter((rel) => isStateMachineCandidatePath(rel.replace(/^\.\//, '').replace(/\\/g, '/')));
-
-  const files = new Map<string, Array<{ line: number; text: string }>>();
-  let hasUnscannedCode = false;
-  for (let i = 0; i < candidateTracked.length; i += TRACKED_PATH_BATCH_SIZE) {
-    const batch = candidateTracked.slice(i, i + TRACKED_PATH_BATCH_SIZE);
-    const diff = spawnSync(
-      'git',
-      ['-c', 'core.quotePath=false', 'diff', '--no-ext-diff', '--no-textconv', '--unified=0', '--no-color', baseSha, '--', ...batch],
-      diffOpts,
-    );
-    const errCode = (diff.error as NodeJS.ErrnoException | undefined)?.code;
-    if (errCode === 'ENOBUFS' || errCode === 'ETIMEDOUT') {
-      hasUnscannedCode = true;
-      break;
-    }
-    if (diff.error || diff.status !== 0) {
-      throw new Error(`git diff failed for ${baseSha}`);
-    }
-    for (const [file, lines] of changedDiffLines(diff.stdout)) {
-      const existing = files.get(file);
-      if (existing) existing.push(...lines);
-      else files.set(file, lines);
-    }
-    if (detectStateMachineLines(files)) return 'true';
-  }
-  const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], listOpts);
-  if (untracked.error || untracked.status !== 0) {
-    throw new Error('git ls-files --others failed');
-  }
-  for (const rel of untracked.stdout.split('\0')) {
-    if (!rel) continue;
-    const norm = rel.replace(/^\.\//, '').replace(/\\/g, '/');
-    const full = path.join(topLevel, rel);
-    try {
-      const st = fs.lstatSync(full);
-      if (!st.isFile()) continue;
-      if (st.size > MAX_UNTRACKED_COUNT_BYTES) {
-        if (isStateMachineCandidatePath(norm)) hasUnscannedCode = true;
-        continue;
-      }
-      const buf = fs.readFileSync(full);
-      if (buf.subarray(0, 1024).includes(0)) continue;
-      files.set(
-        norm,
-        buf.toString('utf8').split('\n').map((text, idx) => ({ line: idx + 1, text })),
-      );
-    } catch {
-      if (isStateMachineCandidatePath(norm)) hasUnscannedCode = true;
-    }
-  }
-  if (detectStateMachineLines(files)) return 'true';
-  return hasUnscannedCode ? 'unknown' : 'false';
-}
-
-export function measureDiffLineSplit(repoRoot: string, diffBase: string): DiffLineSplit {
-  const { topLevel, baseSha } = resolveGitDiffBase(repoRoot, diffBase);
-  const gitOpts = { cwd: topLevel, encoding: 'utf8' as const, timeout: 30_000, maxBuffer: 64 * 1024 * 1024 };
-  const numstat = spawnSync('git', ['-c', 'core.quotePath=false', 'diff', '--numstat', '-z', baseSha, '--'], gitOpts);
-  if (numstat.error || numstat.status !== 0) {
-    throw new Error(`git diff --numstat failed for ${baseSha}`);
-  }
-  const untracked = spawnSync('git', ['-c', 'core.quotePath=false', 'ls-files', '-z', '--others', '--exclude-standard'], gitOpts);
-  if (untracked.error || untracked.status !== 0) {
-    throw new Error('git ls-files --others failed');
-  }
-
-  let prodDiffLines = 0;
-  let testDiffLines = 0;
-  const seenPaths = new Set<string>();
-  const changedPaths: string[] = [];
-  const addPath = (raw: string) => {
-    const cleaned = raw.trim().replace(/^\.\//, '').replace(/\\/g, '/');
-    if (cleaned && !seenPaths.has(cleaned)) {
-      seenPaths.add(cleaned);
-      changedPaths.push(cleaned);
-    }
-  };
-
-  const tokens = numstat.stdout.split('\0');
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (!tok) continue;
-    const firstTab = tok.indexOf('\t');
-    const secondTab = firstTab >= 0 ? tok.indexOf('\t', firstTab + 1) : -1;
-    if (firstTab < 0 || secondTab < 0) continue;
-    const addRaw = tok.slice(0, firstTab);
-    const delRaw = tok.slice(firstTab + 1, secondTab);
-    const pathPart = tok.slice(secondTab + 1);
-    const lines = addRaw === '-' || delRaw === '-' ? 1 : (Number(addRaw) || 0) + (Number(delRaw) || 0);
-    if (pathPart === '') {
-      const oldPath = tokens[i + 1] ?? '';
-      const newPath = tokens[i + 2] ?? '';
-      i += 2;
-      addPath(oldPath);
-      addPath(newPath);
-      if (oldPath && newPath && isTestPath(oldPath) && isTestPath(newPath)) testDiffLines += lines;
-      else prodDiffLines += lines;
-    } else {
-      addPath(pathPart);
-      if (isTestPath(pathPart)) testDiffLines += lines;
-      else prodDiffLines += lines;
-    }
-  }
-
-  for (const rel of untracked.stdout.split('\0')) {
-    if (!rel) continue;
-    addPath(rel);
-    const full = path.join(topLevel, rel);
-    let lines = 0;
-    try {
-      const st = fs.lstatSync(full);
-      if (st.isSymbolicLink()) lines = 1;
-      else if (st.isFile()) lines = countFileLines(full, st.size);
-      else lines = SINGLE_PASS_TOTAL_LINE_LIMIT;
-    } catch {
-      lines = SINGLE_PASS_TOTAL_LINE_LIMIT;
-    }
-    if (isTestPath(rel)) testDiffLines += lines;
-    else prodDiffLines += lines;
-  }
-
-  return {
-    totalDiffLines: prodDiffLines + testDiffLines,
-    prodDiffLines,
-    testDiffLines,
-    changedPaths,
-  };
-}
 
 const AUTH_SECURITY_PATH =
   /(?:auth|token|session|secret|cred|crypt|cipher|jwt|oauth|rbac|acl|perm|role|guard|redact|sanitiz|sandbox|policy|exec|spawn|shell|cookie|csrf|cors|webhook|(?:^|[/._-])secur|secur(?:e|ed|es|ing|ity)|(?:(?:^|\/)Info\.plist|-Info\.plist|\.(?:entitlements|xcprivacy))$)/i;
@@ -1185,6 +1401,15 @@ const FRONTEND_DESIGN_PATH =
   /\.(?:css|scss|sass|less|html|jsx|tsx|vue|svelte)$|(?:^|\/)(?:components|pages|views|ui|styles)\//i;
 const PERFORMANCE_PATH =
   /(?:^|\/)(?:quer(?:y|ies)|cache|pool|worker|queue|batch|stream|database|repository|store|loader|search|perf)(?:[._/-]|$)/i;
+const APP_OR_FRONTEND_CODE_EXT =
+  /\.(?:html?|css|scss|sass|less|[cm]?[jt]sx?|vue|svelte|pyi?|rb|erb|rake|go|rs|java|kt|swift|dart|php|cs|exs?|c|cc|cpp|h|hpp|sql|graphql|proto|scala|lua|sh|bash|zsh|bat|cmd|ps1)$/i;
+const PR_TYPE_CI_INFRA_RE =
+  /^(?:\.github\/|\.circleci\/|\.buildkite\/)|(?:^|\/)(?:\.gitlab-ci\.yml|Jenkinsfile|Buildkite|Dockerfile(?:[._-][^/]*)?|(?:docker-)?compose(?:\.[^/]+)?\.ya?ml|Chart\.yaml)$|\.tf$|(?:^|\/)(?:helm|charts|k8s|kubernetes)\/.*\.ya?ml$/i;
+
+function isCiInfraPath(norm: string): boolean {
+  if (!norm || APP_OR_FRONTEND_CODE_EXT.test(norm) || SKILL_OR_PROMPT_PATH.test(norm)) return false;
+  return PR_TYPE_CI_INFRA_RE.test(norm);
+}
 const STATE_MACHINE_PATH =
   /(?:state[-_]?machine|fsm|reducer|transition|workflow|lifecycle|pipeline|status[-_]?enum)/i;
 const LOCKFILE_PATH =
@@ -1192,20 +1417,7 @@ const LOCKFILE_PATH =
 const MONEY_GATE_CONCURRENCY_PATH =
   /(?:^|\/|[-_.])(?:billing|payment|payments|invoice|invoices|charge|charges|refund|refunds|ledger|money|pricing|stripe|checkout|spend|budget|quota|(?:pre)?gate|gates|ship-(?:queue|merge|receipt|run|mechanical|policy|release)|review-(?:precision|verdict|depth|plan|risk|ledger)|ci-carry|tree-receipt|skill-contract|careful|(?:un)?freeze|consent|mutex|semaphore|rwlock|deadlock|concurren\w*|atomic|wal|transaction|transactions|occ)(?:[._/-]|$)|(?:^|\/|[-_])lock(?:s|ing|er)?(?:\.(?:[cm]?[jt]s|py|rb|go|rs|java|kt|swift|c|cc|cpp|h|hpp|sh)|$|[/_-](?!icon|svg|img|image|badge|glyph|ui))|(?:^|\/)(?:setup|install\.sh)$/i;
 
-const CHECKLIST_PATHS: Record<FocusedSpecialist, string> = {
-  security: 'review/specialists/security.md',
-  'data-migration': 'review/specialists/data-migration.md',
-  'api-contract': 'review/specialists/api-contract.md',
-  design: 'review/design-checklist.md',
-  performance: 'review/specialists/performance.md',
-  'state-machines': 'review/specialists/state-machines.md',
-  testing: 'review/specialists/testing.md',
-  maintainability: 'review/specialists/maintainability.md',
-  simplification: 'review/specialists/simplification.md',
-  'cross-cutting': 'review/specialists/cross-cutting.md',
-};
-
-function scopeTrue(scope: SpecialistSelectionInput['scope'], key: string): boolean {
+function scopeTrue(scope: RiskInput['scope'], key: string): boolean {
   const val = scope?.[key];
   return val === true || val === 'true';
 }
@@ -1213,7 +1425,7 @@ function scopeTrue(scope: SpecialistSelectionInput['scope'], key: string): boole
 const APPLE_SECURITY_CONFIG_PATH = /(?:(?:^|\/)Info\.plist|-Info\.plist|\.(?:plist|entitlements|xcprivacy))$/i;
 
 export function isDocOnlyPath(p: string): boolean {
-  const norm = p.replace(/^\.\//, '').replace(/\\/g, '/');
+  const norm = normalizeReviewPath(p);
   if (!norm || SKILL_OR_PROMPT_PATH.test(norm) || CODE_OR_FRONTEND_EXT.test(norm) || APPLE_SECURITY_CONFIG_PATH.test(norm)) return false;
   return DOC_EXTENSION_PATH.test(norm) || ROOT_DOC_BASENAME.test(norm) || (/^docs\//i.test(norm) && DOC_ASSET_EXT.test(norm));
 }
@@ -1287,9 +1499,9 @@ function resolveDiffLineSplit(
 }
 
 export function detectHighRiskTriggers(
-  input: Pick<SpecialistSelectionInput, 'changedPaths' | 'diffLines' | 'prodDiffLines' | 'testDiffLines' | 'scope' | 'deep'>,
+  input: Pick<RiskInput, 'changedPaths' | 'diffLines' | 'prodDiffLines' | 'testDiffLines' | 'scope' | 'deep'>,
 ): HighRiskSignals {
-  const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
+  const paths = input.changedPaths.map((p) => normalizeReviewPath(p)).filter(Boolean);
   const pureDocs = isPureDocsDiff(paths);
   const { totalDiffLines, prodDiffLines } = resolveDiffLineSplit(paths, input.diffLines, input.prodDiffLines, input.testDiffLines);
 
@@ -1300,7 +1512,7 @@ export function detectHighRiskTriggers(
   const hasPerf = !pureDocs && paths.some((p) => PERFORMANCE_PATH.test(p));
   const hasDirectStateMachine =
     scopeTrue(input.scope, 'SCOPE_STATE_MACHINE') ||
-    (!pureDocs && paths.some((p) => STATE_MACHINE_PATH.test(p)));
+    (!pureDocs && paths.some((p) => !isCiInfraPath(p) && STATE_MACHINE_PATH.test(p)));
   const hasMoneyGateConcurrency =
     !pureDocs && paths.some((p) => !LOCKFILE_PATH.test(p) && MONEY_GATE_CONCURRENCY_PATH.test(p));
   const hasIntrinsicHighRisk = hasAuth || hasMigrations || hasApi || hasPerf || hasDirectStateMachine || hasMoneyGateConcurrency;
@@ -1332,172 +1544,6 @@ export function detectHighRiskTriggers(
   };
 }
 
-export function selectDiffTriggeredSpecialists(
-  input: SpecialistSelectionInput,
-): SpecialistSelectionResult {
-  const paths = input.changedPaths.map((p) => p.replace(/^\.\//, '').replace(/\\/g, '/'));
-  const forced = new Set(
-    (input.forceSpecialists ?? [])
-      .map(normalizeForcedSpecialist)
-      .filter((s): s is FocusedSpecialist => s !== null),
-  );
-  const gatedSet = new Set(
-    (input.gatedOut ?? [])
-      .map(normalizeForcedSpecialist)
-      .filter((s): s is FocusedSpecialist => s !== null),
-  );
-  const all = Boolean(input.allSpecialists);
-  const deep = Boolean(input.deep || input.army);
-
-  const selected: SpecialistSelection[] = [];
-  const skipped: Array<{ name: FocusedSpecialist; reason: string }> = [];
-  const gated: FocusedSpecialist[] = [];
-
-  const { totalDiffLines, prodDiffLines, testDiffLines } = resolveDiffLineSplit(
-    paths,
-    input.diffLines,
-    input.prodDiffLines,
-    input.testDiffLines,
-  );
-  const smallDiff = totalDiffLines < 50;
-  const hasOverride = all || forced.size > 0 || deep || Boolean(input.hasVerifiedBlocker);
-  const risk = detectHighRiskTriggers({
-    changedPaths: paths,
-    diffLines: totalDiffLines,
-    prodDiffLines,
-    testDiffLines,
-    scope: input.scope,
-    deep: hasOverride,
-  });
-  const {
-    pureDocs,
-    isLargeDiff,
-    hasAuth,
-    hasLargeBackend,
-    hasMigrations,
-    hasApi,
-    hasFrontend,
-    hasPerf,
-    hasStateMachine,
-    highRiskTriggers,
-  } = risk;
-
-  const hasHighRisk = highRiskTriggers.length > 0;
-  const exceedsProdLimit = prodDiffLines >= SINGLE_PASS_LINE_LIMIT;
-  const exceedsTotalLimit = totalDiffLines >= SINGLE_PASS_TOTAL_LINE_LIMIT;
-  const smallLowRisk = paths.length > 0 && !exceedsProdLimit && !exceedsTotalLimit && !hasHighRisk && !hasOverride;
-  const leanDefault = !hasOverride;
-  const reviewMode: ReviewExecutionMode = leanDefault ? 'single-pass-inline' : 'multi-agent';
-  const edgeCaseAuditMode: EdgeCaseAuditMode = leanDefault ? 'inline' : 'subagent';
-
-  const rules: Array<{
-    name: FocusedSpecialist;
-    triggered: boolean;
-    reason: string;
-    advisoryOnly: boolean;
-    allowOnSmallDiff?: boolean;
-  }> = [
-    {
-      name: 'security',
-      triggered: !pureDocs && (hasAuth || hasLargeBackend),
-      reason: hasAuth ? 'auth/security paths touched' : 'SCOPE_BACKEND with >300 diff lines',
-      advisoryOnly: false,
-    },
-    { name: 'data-migration', triggered: !pureDocs && hasMigrations, reason: 'migration/schema paths touched', advisoryOnly: false },
-    { name: 'api-contract', triggered: !pureDocs && hasApi, reason: 'API/route/contract paths touched', advisoryOnly: false },
-    {
-      name: 'design',
-      triggered: !pureDocs && (exceedsProdLimit || exceedsTotalLimit || hasHighRisk || deep) && hasFrontend,
-      reason: 'UI/frontend paths touched',
-      advisoryOnly: false,
-    },
-    { name: 'performance', triggered: !pureDocs && !smallDiff && hasPerf, reason: 'query/cache/hot-path files touched', advisoryOnly: false },
-    { name: 'state-machines', triggered: !pureDocs && hasStateMachine, reason: 'state transition/workflow paths touched', advisoryOnly: false, allowOnSmallDiff: true },
-    {
-      name: 'testing',
-      triggered: !pureDocs && !smallDiff && (exceedsProdLimit || exceedsTotalLimit || hasHighRisk || deep) && paths.length > 0,
-      reason: exceedsProdLimit
-        ? 'non-test prod diff >= 100 lines'
-        : exceedsTotalLimit
-          ? 'total code diff >= 500 lines'
-          : deep
-            ? 'deep override on code diff >= 50 lines'
-            : 'high-risk code diff >= 50 lines',
-      advisoryOnly: false,
-    },
-    { name: 'maintainability', triggered: false, reason: 'opt-in advisory only (prevents blind fan-out)', advisoryOnly: true },
-    { name: 'simplification', triggered: !pureDocs && isLargeDiff, reason: 'code diff > 300 lines (advisory only)', advisoryOnly: true },
-    {
-      name: 'cross-cutting',
-      triggered: totalDiffLines > 200 || (!pureDocs && Boolean(input.hasVerifiedBlocker)),
-      reason: input.hasVerifiedBlocker ? 'verified blocker found' : 'large diff > 200 lines',
-      advisoryOnly: false,
-    },
-  ];
-
-  for (const rule of rules) {
-    const isForced = all || forced.has(rule.name);
-    if (!isForced && leanDefault) {
-      skipped.push({
-        name: rule.name,
-        reason: 'lean default (single-pass inline; pass --army for multi-agent)',
-      });
-      continue;
-    }
-    if (!isForced && smallDiff && !rule.allowOnSmallDiff) {
-      skipped.push({ name: rule.name, reason: 'small diff (' + String(totalDiffLines) + ' lines)' });
-      continue;
-    }
-    if (!isForced && !rule.triggered) {
-      skipped.push({ name: rule.name, reason: pureDocs ? 'docs-only diff' : 'domain not touched' });
-      continue;
-    }
-    if (!isForced && gatedSet.has(rule.name)) {
-      gated.push(rule.name);
-      continue;
-    }
-    selected.push({
-      name: rule.name,
-      checklistPath: CHECKLIST_PATHS[rule.name],
-      reason: isForced && !rule.triggered ? 'forced by flag' : rule.reason,
-      advisoryOnly: rule.advisoryOnly,
-    });
-  }
-
-  const names = selected.map((s) => s.name).join(', ') || 'none';
-  const skipPart = skipped.length ? ' Skipped: ' + skipped.map((s) => s.name).join(', ') + '.' : '';
-  const gatePart = gated.length ? ' Gated: ' + gated.join(', ') + '.' : '';
-  const dispatchLine = 'Dispatching ' + String(selected.length) + ' specialists: ' + names + '.' + skipPart + gatePart;
-  const multiReasons: string[] = [];
-  if (input.army) multiReasons.push('--army');
-  else if (input.deep) multiReasons.push('--deep');
-  if (all) multiReasons.push('--all-specialists');
-  if (forced.size > 0) multiReasons.push('--force');
-  if (input.hasVerifiedBlocker) multiReasons.push('verified blocker');
-  if (exceedsProdLimit) multiReasons.push('prod diff >= ' + String(SINGLE_PASS_LINE_LIMIT) + ' lines');
-  if (exceedsTotalLimit) multiReasons.push('total diff >= ' + String(SINGLE_PASS_TOTAL_LINE_LIMIT) + ' lines');
-  if (hasHighRisk) multiReasons.push('high-risk: ' + highRiskTriggers.join(', '));
-  const focusHints = highRiskTriggers.length ? highRiskTriggers.join(', ') : 'none';
-  const modeLine = leanDefault
-    ? 'REVIEW_MODE: single-pass-inline (lean default; pass --army for multi-agent; focus hints: ' + focusHints + ')'
-    : 'REVIEW_MODE: multi-agent (' + multiReasons.join('; ') + ')';
-
-  return {
-    selected,
-    skipped,
-    gated,
-    dispatchLine,
-    smallLowRisk,
-    reviewMode,
-    edgeCaseAuditMode,
-    highRiskTriggers,
-    modeLine,
-    prodDiffLines,
-    testDiffLines,
-    totalDiffLines,
-  };
-}
-
 export function formatCanonicalFinding(finding: CanonicalFinding): string {
   const primary = finding.anchors[0] ? formatAnchor(finding.anchors[0]) : finding.path;
   const secondary = finding.anchors
@@ -1505,7 +1551,7 @@ export function formatCanonicalFinding(finding: CanonicalFinding): string {
     .map((a) => formatAnchor(a))
     .join(', ');
   const anchorText = secondary ? primary + ' (also: ' + secondary + ')' : primary;
-  const tag = finding.blocking ? 'CRITICAL' : finding.severity === 'CRITICAL' ? 'NEEDS_EVIDENCE' : finding.advisory ? 'ADVISORY' : 'INFORMATIONAL';
+  const tag = finding.blocking ? 'CRITICAL' : finding.severity === 'CRITICAL' ? 'NEEDS_EVIDENCE' : finding.advisory ? 'ADVISORY' : finding.severity;
   const blockingFlag = finding.blocking ? 'yes' : 'no';
   const confirmed = finding.confirmedBy.length > 1 ? ', confirmed by: ' + finding.confirmedBy.join('+') : '';
   const noteLabel = tag === 'NEEDS_EVIDENCE' ? ', missing: ' : ', downgraded: ';

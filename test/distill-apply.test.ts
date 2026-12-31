@@ -6,7 +6,7 @@
  *     source-of-truth; gbrain is mirror when configured).
  *   - preference   → routed through gstack-question-preference with
  *                    source=plan-tune (user-origin gate cleared).
- *   - declared-nudge → atomic update to developer-profile.json declared dim,
+ *   - declared-nudge → routed through gstack-developer-profile --nudge-declared,
  *                     small=0.05, medium=0.10, large=0.15, clamped to [0,1].
  * Plus:
  *   - --list shows proposals with kind, confidence, rationale, quotes.
@@ -17,6 +17,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import * as fs from 'fs';
 import * as path from 'path';
+import { toMsysPath } from '../lib/bin-context';
 import * as os from 'os';
 import { runBashSync, runScriptSync } from '../lib/script-invocation';
 
@@ -33,6 +34,8 @@ beforeEach(() => {
   cwdSlug = 'apply-fixture';
   fixtureCwd = path.join(stateRoot, cwdSlug);
   fs.mkdirSync(fixtureCwd, { recursive: true });
+  fs.mkdirSync(path.join(stateRoot, 'slug-cache'), { recursive: true });
+  fs.writeFileSync(path.join(stateRoot, 'slug-cache', toMsysPath(fs.realpathSync(fixtureCwd)).replace(/\//g, '_')), `v2:${cwdSlug}`);
   fs.mkdirSync(path.join(stateRoot, 'projects', cwdSlug), { recursive: true });
   proposalFile = path.join(stateRoot, 'projects', cwdSlug, 'distillation-proposals.json');
 });
@@ -165,6 +168,18 @@ describe('memory-nugget apply', () => {
     expect(mem.nuggets.length).toBe(2);
     expect(mem.nuggets[0].nugget).toBe('pre-existing');
     expect(mem.nuggets[1].nugget).toBe('new nugget');
+  }, 30_000);
+
+  test('a memory file that cannot be read stays as it is and the proposal stays pending', () => {
+    const memPath = path.join(stateRoot, 'free-text-memory.json');
+    const body = '{"nuggets":[{"nugget":"kept"}';
+    fs.writeFileSync(memPath, body);
+    writeProposals([{ kind: 'memory-nugget', confidence: 0.9, nugget: 'new nugget', applies_to_signal_keys: [] }]);
+    const r = run(['--proposal', '0']);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('free-text-memory.json');
+    expect(fs.readFileSync(memPath, 'utf-8')).toBe(body);
+    expect(JSON.parse(fs.readFileSync(proposalFile, 'utf-8')).proposals[0].applied_at).toBeUndefined();
   }, 30_000);
 });
 
@@ -313,6 +328,49 @@ describe('declared-nudge apply', () => {
       fs.readFileSync(path.join(stateRoot, 'developer-profile.json'), 'utf-8'),
     );
     expect(profile.declared.scope_appetite).toBe(1);
+  }, 30_000);
+
+  const NUDGE = { kind: 'declared-nudge', confidence: 0.9, dimension: 'scope_appetite', direction: 'up', magnitude: 'small' };
+  const PROFILE = { declared: { scope_appetite: 0.5 }, sessions: [{ date: '2026-12-01', mode: 'builder' }] };
+
+  test('a nudge keeps everything else in the profile and releases the lock', () => {
+    const profilePath = path.join(stateRoot, 'developer-profile.json');
+    fs.writeFileSync(profilePath, JSON.stringify(PROFILE));
+    writeProposals([NUDGE]);
+    const r = run(['--proposal', '0']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('APPLIED: declared.scope_appetite 0.5 → 0.55');
+    expect(JSON.parse(fs.readFileSync(profilePath, 'utf-8'))).toMatchObject({ ...PROFILE, declared: { scope_appetite: 0.55 } });
+    expect(fs.existsSync(`${profilePath}.lock`)).toBe(false);
+  }, 30_000);
+
+  test('a profile that cannot be read stays as it is and the proposal stays pending', () => {
+    const profilePath = path.join(stateRoot, 'developer-profile.json');
+    const whole = JSON.stringify(PROFILE);
+    for (const body of [`<<<<<<< HEAD\n${whole}\n=======\n{}\n>>>>>>> origin/main\n`, whole.slice(0, 40), '', '[]', 'null']) {
+      fs.writeFileSync(profilePath, body);
+      writeProposals([NUDGE]);
+      const r = run(['--proposal', '0']);
+      expect(r.status).not.toBe(0);
+      expect(r.stdout).not.toContain('APPLIED');
+      expect(r.stderr).toContain('developer-profile.json');
+      expect(fs.readFileSync(profilePath, 'utf-8')).toBe(body);
+      expect(JSON.parse(fs.readFileSync(proposalFile, 'utf-8')).proposals[0].applied_at).toBeUndefined();
+    }
+    expect(fs.readdirSync(stateRoot).filter((f) => /\.tmp|\.lock/.test(f))).toEqual([]);
+  }, 60_000);
+
+  test('waits for the profile lock and writes nothing while another writer holds it', () => {
+    const profilePath = path.join(stateRoot, 'developer-profile.json');
+    const body = JSON.stringify(PROFILE);
+    fs.writeFileSync(profilePath, body);
+    fs.mkdirSync(`${profilePath}.lock`);
+    writeProposals([NUDGE]);
+    const r = run(['--proposal', '0'], { GSTACK_PROFILE_LOCK_TIMEOUT_MS: '100' });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('another writer held');
+    expect(fs.readFileSync(profilePath, 'utf-8')).toBe(body);
+    expect(JSON.parse(fs.readFileSync(proposalFile, 'utf-8')).proposals[0].applied_at).toBeUndefined();
   }, 30_000);
 });
 

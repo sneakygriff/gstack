@@ -12,7 +12,7 @@
 
 import { randomBytes } from 'crypto';
 import type { Page, Frame } from 'playwright';
-import { stripLoneSurrogates } from './sanitize';
+import { DEFAULT_TEXT_EXCLUDE_SELECTOR, extractCleanText } from './clean-text';
 
 // ─── Datamarking (Layer 1) ──────────────────────────────────────
 
@@ -163,26 +163,14 @@ export async function markHiddenElements(page: Page | Frame): Promise<string[]> 
   }, ARIA_INJECTION_PATTERNS.map(p => p.source));
 }
 
+const STRIPPED_TEXT_EXCLUDE_SELECTOR = `${DEFAULT_TEXT_EXCLUDE_SELECTOR}, [data-gstack-hidden]`;
+
 /**
  * Get clean text with hidden elements stripped (for `text` command).
- * Uses clone + remove approach: clones body, removes marked elements, returns innerText.
+ * Reads rendered live page text without mutating the DOM, excluding noise and marked hidden elements.
  */
 export async function getCleanTextWithStripping(page: Page | Frame): Promise<string> {
-  const raw = await page.evaluate(() => {
-    const body = document.body;
-    if (!body) return '';
-    const clone = body.cloneNode(true) as HTMLElement;
-    // Remove standard noise elements
-    clone.querySelectorAll('script, style, noscript, svg').forEach(el => el.remove());
-    // Remove hidden-marked elements
-    clone.querySelectorAll('[data-gstack-hidden]').forEach(el => el.remove());
-    return clone.innerText
-      .split('\n')
-      .map(line => line.trim())
-      .filter(line => line.length > 0)
-      .join('\n');
-  });
-  return stripLoneSurrogates(raw);
+  return extractCleanText(page, STRIPPED_TEXT_EXCLUDE_SELECTOR);
 }
 
 /**
@@ -204,7 +192,7 @@ const ENVELOPE_END = '═══ END UNTRUSTED WEB CONTENT ═══';
 
 /**
  * Defuse envelope sentinels that appear inside attacker-controlled page
- * content. Any raw BEGIN/END marker inside `content` gets a zero-width
+ * content. Any BEGIN/END marker inside `content`, in any case and spacing, gets a zero-width
  * space spliced through CONTENT so the marker still renders visibly but
  * no longer matches the envelope grep the LLM anchors on.
  *
@@ -215,10 +203,7 @@ const ENVELOPE_END = '═══ END UNTRUSTED WEB CONTENT ═══';
  * forge a fake "trusted" section in the LLM's view.
  */
 export function escapeEnvelopeSentinels(content: string): string {
-  const zwsp = '\u200B';
-  return content
-    .replace(/═══ BEGIN UNTRUSTED WEB CONTENT ═══/g, `═══ BEGIN UNTRUSTED WEB C${zwsp}ONTENT ═══`)
-    .replace(/═══ END UNTRUSTED WEB CONTENT ═══/g, `═══ END UNTRUSTED WEB C${zwsp}ONTENT ═══`);
+  return content.replace(/((?:BEGIN|END)\s+UNTRUSTED\s+WEB\s+C)(ONTENT)/gi, '$1\u200B$2');
 }
 
 /**

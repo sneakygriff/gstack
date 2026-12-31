@@ -2,7 +2,6 @@ import { test, expect } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runScenario } from './fixtures/autobuilder-unit/harness.mjs';
-import { generateAutobuilderSeatC, SEAT_C_SOURCES } from '../scripts/resolvers/autobuilder';
 import { usesLazySections } from '../scripts/resolvers/sections';
 const root = path.resolve(import.meta.dir, '..');
 const script = path.join(root, 'autobuilder-loop/autobuilder-unit.js');
@@ -26,22 +25,21 @@ test('measurement matches observed logical calls and prompt sizes, including fin
   expect(seats.every((c: any) => !c.prompt.includes('/plan-eng-review/SKILL.md'))).toBe(true);
 }, 30_000);
 
-test('review method extracts every canonical source block and retains canonical checklist obligation', () => {
-  const ctx = { skillName: 'autobuilder-loop', host: 'claude' } as any;
-  const result = generateAutobuilderSeatC(ctx);
-  for (const [file, start, end] of SEAT_C_SOURCES) {
-    const source = fs.readFileSync(path.join(root, file), 'utf8');
-    const block = source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start) + start.length)).trim();
-    // Calibration is expanded with /review context; all other canonical clauses stay verbatim.
-    for (const part of block.split('{{CONFIDENCE_CALIBRATION}}')) if (part.trim()) expect(result).toContain(part.trim());
-  }
-  expect(result).toContain('review/checklist.md');
-  expect(result).toContain('If any failure mode has no test AND no error handling AND would be silent');
-  expect(result).toContain('Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.');
-  expect(result).toContain('### Shared-code opportunities (core pass)\n\nRun this check on every diff');
-  expect(result).not.toContain('{{SECTION_INDEX');
-  const generated = fs.readFileSync(path.join(root, 'autobuilder-loop/sections/seat-c-review.md'), 'utf8');
-  expect(generated).not.toMatch(/\{\{[A-Z_]+/);
+test('Seat C keeps the full frozen method and the files it requires, all owned by this skill', () => {
+  const rubric = fs.readFileSync(path.join(root, 'autobuilder-loop/sections/seat-c-review.md'), 'utf8');
+  for (const text of [
+    '## Review Sections (after scope is agreed)', '### 1. Architecture review', '### 2. Code quality review', '### 3. Test review', '### 4. Performance review',
+    'If any failure mode has no test AND no error handling AND would be silent',
+    'Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.',
+    '## Confidence Calibration', '### Shared-code opportunities (core pass)\n\nRun this check on every diff',
+    'return REVIEW_INCOMPLETE, never clean',
+  ]) expect(rubric).toContain(text);
+  expect(rubric).not.toMatch(/\{\{[A-Z_]+/);
+  const required = [...rubric.matchAll(/~\/\.claude\/skills\/gstack\/(autobuilder-loop\/references\/[a-z-]+\.md)/g)].map(m => m[1]);
+  expect(new Set(required)).toEqual(new Set(['autobuilder-loop/references/review-checklist.md', 'autobuilder-loop/references/blocker-gate.md']));
+  for (const file of required) expect(fs.statSync(path.join(root, file)).size).toBeGreaterThan(5_000);
+  const checklist = fs.readFileSync(path.join(root, 'autobuilder-loop/references/review-checklist.md'), 'utf8');
+  for (const heading of ['### Pass 1 — CRITICAL', '### Pass 2 — INFORMATIONAL', '#### Gate Integrity']) expect(checklist).toContain(heading);
 });
 
 test('manual recipes are conditional on every host; entrypoint retains gate policy', () => {

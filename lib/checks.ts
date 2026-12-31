@@ -1,8 +1,8 @@
 /**
  * gstack-checks: the inner build-and-verify loop behind /build-check (GST-116).
  *
- * detect: the repo's non-test checks (a CLAUDE.md gstack:verify: line, else its
- * Health Stack section, else manifests). Read-only.
+ * detect: the repo's non-test checks (a CLAUDE.md gstack:verify: line, else a
+ * Health Stack section in CLAUDE.md/AGENTS.md/GEMINI.md, else manifests). Read-only.
  * run: those checks plus the tests pregate's own selector picks, run locally
  * under pregate's supervision. Tests come from lib/pregate only: there is no
  * second selector, so a /build-check selection is the pregate selection. It never
@@ -32,7 +32,7 @@ import { DEFAULT_CONFIG, PREGATE_CONFIG_PATH, type PregateConfig } from './prega
 import { DEFAULT_STALL_TIMEOUT_S, buildContext, defaultScratchRoot, defaultUserConfigPath, describeRefusal, touchedFiles, withFingerprint, wtreeRefusal, type ContextRefusal } from './pregate/context';
 import { createScratch, scratchRunId } from './pregate/run-scratch';
 import { selectLanes } from './pregate/lane-selection';
-import { lanesCheck } from './pregate/checks/lanes';
+import { isUnmanagedJsPackage, lanesCheck, readPackageJson } from './pregate/checks/lanes';
 import { classifyCommandEnvironment } from './pregate/environment';
 import { boundFailureLines, readFailureExcerpt, readRange, supervise } from './pregate/supervise';
 import type { CheckResult, PregateContext } from './pregate/types';
@@ -56,9 +56,9 @@ export { formatLocalRunner, makefileTargets, type LocalFallback, type LocalTestR
 /** body: the package.json script behind a '<pm> run x' command, shown by detect; trust hashes the whole scripts map. */
 export interface Check { name: string; command: string; source: string; body?: string }
 export type Verdict = 'PASS' | 'DEFERRED' | 'FAIL' | 'ZERO_RUN' | 'UNMAPPED' | 'TOO_BROAD' | 'ENV' | 'TIMEOUT' | 'INCOMPLETE';
-export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[] }
+export interface Outcome { name: string; verdict: Verdict; ms: number; detail: string; lines: string[]; log?: string; notCovered?: string[]; unsupported?: string[] }
 /** basis: the base commit and policy the selection was made against, so a moved base or changed policy is not READY. */
-export interface Ledger { tree: string; set: string; basis: string; at: string; results: Array<Pick<Outcome, 'name' | 'verdict'>>; notCovered: string[] }
+export interface Ledger { tree: string; set: string; basis: string; at: string; results: Array<Pick<Outcome, 'name' | 'verdict'>>; notCovered: string[]; unsupported?: string[] }
 
 export const TESTS = 'tests';
 export const MAX_LOCAL_TESTS = 300;
@@ -79,10 +79,23 @@ export function declaredVerify(claudeMd: string): string | null {
   return null;
 }
 
+/** Host instruction files searched for '## Health Stack', in precedence order (CLAUDE.md > AGENTS.md > GEMINI.md). */
+export const HEALTH_STACK_FILES = ['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'] as const;
+const HEALTH_STACK_HEADING = /^##\s+Health Stack\s*$/;
+
+/** First host instruction file containing a '## Health Stack' heading, in precedence order. */
+export function findHealthStackFile(root: string): { file: string; text: string } | null {
+  for (const file of HEALTH_STACK_FILES) {
+    const text = read(path.join(root, file));
+    if (text !== null && text.split(/\r?\n/).some(l => HEALTH_STACK_HEADING.test(l))) return { file, text };
+  }
+  return null;
+}
+
 /** The '## Health Stack' section (/health's own format): '- key: command' rows. 'test' and 'tests' are left to pregate unless keepTests (/health scores them); a repeated key gets -2, -3 so every check has its own name. */
-export function healthStack(claudeMd: string, keepTests = false): Check[] {
-  const lines = claudeMd.split('\n');
-  const start = lines.findIndex(l => /^##\s+Health Stack\s*$/.test(l));
+export function healthStack(claudeMd: string, keepTests = false, source = 'CLAUDE.md Health Stack'): Check[] {
+  const lines = claudeMd.split(/\r?\n/);
+  const start = lines.findIndex(l => HEALTH_STACK_HEADING.test(l));
   if (start < 0) return [];
   const checks: Check[] = [];
   const seen = new Map<string, number>();
@@ -97,7 +110,7 @@ export function healthStack(claudeMd: string, keepTests = false): Check[] {
     while (taken.has(name)) name = `${key}-${++n + 1}`;
     seen.set(key, n);
     taken.add(name);
-    checks.push({ name, command: m[2].replace(/`/g, ''), source: 'CLAUDE.md Health Stack' });
+    checks.push({ name, command: m[2].replace(/`/g, ''), source });
   }
   return checks;
 }
@@ -146,7 +159,7 @@ export function manifestChecks(root: string): Check[] {
   return checks.filter(c => (seen.has(c.name) ? false : (seen.add(c.name), true)));
 }
 
-/** Local test runner declared in CLAUDE.md Health Stack or repository manifests, without inventing commands. */
+/** Local test runner declared in a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md) or repository manifests, without inventing commands. */
 export function detectLocalTestRunner(root: string): LocalTestRunner | null {
   const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
   let scripts: Record<string, string> = {};
@@ -160,7 +173,8 @@ export function detectLocalTestRunner(root: string): LocalTestRunner | null {
     return script && typeof scripts[script] === 'string' ? { ...runner, body: scripts[script] } : runner;
   };
   if (!declaredVerify(claude)) {
-    const stackTests = healthStack(claude, true).filter(c => /^(?:test|tests)(?:-\d+)?$/.test(c.name));
+    const found = findHealthStackFile(root);
+    const stackTests = found ? healthStack(found.text, true, `${found.file} Health Stack`).filter(c => /^(?:test|tests)(?:-\d+)?$/.test(c.name)) : [];
     if (stackTests.length === 1) return withBody({ command: stackTests[0]!.command, source: stackTests[0]!.source, kind: 'manifest-script' });
     if (stackTests.length > 1) {
       const steps = stackTests.map(c => withBody({ command: c.command, source: c.source, kind: 'manifest-script' }));
@@ -189,11 +203,11 @@ export function detectLocalTestRunner(root: string): LocalTestRunner | null {
   return null;
 }
 
-/** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section, the manifests. */
+/** The non-test checks, in order of authority: a gstack:verify: declaration, a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md), the manifests. */
 export function detectChecks(root: string): Check[] {
-  const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
-  const declared = declaredVerify(claude);
-  const stack = healthStack(claude);
+  const declared = declaredVerify(read(path.join(root, 'CLAUDE.md')) ?? '');
+  const found = declared ? null : findHealthStackFile(root);
+  const stack = found ? healthStack(found.text, false, `${found.file} Health Stack`) : [];
   const checks = declared ? [{ name: 'verify', command: declared, source: 'CLAUDE.md gstack:verify:' }] : stack.length ? stack : manifestChecks(root);
   let scripts: Record<string, string> = {};
   try { scripts = JSON.parse(read(path.join(root, 'package.json')) ?? '{}').scripts ?? {}; } catch { /* no scripts */ }
@@ -207,17 +221,17 @@ export const HEALTH_DIMENSIONS = ['typecheck', 'lint', 'test', 'deadcode', 'shel
 export interface HealthDimensions { checks: Array<{ dimension: string; command: string; source: string }>; missing: Array<{ dimension: string; reason: string }> }
 
 /**
- * /health Step 1, in the directory /health runs from: a Health Stack section row for row (test rows kept; a section with no
+ * /health Step 1, in the directory /health runs from: a Health Stack section (CLAUDE.md > AGENTS.md > GEMINI.md) row for row (test rows kept; a section with no
  * rows still turns auto-detection off), else /health's own presence rules,
  * which may use a tool found on PATH (unlike /build-check's declared-only manifestChecks). Reads files and PATH; runs nothing.
  * test/health-detect-no-loss.test.ts holds these rules to the shell block they replaced.
  */
 export function healthDimensions(root: string, env: NodeJS.ProcessEnv = process.env): HealthDimensions {
-  const claude = read(path.join(root, 'CLAUDE.md')) ?? '';
-  const stack = healthStack(claude, true);
-  if (/^##\s+Health Stack\s*$/m.test(claude)) {
+  const stackFile = findHealthStackFile(root);
+  if (stackFile) {
+    const stack = healthStack(stackFile.text, true, `${stackFile.file} Health Stack`);
     const keys = new Set(stack.map(c => c.name.replace(/-\d+$/, '').replace(/^tests$/, 'test')));
-    return { checks: stack.map(c => ({ dimension: c.name, command: c.command, source: c.source })), missing: HEALTH_DIMENSIONS.filter(d => !keys.has(d)).map(dimension => ({ dimension, reason: stack.length ? 'not in the CLAUDE.md Health Stack section' : 'the CLAUDE.md Health Stack section has no "- key: command" rows' })) };
+    return { checks: stack.map(c => ({ dimension: c.name, command: c.command, source: c.source })), missing: HEALTH_DIMENSIONS.filter(d => !keys.has(d)).map(dimension => ({ dimension, reason: stack.length ? `not in the ${stackFile.file} Health Stack section` : `the ${stackFile.file} Health Stack section has no "- key: command" rows` })) };
   }
   const has = (file: string) => fs.existsSync(path.join(root, file));
   const which = (bin: string) => Bun.which(bin, { PATH: env.PATH ?? '' }) !== null;
@@ -274,16 +288,19 @@ export function commandSet(root: string, checks: readonly Check[], config: Pick<
 
 /** Every package.json script: a check or script can call any of them (npm run a && npm run b, yarn a, nested runs), so trust covers the whole map. */
 function packageScripts(root: string): Array<[string, string]> {
-  try { return Object.entries(JSON.parse(read(path.join(root, 'package.json')) ?? '{}').scripts ?? {}).map(([k, v]) => [k, String(v)] as [string, string]).sort(([a], [b]) => a.localeCompare(b)); } catch { return []; }
+  try {
+    const parsed = JSON.parse(read(path.join(root, 'package.json')) ?? '{}');
+    const scripts = parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.scripts && typeof parsed.scripts === 'object' && !Array.isArray(parsed.scripts) ? parsed.scripts : {};
+    return Object.entries(scripts).map(([k, v]) => [k, JSON.stringify(v)] as [string, string]).sort(([a], [b]) => a.localeCompare(b));
+  } catch { return []; }
 }
 
 /** With no declared runner pregate picks one from lockfiles, bunfig.toml and test dependencies, so those are what trust covers. */
 function detectedRunnerInputs(root: string): string[] {
-  let pkg: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } = {};
-  try { pkg = JSON.parse(read(path.join(root, 'package.json')) ?? '{}'); } catch { /* none */ }
-  const deps = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }).filter(d => /^(vitest|jest|mocha|ava|@playwright\/test)$/.test(d)).sort();
+  const pkg = readPackageJson(root, '');
+  const deps = Object.entries({ ...pkg?.dependencies, ...pkg?.devDependencies }).filter(([d, v]) => Boolean(v) && /^(vitest|jest|mocha|ava|@playwright\/test|ember-cli|ember-qunit|ember-mocha)$/.test(d)).map(([d]) => d).sort();
   const markers = ['bun.lock', 'bun.lockb', 'bunfig.toml', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json', 'npm-shrinkwrap.json'].filter(f => fs.existsSync(path.join(root, f)));
-  return ['detected', ...markers, ...deps];
+  return ['detected', ...markers, ...(isUnmanagedJsPackage(pkg) ? ['unmanaged-js'] : []), ...deps];
 }
 
 const realRoot = (root: string) => { try { return fs.realpathSync(root); } catch { return path.resolve(root); } };
@@ -341,31 +358,39 @@ export function readLedger(file: string): Ledger | null {
   try { return JSON.parse(text) as Ledger; } catch { return null; }
 }
 
-/** A pregate lanes result as a /build-check verdict. Only a pass (or a pass whose platform/deferred tiers are disclosed) is green; deferred-only runs record DEFERRED rather than PASS. */
-export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' | 'notCovered'> {
+/** A pregate lanes result as a /build-check verdict. Only a pass (or a pass whose platform/deferred tiers are disclosed) is green; deferred-only runs record DEFERRED, and all-unsupported runs record INCOMPLETE. */
+export function testVerdict(r: CheckResult): Pick<Outcome, 'verdict' | 'detail' | 'notCovered' | 'unsupported'> {
   const detail = r.detail ?? '';
-  const notCovered = [...new Set([
+  const unsupported = [...new Set(r.unsupported ?? [])].sort();
+  const ciNotCovered = [...new Set([
     ...(r.remote ?? []).filter(o => !o.receipt).map(o => o.lane),
     ...(r.deferred ?? []),
   ])].sort();
-  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)` };
+  const notCovered = [...new Set([...ciNotCovered, ...unsupported])].sort();
+  const unsup = unsupported.length ? { unsupported } : {};
   if (r.cause === 'environment' || r.code === 'PREGATE_ENVIRONMENT') return { verdict: 'ENV', detail };
   if (r.code === 'PREGATE_STALLED' || (r.status === 'incomplete' && /timed out|timeout/i.test(detail))) return { verdict: 'TIMEOUT', detail };
   if (/^ZERO-RUN/.test(detail)) return { verdict: 'ZERO_RUN', detail };
-  if (r.status === 'fail') return { verdict: 'FAIL', detail, ...(notCovered.length ? { notCovered } : {}) };
+  if (r.status !== 'fail' && r.unsupportedOnly && unsupported.length) {
+    const hasFiles = unsupported.every(f => detail.includes(f));
+    const unsupDetail = hasFiles ? detail : `${detail ? `${detail}; ` : ''}${unsupported.length} selected file(s) the declared runner cannot run (not run, not covered): ${unsupported.join(' ')}`;
+    return { verdict: 'INCOMPLETE', detail: unsupDetail, notCovered, unsupported };
+  }
+  if (r.code === 'PREGATE_NO_LANE' || r.code === 'PREGATE_NO_POLICY') return { verdict: 'UNMAPPED', detail: `${detail} (no test covers a touched file: add one that does)`, ...(notCovered.length ? { notCovered } : {}), ...unsup };
+  if (r.status === 'fail') return { verdict: 'FAIL', detail, ...(notCovered.length ? { notCovered } : {}), ...unsup };
   if (r.status === 'pass' || (r.status === 'requires-remote' && !r.code)) {
-    if (r.deferredOnly && notCovered.length) {
-      const hasTiers = detail.includes('not run here') && notCovered.every(t => detail.includes(t));
-      const deferredDetail = hasTiers ? detail : `${detail ? `${detail}; ` : ''}not run here (CI tier: ${notCovered.join(', ')})`;
+    if (r.deferredOnly && ciNotCovered.length) {
+      const hasTiers = detail.includes('not run here') && ciNotCovered.every(t => detail.includes(t));
+      const deferredDetail = hasTiers ? detail : `${detail ? `${detail}; ` : ''}not run here (CI tier: ${ciNotCovered.join(', ')})`;
       return { verdict: 'DEFERRED', detail: deferredDetail, notCovered };
     }
-    return { verdict: 'PASS', detail, notCovered };
+    return { verdict: 'PASS', detail, notCovered, ...unsup };
   }
-  return { verdict: 'INCOMPLETE', detail };
+  return { verdict: 'INCOMPLETE', detail, ...(notCovered.length ? { notCovered } : {}), ...unsup };
 }
 
 /** Version of the ledger verdict rules, kept separate from commandSet trust so upgrading verdict semantics invalidates stale ledgers without re-asking command consent. */
-export const VERDICT_BASIS_VERSION = 2;
+export const VERDICT_BASIS_VERSION = 3;
 /** deadline (epoch ms) bounds the whole run: each check gets the time left, and one that cannot start before it is a TIMEOUT. */
 export interface RunOptions { root: string; only?: string[]; timeoutMs: number; deadline?: number; maxFailLines?: number; env?: NodeJS.ProcessEnv }
 export interface Loaded { ctx: PregateContext; checks: Check[]; set: string; localFallback?: LocalFallback }
@@ -628,7 +653,7 @@ function extractLanesContext(lines: string[] | undefined, maxLines = Infinity): 
 async function runTests(ctx: PregateContext, maxFailLines: number): Promise<Outcome> {
   const started = Date.now();
   const sel = selectLanes(ctx);
-  if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
+  if (sel.localTests.length > MAX_LOCAL_TESTS) return { name: TESTS, verdict: 'TOO_BROAD', ms: Date.now() - started, detail: `pregate selected ${sel.localTests.length} test files (over ${MAX_LOCAL_TESTS}) and ran none of them; run the jobs CI runs on a pull request that can run here`, lines: [] };
   const r = await withFingerprint(ctx, 'lanes', 'tests', () => lanesCheck.run(ctx));
   const v = testVerdict(r);
   const hasRawLog = v.verdict !== 'PASS' && Boolean(r.log && r.logRange);
@@ -654,7 +679,7 @@ async function runTestsForLoaded(l: Loaded, dir: string, timeoutMs: number, maxF
     };
   }
   if (plan.mode === 'too-broad') {
-    return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${plan.count} test files (over ${MAX_LOCAL_TESTS}); too broad for the inner loop, so /ship's pregate runs them`, lines: [] };
+    return { name: TESTS, verdict: 'TOO_BROAD', ms: 0, detail: `pregate selected ${plan.count} test files (over ${MAX_LOCAL_TESTS}) and ran none of them; run the jobs CI runs on a pull request that can run here`, lines: [] };
   }
   if (plan.mode === 'pregate-only') {
     const pregateCtx = plan.otherTouched ? { ...scopedCtx, touched: plan.otherTouched } : scopedCtx;
@@ -697,27 +722,32 @@ export async function runChecks(l: Loaded, o: RunOptions): Promise<{ outcomes: O
   const same = !!prior && prior.tree === l.ctx.wtree && prior.set === l.set && prior.basis === basis;
   const keep = same ? prior!.results.filter(p => !final.some(f => f.name === p.name)) : [];
   const tests = final.find(f => f.name === TESTS);
-  const ledger: Ledger = { tree: l.ctx.wtree, set: l.set, basis, at: new Date().toISOString(), results: [...keep, ...final.map(f => ({ name: f.name, verdict: f.verdict }))], notCovered: tests ? tests.notCovered ?? [] : same ? prior!.notCovered : [] };
+  const unsupported = tests ? tests.unsupported ?? [] : same ? prior!.unsupported ?? [] : [];
+  const ledger: Ledger = { tree: l.ctx.wtree, set: l.set, basis, at: new Date().toISOString(), results: [...keep, ...final.map(f => ({ name: f.name, verdict: f.verdict }))], notCovered: tests ? tests.notCovered ?? [] : same ? prior!.notCovered : [], ...(unsupported.length ? { unsupported } : {}) };
   const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, JSON.stringify(ledger, null, 2) + '\n', { mode: 0o600 });
   fs.renameSync(tmp, file);
   return { outcomes: final, ledger };
 }
 
-/** The quick pass's last line: FAIL on a red, PASS when something passed and nothing is red, else skipped. Deferred tiers are always disclosed as not run here. */
+/** The quick pass's last line: FAIL on a red, PASS when something passed and nothing is red, else skipped. Deferred tiers and unsupported files are always disclosed as not run here. */
 export function quickLine(outcomes: readonly Outcome[]): { line: string; red: Outcome[] } {
   const red = outcomes.filter(o => o.verdict === 'FAIL' || o.verdict === 'ZERO_RUN' || o.verdict === 'INCOMPLETE' || o.verdict === 'TIMEOUT');
   const passed = outcomes.filter(o => o.verdict === 'PASS');
   const notRun = outcomes.filter(o => o.verdict !== 'PASS' && !red.includes(o)).map(o => (
     o.verdict === 'DEFERRED' && o.notCovered?.length ? `${o.name} DEFERRED (not run here: ${o.notCovered.join(', ')})` : `${o.name} ${o.verdict}`
   ));
-  const deferredOnPassed = [...new Set(passed.flatMap(o => o.notCovered ?? []))].sort();
+  const unsupportedOnPassed = [...new Set(passed.flatMap(o => o.unsupported ?? []))].sort();
+  const unsupSet = new Set(unsupportedOnPassed);
+  const deferredOnPassed = [...new Set(passed.flatMap(o => (o.notCovered ?? []).filter(x => !unsupSet.has(x))))].sort();
   const secs = (outcomes.reduce((sum, o) => sum + o.ms, 0) / 1000).toFixed(1);
-  if (red.length) return { red, line: `VERIFY FAIL: ${red.map(o => `${o.name} ${o.verdict === 'FAIL' ? o.detail : o.verdict}`).join(', ')}${red[0].log ? `; log ${red[0].log}` : ''}` };
+  const redLabel = (o: Outcome) => o.verdict === 'FAIL' ? o.detail : o.verdict === 'INCOMPLETE' && o.unsupported?.length ? `INCOMPLETE (unsupported by declared runner: ${o.unsupported.join(', ')})` : o.verdict;
+  if (red.length) return { red, line: `VERIFY FAIL: ${red.map(o => `${o.name} ${redLabel(o)}`).join(', ')}${red[0].log ? `; log ${red[0].log}` : ''}` };
   if (!passed.length) return { red, line: `VERIFY skipped: nothing ran to a result (${notRun.join(', ') || 'no checks'})` };
   const notes = [
     ...(notRun.length ? [`not run: ${notRun.join(', ')}`] : []),
     ...(deferredOnPassed.length ? [`not run here: ${deferredOnPassed.join(', ')}`] : []),
+    ...(unsupportedOnPassed.length ? [`not run here (unsupported by declared runner): ${unsupportedOnPassed.join(', ')}`] : []),
   ];
   return { red, line: `VERIFY PASS: ${passed.map(o => o.name).join(', ')} in ${secs}s${notes.length ? ` (${notes.join('; ')})` : ''}` };
 }
@@ -746,15 +776,17 @@ export function status(l: Loaded, ledger: Ledger | null): { ready: boolean; line
   if (ledger.basis !== basisOf(l.ctx)) return notReady(`the base, pregate policy, or verdict rules changed since the last run (now ${l.ctx.configLabel}); run gstack-checks run`);
   const needed = [...l.checks.map(c => c.name), TESTS];
   const gaps = needed.map(n => [n, ledger.results.filter(r => r.name === n).map(r => r.verdict).find(v => v !== 'PASS') ?? (ledger.results.some(r => r.name === n) ? 'PASS' : 'not run')] as const).filter(([, v]) => v !== 'PASS');
-  const deferredOnly = !l.localFallback && gaps.length === 1 && gaps[0]![0] === TESTS && gaps[0]![1] === 'DEFERRED' && ledger.notCovered.length > 0;
+  const unsupported = ledger.unsupported ?? [];
+  const unsupNote = unsupported.length ? ` (not run here; unsupported by declared runner, not owned by CI: ${unsupported.join(', ')})` : '';
+  const deferredOnly = !l.localFallback && !unsupported.length && gaps.length === 1 && gaps[0]![0] === TESTS && gaps[0]![1] === 'DEFERRED' && ledger.notCovered.length > 0;
   if (deferredOnly) {
     const passedChecks = l.checks.map(c => c.name);
     const ci = deferredCiLanes(l, ledger.notCovered);
     return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${passedChecks.join(',') || 'none'} tests=DEFERRED not_covered=${ledger.notCovered.join(',')} (not run here; cleared by CI: ${ci})` };
   }
-  if (gaps.length) return notReady(gaps.map(([n, v]) => `${n}=${v}`).join(' '));
+  if (gaps.length) return notReady(`${gaps.map(([n, v]) => `${n}=${v}`).join(' ')}${unsupNote}`);
   if (l.localFallback) {
     return { ready: true, line: `READY_LOCAL tree=${tree} checks=${needed.join(',')} policy=${l.ctx.configLabel} not_covered=remote-base-policy` };
   }
-  return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}` };
+  return { ready: true, line: `READY_FOR_SHIP tree=${tree} checks=${needed.join(',')} not_covered=${ledger.notCovered.join(',') || 'none'}${unsupNote}` };
 }

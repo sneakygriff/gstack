@@ -23,7 +23,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseWorkflow } from '../lib/pregate/workflows';
-import { collectFreeTestFiles, curateWindowsSafe } from '../scripts/test-free-shards';
+import { collectFreeTestFiles, curateWindowsSafe, parseCliOptions, TREE_MUTATING } from '../scripts/test-free-shards';
+import { trustedRunner } from './helpers/trusted-runner';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const read = (rel: string) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -116,7 +117,7 @@ const PR_3758 = ['CHANGELOG.md', 'VERSION', 'agents-digest/gstack-AGENTS.md', 'c
 const PR_3829 = ['CHANGELOG.md', 'VERSION', 'agents-digest/gstack-AGENTS.md', 'docs/review-policy.md', 'lib/review-collect.ts', 'lib/review-depth.ts',
   'lib/review-risk.ts', 'lib/review-targeted.ts', 'package.json', 'test/fixtures/review-risk/gbrain-evals-289.json', 'test/helpers/free-fixtures-data.ts',
   'test/review-packets-removed.test.ts', 'test/review-risk-linear.test.ts', 'test/review-risk-routing.test.ts'];
-const LINE_3829 = "        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });";
+const LINE_3829 = "        const r = spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', path.join(dir, 'print.ts')], { encoding: 'utf8', timeout: 30_000 });";
 
 /** Every file of a pull request with a neutral one-line edit, package.json as a version bump, plus the given lines. */
 function prRepo(files: string[], lines: Record<string, string> = {}) {
@@ -130,18 +131,18 @@ function prRepo(files: string[], lines: Record<string, string> = {}) {
 }
 
 describe('windows-smoke stays on every pull request', () => {
-  test('no paths filter, one test job beside the Trunk observer, which always runs and skips its steps only when docs-scope said docs-only (R81)', () => {
+  test('no paths filter, one windows-smoke job (docs-scope folded in-job), which always runs and skips smoke steps only when docs-scope said docs-only (R81)', () => {
     expect(smoke.on.pull_request).toEqual({ branches: ['main'] });
     expect(smoke.on.push).toEqual({ branches: ['main'] });
-    expect(Object.keys(smoke.jobs)).toEqual(['trunk-dynamic-ci', 'docs-scope', 'windows-smoke']);
-    expect(smoke.jobs['windows-smoke'].if).toBe('${{ !cancelled() }}');
-    expect(smoke.jobs['windows-smoke'].needs).toBe('docs-scope');
+    expect(Object.keys(smoke.jobs)).toEqual(['windows-smoke']);
+    expect(smoke.jobs['windows-smoke'].needs).toBeUndefined();
+    expect(smoke.jobs['windows-smoke'].steps.some((st: any) => st.uses === './.github/actions/docs-scope')).toBe(true);
   });
 
   test('no Windows job that can skip is a required check, and the scoped aggregate always reports', () => {
     const required = JSON.parse(read('.gstack/ship-policy.json')).changelog_fragments.required_checks as string[];
     expect(required).toContain('windows-smoke');
-    for (const name of ['windows-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-shard', 'Windows Setup E2E']) expect(required).not.toContain(name);
+    for (const name of ['windows-scope', 'windows-setup-scope', 'windows-setup', 'held-install-journey', 'windows-scoped-shard', 'Windows Setup E2E']) expect(required).not.toContain(name);
     expect(scoped.jobs['windows-scoped-tests'].if).toBe('always()');
   });
 });
@@ -157,9 +158,10 @@ describe('Windows Setup E2E runs by install path', () => {
     expect(new Set(paths).size).toBe(paths.length);
     for (const p of paths.filter(p => !p.includes('*'))) expect([p, fs.existsSync(path.join(ROOT, p))]).toEqual([p, true]);
     const scope = setupE2e.jobs['windows-scope'];
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope.name).toBe('windows-setup-scope');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
-    const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope' && name !== 'trunk-dynamic-ci');
+    const windowsJobs = Object.keys(setupE2e.jobs).filter(name => name !== 'windows-scope');
     expect(windowsJobs).toEqual(['windows-setup', 'windows-setup-recovery', 'held-install-journey', 'held-install-trial', 'held-install-later-release']);
     for (const name of windowsJobs) {
       expect([name, setupE2e.jobs[name]['runs-on'], setupE2e.jobs[name].needs, setupE2e.jobs[name].if])
@@ -203,11 +205,11 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(scoped.on.pull_request).toEqual({ branches: ['main'] });
     expect(scoped.on.workflow_dispatch.inputs.files).toMatchObject({ type: 'string', required: true });
     expect(scoped.permissions).toEqual({ contents: 'read' });
-    expect(scopedText.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi)).toEqual(['secrets.TRUNK_API_TOKEN']);
+    expect(scopedText.match(/secrets\s*(?:\.|\[)\s*['"]?[A-Za-z0-9_-]*|toJSON\(\s*secrets\b/gi)).toBeNull();
     expect(scopedText).not.toContain('pull_request_target');
     expect(scoped.concurrency.group).toBe('windows-scoped-tests-${{ github.event.pull_request.number || github.run_id }}');
     const scope = scoped.jobs['windows-scope'];
-    expect(scope['runs-on']).toBe('ubuntu-24.04');
+    expect(scope['runs-on']).toBe(trustedRunner());
     expect(scope.steps[0].with).toEqual({ 'fetch-depth': 2, 'persist-credentials': false });
     const shard = scoped.jobs['windows-scoped-shard'];
     expect(shard['runs-on']).toBe('windows-latest');
@@ -215,8 +217,19 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(shard.steps[0].with).toEqual({ 'persist-credentials': false });
     const run = shard.steps.find((s: any) => s.name === 'Run the scoped Windows-safe test files');
     expect(run.env.FILES).toBe('${{ inputs.files || needs.windows-scope.outputs.files }}');
+    expect(run.env.GSTACK_FREE_JOBS).toBe('1');
     expect(run.env.GSTACK_FREE_RETRY_FLAKY).toBe('1');
-    expect(run.run).toContain('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt"');
+    const cmdLine = run.run.split('\n').find((line: string) => line.includes('scripts/test-free-shards.ts'));
+    expect(cmdLine).toBe('bun run scripts/test-free-shards.ts --files-from "$RUNNER_TEMP/windows-scoped-files.txt" --wall-timeout 1500');
+    const cliArgs = cmdLine.trim().split(/\s+/).slice(3).map((token: string) => token.replace(/^"|"$/g, ''));
+    const parsed = parseCliOptions(cliArgs);
+    expect(parsed.filesFrom).toBe('$RUNNER_TEMP/windows-scoped-files.txt');
+    expect(parsed.wallTimeoutExplicit).toBe(true);
+    expect(parsed.wallTimeoutMs).toBe(1_500_000);
+    const { safe } = curateWindowsSafe(collectFreeTestFiles(ROOT), ROOT);
+    const exclusivePhases = safe.some(file => file in TREE_MUTATING) ? 1 : 0;
+    expect(exclusivePhases).toBe(0);
+    expect((2 + exclusivePhases) * parsed.wallTimeoutMs).toBeLessThanOrEqual((shard['timeout-minutes'] - 5) * 60_000);
     expect(scoped.jobs['windows-scoped-tests'].needs).toEqual(['windows-scope', 'windows-scoped-shard']);
   });
 
@@ -225,10 +238,9 @@ describe('the path-scoped Windows shard on pull requests', () => {
     expect(lanes.map(l => [l.job, l.manual])).toEqual([['windows-scoped-shard', true]]);
   });
 
-  test("#3758's and #3829's failing test files are in the curated Windows-safe subset", () => {
+  test("#3758's failing test file is in the curated Windows-safe subset", () => {
     const { safe } = curateWindowsSafe(collectFreeTestFiles(ROOT), ROOT);
     expect(safe).toContain('test/hook-scripts.test.ts');
-    expect(safe).toContain('test/review-risk-linear.test.ts');
   });
 
   const CAN_SELECT = CAN_RUN && !!Bun.which('jq');

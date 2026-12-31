@@ -6,7 +6,6 @@ import type { BrowserManager } from './browser-manager';
 import { handleSnapshot } from './snapshot';
 import { getCleanText } from './read-commands';
 import { READ_COMMANDS, WRITE_COMMANDS, META_COMMANDS, PAGE_CONTENT_COMMANDS, wrapUntrustedContent, canonicalizeCommand } from './commands';
-import { handleDomainSkillCommand } from './domain-skill-commands';
 import { handleSkillCommand } from './browser-skill-commands';
 import { validateNavigationUrl } from './url-validation';
 import { checkScope, type TokenInfo } from './token-registry';
@@ -17,6 +16,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { writeSecureFile, mkdirSecure } from './file-permissions';
 import { TEMP_DIR } from './platform';
+import { limitedClient, mayUse } from './agent-sites';
+import { untilStopped } from './site-guard';
 import { reassertDevice, refuseWhileDevice, screenshotTab } from './device-emulation';
 import { resolveConfig } from './config';
 import { filterSessionCookies } from './session-persist';
@@ -335,8 +336,10 @@ export async function handleMetaCommand(
   switch (command) {
     // ─── Tabs ──────────────────────────────────────────
     case 'tabs': {
-      const tabs = await bm.getTabListWithTitles();
-      return tabs.map(t =>
+      const limited = limitedClient();
+      const tabs = (await bm.getTabListWithTitles())
+        .filter(t => !limited || bm.checkTabAccess(t.id, limited.clientId, { ownOnly: limited.tabPolicy === 'own-only' }));
+      return tabs.map(t => !t.sites?.every(site => mayUse(limited, site)) && limited ? `${t.active ? '→ ' : '  '}[${t.id}] (outside your allowed sites)` :
         `${t.active ? '→ ' : '  '}[${t.id}] ${t.busy ? '(not responding)' : t.title || '(untitled)'} — ${t.url}${t.owner ? ` (${t.owner})` : ''}`
       ).join('\n');
     }
@@ -762,11 +765,11 @@ export async function handleMetaCommand(
 
       const page = bm.getPage();
       const normalizedUrl1 = await validateNavigationUrl(url1);
-      await page.goto(normalizedUrl1, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      await untilStopped(page, page.goto(normalizedUrl1, { waitUntil: 'domcontentloaded', timeout: 15000 }));
       const text1 = await getCleanText(page);
 
       const normalizedUrl2 = await validateNavigationUrl(url2);
-      await page.goto(normalizedUrl2, { waitUntil: 'domcontentloaded', timeout: 15000 });
+      await untilStopped(page, page.goto(normalizedUrl2, { waitUntil: 'domcontentloaded', timeout: 15000 }));
       const text2 = await getCleanText(page);
 
       const changes = Diff.diffLines(text1, text2);
@@ -829,9 +832,11 @@ export async function handleMetaCommand(
       if (bm.getConnectionMode() !== 'headed') {
         return 'Not in headed mode — nothing to disconnect.';
       }
-      // Signal that we want a restart in headless mode
+      // Signal that we want a restart in headless mode.
+      // Return the acknowledgement before shutting down so the HTTP 200
+      // response flushes to the CLI instead of resetting the connection (#5422).
       console.log('[browse] Disconnecting headed browser. Restarting in headless mode.');
-      await shutdown();
+      setTimeout(() => { void shutdown(); }, 25).unref?.();
       return 'Disconnected. Server will restart in headless mode on next command.';
     }
 
@@ -1185,10 +1190,6 @@ export async function handleMetaCommand(
       });
 
       return JSON.stringify(data, null, 2);
-    }
-
-    case 'domain-skill': {
-      return await handleDomainSkillCommand(args, bm);
     }
 
     case 'skill': {

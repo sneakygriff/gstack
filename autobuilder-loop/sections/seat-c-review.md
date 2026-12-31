@@ -2,11 +2,12 @@
 <!-- Regenerate: bun run gen:skill-docs -->
 # Seat C: engineering and code review methods
 
-This is a findings-only reference generated from the canonical review sources below.
-Read this entire file AND `~/.claude/skills/gstack/review/checklist.md` before reviewing.
+This is a findings-only reference. It is this fork's own frozen copy of the /plan-eng-review and /review
+methods as of upstream v1.110.3.0; each block names where it came from. Upstream has since cut both skills
+down, and a milestone gate keeps the stricter method.
+Read this entire file AND `~/.claude/skills/gstack/autobuilder-loop/references/review-checklist.md` before reviewing.
 If either is missing or unreadable, return REVIEW_INCOMPLETE, never clean.
-Relative `references/` and `sections/` paths in the /review text resolve under
-`~/.claude/skills/gstack/review/`; its shared-code core pass is extracted below.
+The shared-code core pass is at the end of this file.
 Review the parent-specified immutable range and every acceptance clause. Remain read-only.
 Apply all four engineering dimensions, failure modes, CRITICAL then INFORMATIONAL checklist
 passes, suppressions and confidence rules. Follow the parent's P1/P2 and completion-marker format.
@@ -403,7 +404,7 @@ If any failure mode has no test AND no error handling AND would be silent, flag 
 
 <!-- Canonical source: review/SKILL.md.tmpl | ## Step 2: Read the checklist -->
 ## Step 2: Read the checklist
-Read `~/.claude/skills/gstack/review/checklist.md` (else INCOMPLETE);`references/blocker-gate.md`, `references/secondary-flows.md`
+Read `~/.claude/skills/gstack/autobuilder-loop/references/review-checklist.md` (else INCOMPLETE); `~/.claude/skills/gstack/autobuilder-loop/references/blocker-gate.md`
 
 <!-- Canonical source: review/sections/full-workflow.md.tmpl | Apply both checklist passes in order -->
 Apply both checklist passes in order and classify symmetrically across Pass 1 and Pass 2. Respect suppressions.
@@ -435,7 +436,7 @@ Without Aside `READY`, use WebSearch if available; with neither, disclose the ga
 and use existing knowledge. Research runs alongside specialist dispatch.
 
 ### Shared-code opportunities (core pass)
-Evaluate duplicated helpers and advisory reuse rules in `sections/shared-code-reuse.md`.
+Evaluate duplicated helpers with the shared-code core pass at the end of this file.
 
 Use CRITICAL/INFORMATIONAL labels in the finding format.
 Step 5.8 combines these finding lines with the checklist's action groups.
@@ -533,7 +534,7 @@ The core pass owns optional extraction advice. Zero proposals is valid; prefer a
 
 ```bash
 GSTACK_SHARED_LIB=~/.claude/skills/gstack/lib/review-evidence.ts
-bun --no-env-file --config=/dev/null -e 'const { sharedLibsFingerprint } = await import(process.argv[1]); const value = sharedLibsFingerprint(JSON.parse(await Bun.stdin.text())); if (!value) process.exit(1); console.log(value);' "$GSTACK_SHARED_LIB" <<'GSTACK_SHARED_LIBS_JSON'
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null -e 'const { sharedLibsFingerprint } = await import(process.argv[1]); const value = sharedLibsFingerprint(JSON.parse(await Bun.stdin.text())); if (!value) process.exit(1); console.log(value);' "$GSTACK_SHARED_LIB" <<'GSTACK_SHARED_LIBS_JSON'
 {"evidence_paths":["src/caller-a.ts","src/caller-b.ts"],"helper_target":{"path":"src/shared.ts","symbol":"sharedHelper"}}
 GSTACK_SHARED_LIBS_JSON
 ```

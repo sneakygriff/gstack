@@ -1148,7 +1148,7 @@ describe('gstack-port plan --verify', () => {
     expect(runPort(all.repo, all.state, VERIFY_ARGS).status).toBe(1);
     const tcDir = makeTempDir();
     const tcStub = path.join(tcDir, 'tsc');
-    fs.writeFileSync(tcStub, '#!/usr/bin/env -S bun --no-env-file --config=/dev/null\n' + CHECKER);
+    fs.writeFileSync(tcStub, '#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null\n' + CHECKER);
     fs.chmodSync(tcStub, 0o755);
     const scoped = verifyRepo({ trunkExtra: broken, commands: { verify_scope: 'port_paths', verify_cmd: { argv: [tcStub] } } });
     const ok = runPort(scoped.repo, scoped.state, VERIFY_ARGS);
@@ -1284,11 +1284,13 @@ describe('gstack-port plan --verify', () => {
   });
 
   test('verify_scope port_paths fails closed on runtime crashes in node_modules or scripts/, signal exits, and warning-only output', () => {
+    const noCoreDumpOnLinux =
+      'if (process.platform === "linux") { try { const { dlopen, FFIType } = require("bun:ffi"); dlopen("libc.so.6", { prctl: { args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64], returns: FFIType.i32 } }).symbols.prctl(4, 0, 0, 0, 0); } catch {} } ';
     const crashCases = [
       { name: 'node_modules stack frame', script: "console.error('TypeError: boom'); console.error('    at node_modules/tool/index.js:12:3'); process.exit(1);", file: 'node_modules/tool/index.js', expectText: 'TypeError: boom' },
       { name: 'scripts stack frame', script: "console.error('ReferenceError: bad'); console.error('    at scripts/verify.ts:5:1'); process.exit(1);", file: 'scripts/verify.ts', expectText: 'ReferenceError: bad' },
       { name: 'warning-only non-zero exit', script: "console.log('test/w.test.mod(1,1): warning: unused'); process.exit(1);", file: 'test/w.test.mod' },
-      { name: 'signal exit after non-port error', script: "console.log('test/w.test.mod(1,1): error: non-port'); process.kill(process.pid, 'SIGABRT');", file: 'test/w.test.mod' },
+      { name: 'signal exit after non-port error', script: noCoreDumpOnLinux + "console.log('test/w.test.mod(1,1): error: non-port'); process.kill(process.pid, 'SIGABRT');", file: 'test/w.test.mod' },
     ];
     for (const c of crashCases) {
       const { repo, state } = verifyRepo({
@@ -2494,7 +2496,7 @@ describe('verify deferral progress, bounded partial plans, and file_parts orderi
       ['bunx', 'tsc', '--noEmit', '--pretty', 'false'],
       ['npx', 'tsc', '--noEmit'],
       ['bun', 'run', 'typecheck'],
-      ['bun', '--no-env-file', '--config=/dev/null', 'run', 'typecheck:test'],
+      ['bun', '--no-env-file', '--config=/dev/null', '--tsconfig-override=/dev/null', 'run', 'typecheck:test'],
       ['npm', 'run', 'typecheck'],
       ['cargo', 'check'],
       ['cargo', 'clippy', '--all-targets'],

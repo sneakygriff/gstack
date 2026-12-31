@@ -2,6 +2,29 @@
 
 Fork-only release notes, kept out of upstream's CHANGELOG.md so its version ordering stays intact. Newest first. The fork rides on top of upstream; see git history on `skills/port-*` branches.
 
+## [Unreleased — fork: merge onto upstream v1.116.1.0] - 2026-12-30
+
+- Merged upstream garrytan/gstack v1.110.3.0 → v1.116.1.0 into the fork (merge, not squash).
+
+### Gone with upstream
+- `/qa`, `/qa-only` and `/design-review` (see `docs/cut-skills.md`), and with them the panel in `/design-review`.
+- The panel in `/gstack-ship`: upstream's ship is one page and starts no reviewers of its own.
+- The fork's lint and typecheck lanes in ship's old test section. One line in ship's "Test" step now asks for both.
+
+### Kept, in a new place
+- **Outside-voices panel:** still in `/plan-ceo-review`, `/plan-devex-review`, `/plan-design-review` (opt-in) and `/review` (edge-case audit). `/plan-eng-review` is one page without an outside reviewer now, so the panel moved to its own section there and runs Codex itself.
+- **Autobuilder Seat C:** its review method was assembled from upstream's review text, which upstream cut. It is now a frozen copy in `autobuilder-loop/sections/seat-c-review.md.tmpl` and `autobuilder-loop/references/`, so upstream edits no longer change it.
+- **Autobuilder shipping:** the unit script and release section follow ship's new step names, and the release section carries its own documentation audit.
+- **`/plan-deliverables`:** `/plan-eng-review` points to it at the end.
+
+### Changed
+- The panel's stand-in for Fable is Opus 5.6 (was 5.5), and the Fable reader runs in the foreground.
+- The panel, vote and autobuilder scripts start Bun with `--tsconfig-override`, so a reviewed repository cannot feed them settings. `gstack-lint-touched` runs Python isolated.
+- Panel reviewers read a repository's `agents/` folder as code, like upstream's reviewers.
+- The panel is left out on Gemini CLI, which refuses the command substitutions it needs. `/autoplan` leaves it out of its section list.
+- `gstack-fork-check refresh` works before the merge is committed: it compares with the upstream version being merged.
+- `gstack-suite-shards` takes its lock directory from `gstack-paths`, like the other commands.
+
 ## [Unreleased — fork: merge onto upstream v1.110.3.0] - 2026-12-12
 
 - Merged upstream garrytan/gstack v1.91.9.0 → v1.110.3.0 (1,441 commits) into the fork; fork history preserved (merge, not squash). Pre-merge tip pinned at `local-fixes-pre-1.110`.

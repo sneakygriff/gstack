@@ -2,16 +2,18 @@ name: make-pdf copy-paste gate
 on:
   pull_request:
     branches: [main]
+    # Linux free-tests.yml already builds browse/dist/browse and runs make-pdf/test/e2e/
+    # on every PR; keep this macOS gate scoped to make-pdf code/tests, renderers,
+    # PDF command handling, and dependency lockfile changes.
     paths:
       - 'make-pdf/**'
+      - '!make-pdf/SKILL.md'
+      - '!make-pdf/SKILL.md.tmpl'
+      - 'lib/aside-render.ts'
       - 'lib/diagram-render/**'
       - 'test/diagram-render-drift.test.ts'
       - 'browse/src/meta-commands.ts'
-      - 'browse/src/write-commands.ts'
-      - 'browse/src/commands.ts'
-      - 'browse/src/cli.ts'
-      - 'scripts/resolvers/make-pdf.ts'
-      - 'package.json'
+      - 'bun.lock'
       - '.github/workflows/make-pdf-gate.yml'
   workflow_dispatch:
 
@@ -53,7 +55,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - name: Install dependencies
         run: bun install --frozen-lockfile

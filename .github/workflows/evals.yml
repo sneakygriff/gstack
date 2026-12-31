@@ -36,7 +36,11 @@ on:
       # block in the default branch's .gstack/ship-policy.json. The route job
       # validates them before any paid work (crew/scripts/train-gate.ts route).
       cases:
-        description: 'Train bisect: comma-separated case ids from the full gate plan (gstack-ship-queue train bisect sets it)'
+        description: 'Comma-separated case ids: a train bisect names what to run, a release gate rerun (rerun_from) what to run besides the cases a change reaches'
+        type: string
+        default: ''
+      rerun_from:
+        description: 'Release gate: an earlier gated commit whose passes still count (crew/lib/release-gate.ts); with evals_all=false, runs only the full-gate cases that use a file changed since it, plus cases'
         type: string
         default: ''
       prefix_shas:
@@ -64,42 +68,11 @@ concurrency:
 env:
   IMAGE: ghcr.io/${{ github.repository }}/ci
   # PRs and evals_all=false dispatches (eval:bg:pr) run the fast PR profile on the diff; evals_all dispatches run the complete gate census.
-  EVALS_PROFILE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all)) && 'pr' || 'full' }}
+  EVALS_PROFILE: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.evals_all && inputs.rerun_from == '')) && 'pr' || 'full' }}
   # Dispatches validate fresh unless they name pr_receipts (read-only reuse, CEO-29/ENG-8); the evals-fresh PR label opts a PR out of reuse (DX-7).
   EVALS_FRESH: ${{ ((github.event_name == 'workflow_dispatch' && inputs.pr_receipts == '') || contains(github.event.pull_request.labels.*.name, 'evals-fresh')) && '1' || '' }}
 
 jobs:
-  # Trunk Dynamic CI, LEARNING ONLY (GST-1847; free-tests.yml has the full
-  # rationale). Trunk records whether it would have run or skipped build-image and eval-slices
-  # on same-repository pull requests; every job still runs. Trunk keys verdicts
-  # by workflow file, so each observed workflow carries its own observer. No job
-  # needs it, no condition reads it and it exports no outputs, so a mode change
-  # in Trunk's dashboard cannot skip anything. It checks out nothing, runs no
-  # pull-request code, holds no GITHUB_TOKEN scopes, never fails the run, and
-  # skips fork pull requests, pushes and dispatches. docs/TESTING_INTERNALS.md.
-  trunk-dynamic-ci:
-    name: Trunk Dynamic CI (learning only, evals)
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    continue-on-error: true
-    permissions: {}
-    env:
-      TRUNK_API_TOKEN: ${{ secrets.TRUNK_API_TOKEN }}
-    steps:
-      - name: Record Trunk's verdicts for build-image and eval-slices (nothing reads them)
-        if: env.TRUNK_API_TOKEN != ''
-        timeout-minutes: 3
-        continue-on-error: true
-        uses: trunk-io/dynamic-ci@4b18b7fc95c1ebbdb6474c7268a62030538be8ef # v0.1.13
-        env:
-          TRUNK_DISABLE_TELEMETRY: 'true'
-        with:
-          token: ${{ env.TRUNK_API_TOKEN }}
-          job-keys: build-image,eval-slices
-          github-token: ''
-          enable-annotation: 'true'
-
   # Build Docker image with pre-baked toolchain (cached — only rebuilds on Dockerfile/lockfile change)
   build-image:
     # Dependabot-triggered pull_request runs get a read-only GITHUB_TOKEN, so
@@ -125,7 +98,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.screen_merge_sha || github.sha }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || github.sha }}
           persist-credentials: false
 
       - id: meta
@@ -197,7 +170,7 @@ jobs:
   # `bisect` once crew/scripts/train-gate.ts has validated their inputs. A refused
   # dispatch fails here, before any paid work.
   route:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     if: github.actor != 'dependabot[bot]'
     timeout-minutes: 30
     permissions:
@@ -206,8 +179,7 @@ jobs:
       pull-requests: read
     outputs:
       mode: ${{ steps.route.outputs.mode }}
-      # A release bisect (gstack-release-gate) names its own prefix-record artifact; everything else uses the train block's.
-      record_artifact: ${{ steps.route.outputs.record_artifact || steps.policy.outputs.record_artifact }}
+      record_artifact: ${{ steps.policy.outputs.record_artifact }}
       full_gate_check: ${{ steps.policy.outputs.full_gate_check }}
       screen_head: ${{ steps.screen.outputs.head_sha }}
       screen_base: ${{ steps.screen.outputs.base_sha }}
@@ -225,7 +197,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       # Read with git and jq only: no repository code decides whether PR pushes start paid work.
       - name: Read the train policy (base revision)
@@ -259,23 +231,10 @@ jobs:
             echo "::warning::the train block at ${base} names no valid record_artifact and full_gate_check; this run routes as before"
           fi
 
-      # The release gate's bisect (gstack-release-gate) routes only under a
-      # release_gate block at the same base revision; git and jq only.
-      - name: Read the release gate policy (base revision)
-        id: release_policy
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          policy=$(git show "${BASE_SHA:-origin/${DEFAULT_BRANCH}}:.gstack/ship-policy.json" 2>/dev/null || echo null)
-          release=$(jq -r 'if (.release_gate | type) == "object" then "true" else "false" end' <<<"$policy" 2>/dev/null || echo false)
-          echo "release=${release}" >> "$GITHUB_OUTPUT"
-
       - name: Route this run
         id: route
         env:
           TRAIN_POLICY: ${{ steps.policy.outputs.train }}
-          RELEASE_POLICY: ${{ steps.release_policy.outputs.release }}
           NONCE: ${{ inputs.nonce }}
           EXPECTED_SHA: ${{ inputs.expected_sha }}
           EVALS_ALL: ${{ inputs.evals_all }}
@@ -298,6 +257,33 @@ jobs:
           else
             echo "mode=dispatch" >> "$GITHUB_OUTPUT"
           fi
+
+      # A default-branch workflow_dispatch may pin an older ancestor commit
+      # (expected_sha) so concurrent merges on main do not abort or hijack a
+      # release gate. Fail closed before any downstream job checks it out.
+      - name: Verify pinned default-branch revision
+        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha != '' && inputs.screen_merge_sha == ''
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "${GITHUB_REF_TYPE:-branch}" != "branch" ]; then
+            echo "::error::refusing to pin expected_sha on non-branch ref (${GITHUB_REF_TYPE})"
+            exit 1
+          fi
+          if ! [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::expected_sha '${EXPECTED_SHA}' is not a full 40-hex commit SHA"
+            exit 1
+          fi
+          if ! git cat-file -e "${EXPECTED_SHA}^{commit}" 2>/dev/null; then
+            echo "::error::expected_sha ${EXPECTED_SHA} does not exist in ${GITHUB_REF_NAME}'s history"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$EXPECTED_SHA" "$HEAD_SHA"; then
+            echo "::error::expected_sha ${EXPECTED_SHA} is not an ancestor of ${GITHUB_REF_NAME} (${HEAD_SHA}); refusing to check out an unmerged or non-default-branch commit"
+            exit 1
+          fi
+          echo "- Pinned default-branch revision verified: ${EXPECTED_SHA} <= ${GITHUB_REF_NAME}@${HEAD_SHA}" >> "$GITHUB_STEP_SUMMARY"
 
       # The screen's merge commit must merge the PR's current head into its
       # base, and Free Tests must be green on that head (base-branch code: a
@@ -365,7 +351,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - name: Wait for a quiet PR and green Free Tests on this head
         id: wait
@@ -438,7 +424,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - name: Restore this PR's verified judge and E2E results
         id: store
@@ -525,7 +511,7 @@ jobs:
   # screening selection and its estimated cost, for free; the train's full
   # gate covers every merge. Without a train block it never runs.
   screen-summary:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != '' && github.event.pull_request.head.repo.full_name == github.repository)) && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     needs: [route]
     if: needs.route.outputs.mode == 'pr-summary' && github.event.pull_request.head.repo.full_name == github.repository
     timeout-minutes: 10
@@ -540,7 +526,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - name: Print the screening selection and its estimated cost (no paid case runs)
         env:
@@ -589,8 +575,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # A dispatched screen tests the PR's pinned refs/pull/<n>/merge commit; empty for every other run (its own ref).
-          ref: ${{ inputs.screen_merge_sha }}
+          # A dispatched screen tests its pinned refs/pull/<n>/merge commit; a default-branch dispatch with expected_sha checks out that verified ancestor; empty for every other run (its own ref).
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           # Preserve full history for merge-base diff selection. Moving the
           # planner off the eval image must not change its selection inputs.
           fetch-depth: 0
@@ -599,7 +585,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       # DX-1: a dispatch from scripts/eval-bg.ts names the revision it means
       # to test; a different checkout fails here before any paid work.
@@ -640,6 +626,8 @@ jobs:
           EVALS_ALL: ${{ (github.event_name == 'workflow_dispatch' && inputs.evals_all) && '1' || '' }}
           EVALS_CACHE_DIR: ${{ steps.reuse.outputs.reuse == 'on' && '/tmp/gstack-eval-input-cache' || '' }}
           # Dispatch diff base (CEO-17): a screen's merge-commit first parent, else the exact merge-base, else the named base branch, else detection.
+          EVALS_RERUN_FROM: ${{ inputs.rerun_from }}
+          EVALS_CASES: ${{ inputs.cases }}
           EVALS_BASE: ${{ needs.route.outputs.screen_base || inputs.base_sha || (inputs.base_ref != '' && format('origin/{0}', inputs.base_ref)) || '' }}
           # Dispatched screens and eval:bg:pr default to narrow; a broad screen (`ready --screen --broad`) and a
           # pull_request run (the merge gate when no train block exists) keep every derived dependent.
@@ -729,8 +717,8 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # A dispatched screen's pinned merge commit (the planner verified it); empty otherwise.
-          ref: ${{ inputs.screen_merge_sha }}
+          # A dispatched screen's pinned merge commit, or a default-branch dispatch's verified expected_sha; empty otherwise.
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           # Full history: files with SELF-derived selection (the LLM-judge
           # map, routing) walk git at module load, and selection is
           # fail-closed on git errors — a shallow checkout crashed those
@@ -739,6 +727,17 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+
+      - name: Verify the dispatched revision
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ -n "$EXPECTED_SHA" ] && [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::eval-slices checked out ${actual} but the dispatch expected ${EXPECTED_SHA}"
+            exit 1
+          fi
 
       - name: Fix bun temp
         uses: ./.github/actions/fix-bun-temp
@@ -833,9 +832,7 @@ jobs:
           include-hidden-files: true
           path: |
             ~/.gstack/projects/*/e2e-runs
-            ~/.gstack/projects/*/evals/qa-callers
             ~/.gstack-dev/e2e-runs
-            ~/.gstack-dev/evals/qa-callers
           if-no-files-found: ignore
           retention-days: 90
 
@@ -885,12 +882,23 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.screen_merge_sha }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           persist-credentials: false
+
+      - name: Verify the dispatched revision
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ -n "$EXPECTED_SHA" ] && [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::rerun-plan checked out ${actual} but the dispatch expected ${EXPECTED_SHA}"
+            exit 1
+          fi
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -969,10 +977,21 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ inputs.screen_merge_sha }}
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+
+      - name: Verify the dispatched revision
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ -n "$EXPECTED_SHA" ] && [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::eval-rerun checked out ${actual} but the dispatch expected ${EXPECTED_SHA}"
+            exit 1
+          fi
 
       - name: Fix bun temp
         uses: ./.github/actions/fix-bun-temp
@@ -1041,9 +1060,7 @@ jobs:
           include-hidden-files: true
           path: |
             ~/.gstack/projects/*/e2e-runs
-            ~/.gstack/projects/*/evals/qa-callers
             ~/.gstack-dev/e2e-runs
-            ~/.gstack-dev/evals/qa-callers
           if-no-files-found: ignore
           retention-days: 90
 
@@ -1190,9 +1207,7 @@ jobs:
           include-hidden-files: true
           path: |
             ~/.gstack/projects/*/e2e-runs
-            ~/.gstack/projects/*/evals/qa-callers
             ~/.gstack-dev/e2e-runs
-            ~/.gstack-dev/evals/qa-callers
           if-no-files-found: ignore
           retention-days: 90
 
@@ -1242,16 +1257,28 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # A screen's pinned merge commit (empty otherwise); a train run needs the
-          # history of its prefix commits T1..Tk for the train record.
-          ref: ${{ inputs.screen_merge_sha }}
+          # A screen's pinned merge commit, or a default-branch dispatch's verified
+          # expected_sha (empty otherwise); a train run needs the history of its
+          # prefix commits T1..Tk for the train record.
+          ref: ${{ inputs.screen_merge_sha || (github.event_name == 'workflow_dispatch' && github.ref_type != 'tag' && github.ref_name == github.event.repository.default_branch && inputs.expected_sha) || '' }}
           fetch-depth: ${{ needs.plan-slices.outputs.mode == 'train' && '0' || '1' }}
           filter: blob:none
           persist-credentials: false
 
+      - name: Verify the dispatched revision
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          actual=$(git rev-parse HEAD)
+          if [ -n "$EXPECTED_SHA" ] && [ "$actual" != "$EXPECTED_SHA" ]; then
+            echo "::error::slices-report checked out ${actual} but the dispatch expected ${EXPECTED_SHA}"
+            exit 1
+          fi
+
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
-          bun-version: 1.4.2
+          bun-version: 1.4.4
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -1293,7 +1320,8 @@ jobs:
           GSTACK_GATE_HEAD_SHA: ${{ github.event.pull_request.head.sha || needs.plan-slices.outputs.screen_head || inputs.expected_sha }}
         run: |
           set +e
-          EVALS_TIER=gate bun --no-install run scripts/test-paid-shards.ts --tier gate --report /tmp/paid-report | tee /tmp/report.txt
+          TESTED_SHA=$(git rev-parse HEAD)
+          GITHUB_SHA="$TESTED_SHA" EVALS_TIER=gate bun --no-install run scripts/test-paid-shards.ts --tier gate --report /tmp/paid-report | tee /tmp/report.txt
           # PIPESTATUS[0], NOT $?: GitHub's default run-step shell is
           # `bash -e {0}` with NO pipefail, so $? after the pipe is tee's
           # exit (always 0) — the fail-closed gate was silently fail-open
@@ -1342,6 +1370,12 @@ jobs:
           path: /tmp/gstack-eval-input-cache
           key: eval-input-v1-${{ github.repository_id }}-pr-${{ github.event.pull_request.number }}-${{ github.run_id }}-${{ github.run_attempt }}-merged
 
+      - name: Record the tested revision in the verdict artifact
+        if: always()
+        run: |
+          mkdir -p /tmp/paid-report
+          git rev-parse HEAD > /tmp/paid-report/tested-sha.txt
+
       - name: Upload reconciliation output for the comment job
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -1349,6 +1383,8 @@ jobs:
           name: report-verdict-a${{ github.run_attempt }}
           path: |
             /tmp/report.txt
+            /tmp/paid-report/tested-sha.txt
+            /tmp/paid-report/manifest.json
             /tmp/paid-report/collector-outcomes.json
             /tmp/paid-report/report-summary.md
             /tmp/paid-report/report-receipts

@@ -20,6 +20,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseReceipt, RESULT_FORMAT_HEADER } from './autoplan-reconcile';
 import { codexCatalogOverrideArgs } from './codex-model-catalog';
+import { codexServiceArgs } from './codex-services';
+import { isOfflineEnv } from './default-base';
 import { CODEX_EFFORT_LEVELS } from './model-catalog';
 import { MODEL_FAMILIES, PARTICLE_MODEL_RE } from './model-families';
 import { classifyOutsideReview, usageFromEvents, type OutsideGate, type OutsideReviewClassification, type TokenUsage } from './outside-review-result';
@@ -28,7 +30,8 @@ import { runScriptSync } from './script-invocation';
 
 export { usageFromEvents };
 
-export type RunnerId = 'codex-cli' | 'api' | 'host-subagent';
+/** `claude-code` reads a default /autoplan run's plan (lib/autoplan-reader.ts); gstack-outside-voice offers only RUNNER_IDS. */
+export type RunnerId = 'codex-cli' | 'api' | 'host-subagent' | 'claude-code';
 export const RUNNER_IDS: readonly RunnerId[] = ['codex-cli', 'api', 'host-subagent'];
 export type ModelFamily = 'anthropic' | 'openai' | 'google' | 'xai' | 'deepseek' | 'qwen' | 'zai' | 'moonshot' | 'meta' | 'mistral' | 'minimax' | 'unknown';
 
@@ -113,7 +116,7 @@ export function expandModelAlias(model: string): string {
   return trimmed;
 }
 
-/** Family from a model id (`openai/gpt-6.3-astra`, `claude-opus-5-5`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching; `unknown` when no rule matches. */
+/** Family from a model id (`openai/gpt-6.3-astra`, `claude-opus-5-6`, `gpt-5.4`) or canonical short alias (`astra`, `carbon`, `neon`, `opus`) for cross-family matching; `unknown` when no rule matches. */
 export function modelFamily(model: string | undefined | null): ModelFamily {
   const id = (model ?? '').trim().toLowerCase();
   if (!id) return 'unknown';
@@ -271,8 +274,9 @@ class CodexCliRunner implements OutsideRunner {
     fs.rmSync(req.outFile, { force: true });
     fs.rmSync(lastMessageFile, { force: true });
     const modelArgs = isSafeUnquotedCodexModel(selected) ? ['-c', `model=${selected}`] : ['--model', selected];
-    const catalogArgs = codexCatalogOverrideArgs({ model: selected, env });
-    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, ...modelArgs, ...catalogArgs, '-c', 'skills.include_instructions=false',
+    const serviceArgs = codexServiceArgs({ cwd: req.cwd, env });
+    const catalogArgs = codexCatalogOverrideArgs({ model: selected, args: serviceArgs, env });
+    const argv = ['codex', 'exec', '-', '-C', req.cwd, '-s', sandbox, ...modelArgs, ...serviceArgs, ...catalogArgs, '-c', 'skills.include_instructions=false',
       '-c', `model_reasoning_effort=${effort}`, '-c', 'web_search=cached', '--json', '-o', lastMessageFile];
     this.child = Bun.spawn(argv, { cwd: req.cwd, env, stdin: new Blob([prompt]), stdout: Bun.file(eventsFile), stderr: Bun.file(stderrFile) });
     let timerFired = false;
@@ -341,11 +345,14 @@ class ApiRunner implements OutsideRunner {
 
   available(req: Pick<RunnerRequest, 'env' | 'model'>): { ok: true } | { ok: false; reason: string } {
     const env = req.env ?? process.env;
+    if (isOfflineEnv(env)) return { ok: false, reason: 'GSTACK_OFFLINE=1 disables network API reviews' };
     if (!req.model) return { ok: false, reason: '--model <id> is required for the api runner' };
     const resolved = expandModelAlias(req.model);
     const family = modelFamily(resolved);
     if (family === 'anthropic' && env.ANTHROPIC_API_KEY) return { ok: true };
     if (family === 'openai' && env.OPENAI_API_KEY) return { ok: true };
+    if (family === 'google' && (env.GEMINI_API_KEY || env.GOOGLE_API_KEY)) return { ok: true };
+    if (family === 'google') return { ok: false, reason: 'GEMINI_API_KEY (or GOOGLE_API_KEY) is not set' };
     return { ok: false, reason: family === 'anthropic' || family === 'openai' ? `${family.toUpperCase()}_API_KEY is not set` : `no API adapter for model family ${family}` };
   }
 

@@ -31,7 +31,7 @@ function absolute(p: unknown): p is string { return typeof p === 'string' && pat
 function rel(p: unknown): p is string { return typeof p === 'string' && !!p && !path.isAbsolute(p) && !p.split('/').some(x => !x || x === '.' || x === '..') && !/[\\\x00-\x1f]/.test(p) && !p.split('/').some(x => x.toLowerCase() === '.git'); }
 const inside = (a: string, b: string) => a === b || a.startsWith(b + path.sep);
 const overlaps = (a: string, b: string) => a === b || a.startsWith(b + '/') || b.startsWith(a + '/');
-function env() { const e = { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }; for (const k of Object.keys(e)) if (/^(BUN_|GIT_)|^NODE_(OPTIONS|PATH)$/.test(k) && !['GIT_TERMINAL_PROMPT'].includes(k)) delete e[k]; return e; }
+function env() { const e: NodeJS.ProcessEnv = { ...process.env, LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0' }; for (const k of Object.keys(e)) if (/^(BUN_|GIT_)|^NODE_(OPTIONS|PATH)$/.test(k) && !['GIT_TERMINAL_PROMPT'].includes(k)) delete e[k]; return e; }
 function command(argv: string[], cwd: string, timeout = 30_000) {
   const r = spawnSync(argv[0], argv.slice(1), { cwd, env: env(), encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024 });
   if (r.error || r.status !== 0) fail('command_failed'); return r.stdout;

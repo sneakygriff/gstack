@@ -1,9 +1,9 @@
 /**
  * autoplan-budget — the run budget of the unattended runner (field list 2,
  * W5). Review rounds are counted per phase from `state.history` reopen events
- * and capped by `run.json.max_rounds` (default 2 for new unattended runs; a
- * resumed run keeps the value it persisted) plus the
- * owner's per-phase grants at the gate. Unattended runs on Capy reserve a
+ * and never limited by default. Only a `--max-rounds` someone typed for this
+ * run (`run.json.max_rounds_explicit`) caps them, plus the owner's per-phase
+ * grants at the gate. Unattended runs on Capy reserve a
  * default per-voice estimate for unestimated host attempts, so `--spend-cap`
  * binds. A dispatch the cap refuses stops the run at the terminal `incomplete`
  * status with a structured `stop` object (`reason: budget_exhausted`) and
@@ -17,10 +17,9 @@ import * as path from 'node:path';
 import { agentWords, ANSWERED_BY_RE, type GateItem } from './gate-list';
 import { settledIds } from './autoplan-confirm';
 import { sameProblem, type ConsensusRecord } from './autoplan-reconcile';
-import { FILES, RunError, journal, now, readDecisions, readJournal, voiceRows, type CappedDelta, type RunState, type RunStop } from './autoplan-state';
+import { FILES, RunError, allPhaseRows, journal, now, readDecisions, readJournal, voiceRows, type CappedDelta, type RunState, type RunStop } from './autoplan-state';
 import { readLedger, release, setCap, summarize } from './spend-ledger';
 
-export const DEFAULT_MAX_ROUNDS = 2;
 /** Reserved per voice for a host-subagent attempt with no `--estimate-usd` in an unattended run with a spend cap or on Capy. */
 export const DEFAULT_HOST_ESTIMATE_USD = 5;
 
@@ -42,18 +41,23 @@ function openHigh(state: RunState, phase: string): number {
   const ps = state.phases[phase];
   if (ps?.deferred) return (ps.deferred.counts.High ?? 0) + (ps.deferred.counts.Critical ?? 0);
   const file = path.join(state.out, `${phase}-consensus.json`);
-  let rows: ConsensusRecord['rows'] = [];
-  try { rows = fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as ConsensusRecord).rows : []; } catch {}
+  let parsed: ConsensusRecord | undefined;
+  try { parsed = fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as ConsensusRecord) : undefined; } catch {}
+  const rows = parsed?.rows ?? [];
   const high = (s: string | undefined) => s === 'High' || s === 'Critical';
-  const native = voiceRows(state, phase, 'native');
-  const nativeHigh = new Set(native.filter(r => high(r.severity)).map(r => r.id));
-  const paired = new Set(rows.filter(r => r.native_id && sameProblem(r) && nativeHigh.has(r.native_id)).map(r => r.outside_id));
   const answered = settledIds(state);
-  return [...native, ...voiceRows(state, phase, 'outside')]
-    .filter(r => !paired.has(r.id) && !(r as { settled_by?: string }).settled_by && !answered.has(r.id) && high(r.severity)).length;
+  const liveHigh = allPhaseRows(state, phase).filter(r => !(r as { settled_by?: string }).settled_by && !answered.has(r.id) && high(r.severity));
+  const liveHighIds = new Set(liveHigh.map(r => r.id));
+  const nativeHigh = new Set(voiceRows(state, phase, 'native').filter(r => liveHighIds.has(r.id)).map(r => r.id));
+  const paired = new Set(rows.filter(r => r.native_id && sameProblem(r) && nativeHigh.has(r.native_id) && liveHighIds.has(r.outside_id)).map(r => r.outside_id));
+  for (const c of parsed?.clusters ?? []) {
+    const highMembers = c.members.filter(m => liveHighIds.has(m.id));
+    if (highMembers.length >= 2) for (const m of highMembers.slice(1)) paired.add(m.id);
+  }
+  return liveHigh.filter(r => !paired.has(r.id)).length;
 }
 
-/** At the round cap with High or Critical findings still open, more rounds buy nothing: the owner decides. */
+/** At a --max-rounds someone typed, with High or Critical findings still open: the owner decides. */
 export function escalateLine(state: RunState): string | undefined {
   const held = state.phase_order.filter(p => state.phases[p]?.closed_at && atCap(state, p)).map(p => [p, openHigh(state, p)] as const).filter(([, n]) => n > 0);
   return held.length ? `ESCALATE: evidence sufficient, decision needed (${held.map(([p, n]) => `${p}: ${n} High open`).join('; ')})` : undefined;
@@ -146,6 +150,7 @@ export function changeBudget(state: RunState, o: BudgetChange): string[] {
     change.max_rounds = { from: state.max_rounds ?? null, to: o.maxRounds };
     parts.push(`max_rounds=${state.max_rounds ?? 'none'}->${o.maxRounds}`);
     state.max_rounds = o.maxRounds;
+    state.max_rounds_explicit = true;
   }
   journal(state.out, change);
   const lines = [`BUDGET: ${parts.join(' ')} by=${o.by}`];
@@ -192,13 +197,13 @@ export function applyCapChoices(state: RunState, choices: Array<{ item: GateItem
       (state.round_grants ??= {})[phase] = (state.round_grants[phase] ?? 0) + 1;
       journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase, cap: roundCap(state, phase) }, item: item.id });
       reopen.add(phase);
-      lines.push(`ROUND_GRANTED: ${phase} cap=${roundCap(state, phase)} (${item.id}b by ${by ?? 'gate'})`);
+      lines.push(`ROUND_GRANTED: ${phase} cap=${roundCap(state, phase) ?? 'none'} (${item.id}b by ${by ?? 'gate'})`);
       if (phase === 'eng' || !state.phase_order.includes('eng') || granted.has('eng')) continue;
       granted.add('eng');
       state.round_grants.eng = (state.round_grants.eng ?? 0) + 1;
       journal(state.out, { event: 'budget_changed', by: by ?? 'gate', round_grant: { phase: 'eng', cap: roundCap(state, 'eng') }, item: item.id, reason: `eng reruns after ${phase}` });
       reopen.add('eng');
-      lines.push(`ROUND_GRANTED: eng cap=${roundCap(state, 'eng')} (reruns after ${phase}; ${item.id}b by ${by ?? 'gate'})`);
+      lines.push(`ROUND_GRANTED: eng cap=${roundCap(state, 'eng') ?? 'none'} (reruns after ${phase}; ${item.id}b by ${by ?? 'gate'})`);
     }
   }
   return lines;

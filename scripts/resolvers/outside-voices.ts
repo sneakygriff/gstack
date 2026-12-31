@@ -51,6 +51,9 @@ export type OutsideVoiceSurface = 'ceo' | 'eng' | 'devex' | 'review' | 'design';
 // step already ran are passed to `gstack-panel --skip-voices`, which records them
 // ABSENT(covered-by-primary) before any config read, receipt, or spawn.
 const PRIMARY_COVERED_VOICES = 'codex';
+// /plan-eng-review is one page without an outside reviewer since upstream v1.116, so there the
+// panel runs every enabled voice itself, codex included.
+const SURFACES_WITHOUT_PRIMARY: ReadonlySet<OutsideVoiceSurface> = new Set<OutsideVoiceSurface>(['eng']);
 
 interface SurfaceProfile {
   /** Human label printed in the panel header / passed to gstack-panel --surface. */
@@ -120,8 +123,6 @@ const SKILL_SURFACE: Record<string, OutsideVoiceSurface> = {
   'plan-eng-review': 'eng',
   'plan-devex-review': 'devex',
   review: 'review',
-  ship: 'review',
-  'design-review': 'design',
   'plan-design-review': 'design',
   'design-consultation': 'design',
 };
@@ -141,36 +142,6 @@ function resolveSurface(ctx: TemplateContext, args?: string[]): OutsideVoiceSurf
     }
   }
   return SKILL_SURFACE[ctx.skillName] ?? 'eng';
-}
-
-/**
- * Resolve the effective {@link SurfaceProfile} for a surface, applying the one
- * per-skill override the shared surfaces need: the `design` surface is shared by
- * BOTH `/plan-design-review` (a design PLAN / mockups / doc) and `/design-review`
- * (a live, diff-scoped QA of the RENDERED UI — not a plan). The static
- * `SURFACES['design']` profile is labelled + targeted for the plan-review case,
- * so when THIS skill is `design-review` we give the panel its own label + target.
- * That fixes the user-facing `**Surface:**` line, the `gstack-vote --surface`
- * value, AND the persisted aggregate `outside-voices` record — all of which
- * otherwise carry `/plan-design-review` provenance for a design-review run.
- *
- * Scoped to `skillName === 'design-review'` only: `design-consultation` is not
- * delegated, and autoplan's design PHASE (skillName `autoplan`) is a genuine
- * plan-design review and must keep the `/plan-design-review` label — so neither
- * is touched. Every other surface returns its static profile unchanged.
- */
-function resolveProfile(ctx: TemplateContext, surface: OutsideVoiceSurface): SurfaceProfile {
-  const base = SURFACES[surface];
-  if (surface === 'design' && ctx.skillName === 'design-review') {
-    return {
-      ...base,
-      label: '/design-review',
-      target:
-        'the design under review for this diff-scoped audit — the rendered pages / screenshots and ' +
-        'the design-audit findings from the sections above (a live-design QA surface, not a design plan doc)',
-    };
-  }
-  return base;
 }
 
 // ─── Emission variants (M2 autoplan integration; M3 made `full` surface-aware) ──
@@ -329,7 +300,8 @@ export function generateOutsideVoices(ctx: TemplateContext, args?: string[]): st
   //               would fabricate Anthropic provenance for a GPT self-review). A
   //               default-config codex host may end up with few/no ready voices — that is
   //               HONEST (the diversity/quorum warning fires); it must never fabricate one.
-  if (ctx.host === 'codex' && variant === 'full') return '';
+  // Gemini CLI refuses `$(…)`, which the recipe needs, so the panel cannot run there either.
+  if ((ctx.host === 'codex' || ctx.host === 'gemini') && variant === 'full') return '';
 
   switch (variant) {
     case 'procedure':
@@ -358,8 +330,18 @@ export function generateOutsideVoices(ctx: TemplateContext, args?: string[]): st
  */
 function renderFullRecipe(ctx: TemplateContext, args?: string[]): string {
   const surface = resolveSurface(ctx, args);
-  const profile = resolveProfile(ctx, surface);
+  const profile = SURFACES[surface];
   const bin = ctx.paths.binDir;
+  const covered = SURFACES_WITHOUT_PRIMARY.has(surface) ? '' : PRIMARY_COVERED_VOICES;
+  const roster = covered ? 'fable + native Claude' : 'codex + fable + native Claude';
+  const after = covered
+    ? 'After the review sections above AND the Outside Voice step are complete,'
+    : 'After the review sections above are complete,';
+  const layerNote = covered
+    ? `It is a layer ON TOP of the Outside Voice step, not a
+replacement: that step already ran the harness-routed reviewer (\`${covered}\`), so the
+panel records it \`ABSENT(covered-by-primary)\` instead of sending the target twice`
+    : 'This review runs no other outside reviewer, so\nthe panel runs every enabled voice itself';
 
   // The `review` surface is the AUTOMATED adversarial delegation — it feeds
   // /review's Edge-Case Audit AND /gstack-ship's adversarial pass, both of which also run
@@ -372,17 +354,10 @@ function renderFullRecipe(ctx: TemplateContext, args?: string[]): string {
   // `--base` [P1] structured gate is separate, lives in review.ts, and stays.)
   const isAutomatedReviewSurface = surface === 'review';
 
-  // `/design-review` shares the `design` surface with `/plan-design-review` (see
-  // `resolveProfile` above) but audits the RENDERED UI on this diff, not a plan
-  // doc — so the Step 5 "NON-BLOCKING on this <plan|diff>" line must say "diff"
-  // for it too, the same as the `review` surface (M3 gate2-grok P2 follow-up).
-  const isLiveDesignQA = surface === 'design' && ctx.skillName === 'design-review';
-
   // ── Step 2 first-use consent — surface-aware ─────────────────────────────────
   const consentBlock = isAutomatedReviewSurface
     ? `**First-use consent (private/client repos) — FAIL-CLOSED and NON-BLOCKING on this surface.** The
-edge-case panel runs non-interactively here (inside \`/review\`, \`/gstack-ship\`, and autobuilder's own gate
-/ CI), so it must NEVER stop to ask for egress consent. If \`gstack-panel\` prints a
+edge-case panel runs non-interactively here (inside \`/review\` and CI), so it must NEVER stop to ask for egress consent. If \`gstack-panel\` prints a
 \`NEEDS_CONSENT: <voice>\` line, that vendor has no already-granted egress consent (config or session)
 for this private/client repo — the panel has ALREADY recorded it \`ABSENT(consent-missing)\`. Do NOT
 emit an AskUserQuestion and do NOT wait: leave that voice ABSENT and CONTINUE with whatever voices are
@@ -462,20 +437,18 @@ cross-model tension — the panel agrees with the review."`;
 
   return `## Outside Voices — Advisory Panel (recommendation only; the user decides)
 
-After the review sections above AND the Outside Voice step are complete, run the
+${after} run the
 **outside-voices panel**: additional independent second opinions from different AI systems,
-tabulated into one advisory recommendation. It is a layer ON TOP of the Outside Voice step, not a
-replacement: that step already ran the harness-routed reviewer (\`${PRIMARY_COVERED_VOICES}\`), so the
-panel records it \`ABSENT(covered-by-primary)\` instead of sending the target twice. A standard part
+tabulated into one advisory recommendation. ${layerNote}. A standard part
 of this review, not an opt-in — but **ADVISORY**: it routes a recommendation into the existing
 human gate and **sets nothing**. Nothing it emits can block.
 
-The default panel roster is **fable + native Claude**. \`grok\` (xAI) and \`gemini\` (google) are
+The default panel roster is **${roster}**. \`grok\` (xAI) and \`gemini\` (google) are
 **default-OFF** — their read-only sandboxes are not yet write-denial-verified against a live
 canary — so enable them only explicitly. Every voice has an independent kill-switch; the panel
 runs whichever are enabled and degrades to fewer voices (never a broken gate) as any drop to
 ABSENT. Off-switches stay discoverable — print one line before running:
-"Running the outside-voices panel automatically (standard step, after the Outside Voice). Toggle a voice: \`${bin}/gstack-config set <voice>_reviews enabled|disabled\` (grok/gemini/fable; grok/gemini default-off); cap external spend: \`${bin}/gstack-config set panel_budget_usd <n>\`."
+"Running the outside-voices panel automatically (standard step${covered ? ', after the Outside Voice' : ''}). Toggle a voice: \`${bin}/gstack-config set <voice>_reviews enabled|disabled\` (${covered ? '' : 'codex/'}grok/gemini/fable; grok/gemini default-off); cap external spend: \`${bin}/gstack-config set panel_budget_usd <n>\`."
 
 **Surface:** \`${profile.label}\`.
 
@@ -562,13 +535,10 @@ ${bin}/gstack-panel --surface ${surface} \\
   --untrusted-file "<literal $PANEL_UNTRUSTED_FILE>" \\
   --datamark "<literal $PANEL_NONCE>" \\
   --out-dir "<literal $PANEL_OUT_DIR>" \\
-  --skip-voices ${PRIMARY_COVERED_VOICES} \\
-  --wall-clock-s 560
+${covered ? `  --skip-voices ${covered} \\\n` : ''}  --wall-clock-s 560
 \`\`\`
 
-Keep \`--skip-voices ${PRIMARY_COVERED_VOICES}\` exactly: the Outside Voice step above owns that reviewer.
-
-Do NOT pass \`--budget-usd\`: the panel resolves the cap itself via \`gstack-config get-raw\`
+${covered ? `Keep \`--skip-voices ${covered}\` exactly: the Outside Voice step above owns that reviewer.\n\n` : ''}Do NOT pass \`--budget-usd\`: the panel resolves the cap itself via \`gstack-config get-raw\`
 (present-but-empty fails CLOSED to a 0 USD cap; absent defaults to 1.50 USD) — a \`get\`-sourced flag would fold
 that misconfig back into the default.
 
@@ -582,8 +552,9 @@ the redacted, nonce-stamped send prompt to \`<out-dir>/panel.payload.txt\` (Step
 \`error\` record, read the voice's raw stderr at \`<out-dir>/<voice>.err\` first (auth failures
 surface there).
 
-**Timeout ceiling.** Each voice is timeout-wrapped at 540s. With the **default roster** (no
-external CLI voice — \`${PRIMARY_COVERED_VOICES}\` is covered-by-primary) or ONE enabled external voice, run
+**Timeout ceiling.** Each voice is timeout-wrapped at 540s. With the **default roster** (${covered
+    ? `no\nexternal CLI voice — \`${covered}\` is covered-by-primary`
+    : 'one\nexternal CLI voice, \`codex\`'}) or ONE enabled external voice, run
 ONE foreground Bash call with the tool \`timeout\` at \`600000\`. With
 **more than one external voice enabled**, the sequential ladder can exceed 600s and be
 harness-killed mid-run: run it as a **background** Bash call with \`--wall-clock-s\` set to
@@ -627,7 +598,8 @@ claude ABSENT and skip to Step 4 (the panel already wrote the external-voice ABS
 dispatch fable — a disabled fable stays genuinely ABSENT. Only dispatch when it is enabled:
 
 - **\`fable\`:** dispatch via the Agent tool with runtime \`model: fable\` (fall back to
-  \`claude-opus-5-5\` if the fable model is unavailable, and report the fallback), **read-only —
+  \`claude-opus-5-6\` if the fable model is unavailable, and report the fallback) and
+  \`run_in_background: false\`, **read-only —
   give it no Write/Edit tools.** Prompt it with \`panel.payload.txt\`. It returns the verdict block
   as its final message; because it cannot write files, **you** extract the JSON object between the
   \`${VERDICT_FENCE_BEGIN}\`/\`${VERDICT_FENCE_END}\` fences and write it to
@@ -699,7 +671,7 @@ Only a **located** finding is promoted to the main table; unlocated findings dro
 (they cannot be promoted). A \`(repro claimed)\` tag means the voice SUPPLIED a \`repro_command\`
 that has NOT been run — it is not a checkmark of verification (§7 reproduction-ranking is deferred).
 
-**${profile.routing}** This is NON-BLOCKING on ${isAutomatedReviewSurface || isLiveDesignQA ? 'this diff' : 'this plan'}
+**${profile.routing}** This is NON-BLOCKING on ${isAutomatedReviewSurface ? 'this diff' : 'this plan'}
 — the recommendation is a display value, the user decides.
 
 ---
@@ -733,7 +705,7 @@ re-tabulate (\`gstack-vote\` is the ONLY tally path):
 - \`voices\` ← \`.perVoice\`, each mapped to \`{voice, vendor, status, verdict}\` (one entry per voice —
   ready AND absent/error alike; \`verdict\` is \`null\` for a non-ready voice). For the \`fable\` entry
   specifically, ALSO add \`runtime_model\`: the model that ACTUALLY ran this run — \`"fable"\` normally, or
-  the fallback id (e.g. \`"claude-opus-5-5"\`) when Step 3 fell back because the fable runtime was
+  the fallback id (e.g. \`"claude-opus-5-6"\`) when Step 3 fell back because the fable runtime was
   unavailable. Supply it from what Step 3 dispatched (the tally JSON has no such field) so the record
   keeps fable's REAL provenance.
 - \`cost_usd\` ← \`null\`: \`TallyResult\` has NO cost field. Do NOT scrape the Step 5 Budget line — it
@@ -848,7 +820,7 @@ dispatch fable — a disabled fable stays genuinely ABSENT. Only dispatch when i
 - **\`fable\`:** dispatch via the Agent tool with runtime \`model: fable\` and
   \`run_in_background: false\` — it MUST finish before Step 4 tabulates (a background dispatch would
   let \`gstack-vote\` run before fable's verdict lands, dropping the voice). Fall back to
-  \`claude-opus-5-5\` if the fable model is unavailable, and report the fallback. Run it **read-only —
+  \`claude-opus-5-6\` if the fable model is unavailable, and report the fallback. Run it **read-only —
   give it no Write/Edit tools.** Prompt it with \`panel.payload.txt\`. It returns the verdict block
   as its final message; because it cannot write files, **you** extract the JSON object between the
   \`${VERDICT_FENCE_BEGIN}\`/\`${VERDICT_FENCE_END}\` fences and write it to
@@ -1151,7 +1123,7 @@ re-tabulate (\`gstack-vote\` is the ONLY tally path):
 - \`voices\` ← \`.perVoice\`, each mapped to \`{voice, vendor, status, verdict}\` (one entry per voice —
   ready AND absent/error alike; \`verdict\` is \`null\` for a non-ready voice). For the \`fable\` entry
   specifically, ALSO add \`runtime_model\`: the model that ACTUALLY ran this phase — \`"fable"\` normally, or
-  the fallback id (e.g. \`"claude-opus-5-5"\`) when Step 3 fell back because the fable runtime was
+  the fallback id (e.g. \`"claude-opus-5-6"\`) when Step 3 fell back because the fable runtime was
   unavailable. Supply it from what Step 3 dispatched (the tally JSON has no such field) so the record
   keeps fable's REAL provenance.
 - \`cost_usd\` ← \`null\`: \`TallyResult\` has NO cost field. Do NOT scrape the Step 5 Budget line — it
@@ -1248,28 +1220,24 @@ function joinLayers(primary: string, panel: string): string {
   return `${primary.replace(/\s+$/, '')}\n\n${panel}`;
 }
 
-/** {{DESIGN_OUTSIDE_VOICES}} — upstream block, then the panel on the two design REVIEW skills. */
+/** {{DESIGN_OUTSIDE_VOICES}} — upstream block, then the panel on /plan-design-review. */
 export function generateDesignOutsideVoicesLayered(ctx: TemplateContext): string {
   const primary = generateDesignOutsideVoices(ctx);
   // design-consultation is a creative-direction proposal flow, not a review: no
   // panel (OUTSIDE_VOICES_PANEL.md design call #4).
-  if (ctx.skillName === 'design-review') {
-    return joinLayers(primary, generateOutsideVoices(ctx, ['surface=design']));
-  }
   if (ctx.skillName === 'plan-design-review') {
     return joinLayers(primary, wrapPlanDesignReviewOptIn(generateOutsideVoices(ctx, ['surface=design'])));
   }
   return primary;
 }
 
-/** {{ADVERSARIAL_STEP}} — upstream adversarial review (/review edge-case audit, /gstack-ship), then the panel. */
+/** {{ADVERSARIAL_STEP}} — upstream adversarial review (/review edge-case audit), then the panel. */
 export function generateAdversarialStepLayered(ctx: TemplateContext): string {
   return joinLayers(generateAdversarialStep(ctx), generateOutsideVoices(ctx, ['surface=review']));
 }
 
 /**
- * /plan-design-review keeps the panel OPT-IN (§4 matrix: "design-review auto;
- * others opt-in"). Rewrites the shared recipe's "standard step, not an opt-in"
+ * /plan-design-review keeps the panel OPT-IN (§4 matrix). Rewrites the shared recipe's "standard step, not an opt-in"
  * framing and injects an AskUserQuestion gate. Every anchor is guarded: if the
  * shared recipe's prose drifts, generation THROWS rather than silently shipping
  * an auto-run panel on an opt-in surface.
@@ -1280,8 +1248,7 @@ function wrapPlanDesignReviewOptIn(panel: string): string {
 
   const NOT_OPT_IN = '. A standard part\nof this review, not an opt-in — but **ADVISORY**:';
   const OPT_IN =
-    '. In /plan-design-review this panel is **opt-in** (unlike /design-review, which runs it ' +
-    'automatically) — but **ADVISORY**:';
+    '. In /plan-design-review this panel is **opt-in** — but **ADVISORY**:';
   if (!panel.includes(NOT_OPT_IN)) {
     throw new Error(
       'outside-voices resolver: could not find the shared panel\'s "standard part … not an opt-in" framing ' +
@@ -1313,7 +1280,7 @@ function wrapPlanDesignReviewOptIn(panel: string): string {
   const OPT_IN_GATE = `**Surface:** \`/plan-design-review\`.
 
 **Opt-in gate (this review only).** /plan-design-review runs the outside-voices design panel as an
-OPT-IN step — unlike /design-review, which runs it automatically. Before running the panel below,
+OPT-IN step. Before running the panel below,
 ask with AskUserQuestion:
 
 > "Want more outside design voices after the Outside Voice above? The panel runs the enabled voices

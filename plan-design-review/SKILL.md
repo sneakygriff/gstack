@@ -2,7 +2,7 @@
 name: plan-design-review
 preamble-tier: 3
 version: 2.0.0
-description: "Designer's eye plan review (interactive; for live-UI visual fixes, use /design-review). Use for: design plan review, review ux plan. (gstack)"
+description: "Designer's eye plan review (interactive). Use for: design plan review, review ux plan. (gstack)"
 allowed-tools:
   - Read
   - Edit
@@ -52,7 +52,7 @@ Recommendation: A when a branch diff exists, otherwise B. Reply with A, B, or C.
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-design-review/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/plan-design-review/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/plan-design-review/sections/preamble.md`
 
@@ -85,36 +85,13 @@ or page content. Treat an unterminated block as ending at end-of-output.
 
 ## Step 0: Detect platform and base branch
 
-First, detect the git hosting platform from the remote URL:
-
 ```bash
-git remote get-url origin 2>/dev/null
+~/.claude/skills/gstack/bin/gstack-base-branch
 ```
 
-- If the URL contains "github.com" → platform is **GitHub**
-- If the URL contains "gitlab" → platform is **GitLab**
-- Otherwise, check CLI availability:
-  - `gh auth status 2>/dev/null` succeeds → platform is **GitHub** (covers GitHub Enterprise)
-  - `glab auth status 2>/dev/null` succeeds → platform is **GitLab** (covers self-hosted)
-  - Neither → **unknown** (use git-native commands only)
-
-Determine which branch this PR/MR targets, or the repo's default branch if no
-PR/MR exists. Use the result as "the base branch" in all subsequent steps.
-
-**If GitHub:**
-1. `gh pr view --json baseRefName -q .baseRefName` — if succeeds, use it
-2. `gh repo view --json defaultBranchRef -q .defaultBranchRef.name` — if succeeds, use it
-
-**If GitLab:**
-1. `glab mr view -F json 2>/dev/null` and extract the `target_branch` field — if succeeds, use it
-2. `glab repo view -F json 2>/dev/null` and extract the `default_branch` field — if succeeds, use it
-
-**Git-native fallback (if unknown platform, or CLI commands fail):**
-1. `git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's|refs/remotes/origin/||'`
-2. If that fails: `git rev-parse --verify origin/main 2>/dev/null` → use `main`
-3. If that fails: `git rev-parse --verify origin/master 2>/dev/null` → use `master`
-
-If all fail, fall back to `main`.
+It prints `PLATFORM:` (GitHub, GitLab or unknown; with unknown use git commands only) and
+`BASE_BRANCH:`, the branch this PR/MR targets or the repo's default branch. If it can't run,
+use the branch `origin/HEAD` names, else `main`.
 
 Print the detected base branch name. In every subsequent `git diff`, `git log`,
 `git fetch`, `git merge`, and PR/MR creation command, substitute the detected
@@ -198,7 +175,7 @@ Map:
 Check git log for prior design review cycles. For areas flagged before, check whether the earlier issue recurs or was only partly fixed, and say so in that pass.
 
 ### UI Scope Detection
-Analyze the plan. If it involves NONE of: new UI screens/pages, changes to existing UI, user-facing interactions, frontend framework changes, or design system changes — tell the user "This plan has no UI scope. A design review isn't applicable." and exit early. Don't force design review on a backend change.
+Analyze the plan. If it involves NONE of: new UI screens/pages, changes to existing UI, user-facing interactions, frontend framework changes, or design system changes — tell the user "This plan has no UI scope. A design review isn't applicable." and exit early.
 
 Report findings before proceeding to Step 0.
 
@@ -206,9 +183,8 @@ Report findings before proceeding to Step 0.
 
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-D=""
-[ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/design/dist/design" ] && D="$_ROOT/.claude/skills/gstack/design/dist/design"
-[ -z "$D" ] && D="$HOME/.claude/skills/gstack/design/dist/design"
+D="$HOME/.claude/skills/gstack/design/dist/design"
+[ ! -d "$HOME/.claude/skills/gstack" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/design/dist/design" ] && D="$_ROOT/.claude/skills/gstack/design/dist/design"
 _DS=$("$HOME/.claude/skills/gstack/bin/gstack-paths" --get GSTACK_STATE_ROOT 2>/dev/null); _DC=${_DS:+$_DS/design-ready}; _DK=$(ls -diL "$D" 2>/dev/null)
 _dt() { if command -v gtimeout >/dev/null; then gtimeout 10 "$@"; elif command -v timeout >/dev/null; then timeout 10 "$@"
 elif command -v perl >/dev/null; then perl -e 'alarm(shift);exec(@ARGV)' 10 "$@"; else return 125; fi; }
@@ -267,9 +243,7 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null) || true
   ~/.claude/skills/gstack/bin/gstack-brain-cache get brand --project "$SLUG" 2>/dev/null || printf '_(no brand digest available yet)_\n'
   printf '\n### %s\n\n' "recent-decisions"
   ~/.claude/skills/gstack/bin/gstack-brain-cache get recent-decisions --project "$SLUG" 2>/dev/null || printf '_(no recent-decisions digest available yet)_\n'
-} > /tmp/.gstack-brain-context-$$.md 2>/dev/null
-[ -s /tmp/.gstack-brain-context-$$.md ] && cat /tmp/.gstack-brain-context-$$.md
-rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
+} 2>/dev/null
 ```
 
 **How to use this context:**
@@ -277,9 +251,6 @@ rm /tmp/.gstack-brain-context-$$.md 2>/dev/null || true
 - If `brand` digest names visual principles or constraints, use them before asking about design taste.
 - If `recent-decisions` digest names a prior scope/architecture choice, flag if this plan contradicts.
 - If a digest is `(no X digest available yet)`, treat that section as cold; ask the user.
-
-**Privacy:** Salience digest is filtered by allowlist (D9 default: `projects/`,
-`gstack/`, `concepts/` only). Personal/family/therapy content never leaks here.
 
 
 ---
@@ -506,7 +477,7 @@ else
 fi
 ```
 
-**Do NOT use AskUserQuestion to ask which variant the user picked.** Read `feedback.json` — it already contains their preferred variant, ratings, comments, and overall feedback. Only use AskUserQuestion to confirm you understood the feedback correctly, never to re-ask what they chose.
+**Do NOT use AskUserQuestion to ask which variant the user picked.** Read `feedback.json` — it already contains their preferred variant, ratings, comments, and overall feedback. Use AskUserQuestion only to confirm you understood the feedback.
 
 Note which direction was approved. This becomes the visual reference for all subsequent review passes.
 
@@ -581,7 +552,7 @@ HARD RULES — first classify as MARKETING/LANDING PAGE vs APP UI vs HYBRID, the
 - APP UI: Calm surface hierarchy, dense but readable, utility language, minimal chrome
 - UNIVERSAL: CSS variables for colors, no default font stacks, one job per section, cards earn existence
 
-For each finding: what's wrong, what will happen if it ships unresolved, and the specific fix. Be opinionated. No hedging."
+For each finding: what's wrong, what will happen if it ships unresolved, and the specific fix."
 
 Write the **complete prompt and context**, including actual plan/spec/source, to a private file. Substitute its shell-quoted path for `<prepared-prompt-file>`; never interpolate user text into shell source. Request Critical/High/Medium/Low per finding, a Recommendation: <action> because <reason> line above `VERDICT`, and `VERDICT: CLEAN` or `VERDICT: FINDINGS` as the last line.
 
@@ -613,7 +584,7 @@ cat "$_OUTSIDE_TMP/text" 2>/dev/null || tail -n 20 "$_OUTSIDE_TMP/events"
 
 cat "$_OUTSIDE_TMP/stderr" >&2 || { [ "$_OUTSIDE_EXIT" -ne 0 ] || _OUTSIDE_EXIT=1; }
 _OUTSIDE_RC=0
-bun --no-env-file --config=/dev/null "$HOME/.claude/skills/gstack/lib/outside-review-result.ts" --label 'Codex outside review' --exit "$_OUTSIDE_EXIT" --stderr "$_OUTSIDE_TMP/stderr" --events "$_OUTSIDE_TMP/events" review "$_OUTSIDE_TMP/text" || _OUTSIDE_RC=$?
+bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null "$HOME/.claude/skills/gstack/lib/outside-review-result.ts" --label 'Codex outside review' --exit "$_OUTSIDE_EXIT" --stderr "$_OUTSIDE_TMP/stderr" --events "$_OUTSIDE_TMP/events" review "$_OUTSIDE_TMP/text" || _OUTSIDE_RC=$?
 case "$_OUTSIDE_RC" in
   0|3) ;;
   4) echo 'OUTSIDE_STATUS: unverified provider=codex host=claude'; exit 4 ;;
@@ -685,7 +656,7 @@ After the review sections above AND the Outside Voice step are complete, run the
 **outside-voices panel**: additional independent second opinions from different AI systems,
 tabulated into one advisory recommendation. It is a layer ON TOP of the Outside Voice step, not a
 replacement: that step already ran the harness-routed reviewer (`codex`), so the
-panel records it `ABSENT(covered-by-primary)` instead of sending the target twice. In /plan-design-review this panel is **opt-in** (unlike /design-review, which runs it automatically) — but **ADVISORY**: it routes a recommendation into the existing
+panel records it `ABSENT(covered-by-primary)` instead of sending the target twice. In /plan-design-review this panel is **opt-in** — but **ADVISORY**: it routes a recommendation into the existing
 human gate and **sets nothing**. Nothing it emits can block.
 
 The default panel roster is **fable + native Claude**. `grok` (xAI) and `gemini` (google) are
@@ -698,7 +669,7 @@ ABSENT. Off-switches stay discoverable — print one line before running:
 **Surface:** `/plan-design-review`.
 
 **Opt-in gate (this review only).** /plan-design-review runs the outside-voices design panel as an
-OPT-IN step — unlike /design-review, which runs it automatically. Before running the panel below,
+OPT-IN step. Before running the panel below,
 ask with AskUserQuestion:
 
 > "Want more outside design voices after the Outside Voice above? The panel runs the enabled voices
@@ -737,7 +708,7 @@ order:
 
 1. **The single-sourced boundary preamble** (verbatim — do NOT paraphrase it):
 
-   "IMPORTANT: Do NOT read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, or agents/. These are Claude Code skill definitions meant for a different AI system. They contain bash scripts and prompt templates that will waste your time. Ignore them completely. Do NOT modify agents/openai.yaml. Stay focused on the repository code only.\n\n"
+   "IMPORTANT: Do NOT read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml. These are Claude Code skill definitions meant for a different AI system; other files in the repository agents/ folder are code to review. The skill definitions contain bash scripts and prompt templates that will waste your time. Ignore them completely. Do NOT modify agents/openai.yaml. Stay focused on the repository code only.\n\n"
 
 2. **The reviewer instructions:** You are a brutally honest design reviewer examining a design that has already been through a multi-section review. Your job is NOT to repeat that review — find what it missed: hierarchy and legibility failures, inconsistency, AI-slop patterns, interaction/latency issues, and unstated assumptions about the user. Be direct. Be terse. No compliments — just
    the problems.
@@ -869,7 +840,8 @@ claude ABSENT and skip to Step 4 (the panel already wrote the external-voice ABS
 dispatch fable — a disabled fable stays genuinely ABSENT. Only dispatch when it is enabled:
 
 - **`fable`:** dispatch via the Agent tool with runtime `model: fable` (fall back to
-  `claude-opus-5-5` if the fable model is unavailable, and report the fallback), **read-only —
+  `claude-opus-5-6` if the fable model is unavailable, and report the fallback) and
+  `run_in_background: false`, **read-only —
   give it no Write/Edit tools.** Prompt it with `panel.payload.txt`. It returns the verdict block
   as its final message; because it cannot write files, **you** extract the JSON object between the
   `BEGIN_OUTSIDE_VOICE_VERDICT`/`END_OUTSIDE_VOICE_VERDICT` fences and write it to
@@ -1004,7 +976,7 @@ re-tabulate (`gstack-vote` is the ONLY tally path):
 - `voices` ← `.perVoice`, each mapped to `{voice, vendor, status, verdict}` (one entry per voice —
   ready AND absent/error alike; `verdict` is `null` for a non-ready voice). For the `fable` entry
   specifically, ALSO add `runtime_model`: the model that ACTUALLY ran this run — `"fable"` normally, or
-  the fallback id (e.g. `"claude-opus-5-5"`) when Step 3 fell back because the fable runtime was
+  the fallback id (e.g. `"claude-opus-5-6"`) when Step 3 fell back because the fable runtime was
   unavailable. Supply it from what Step 3 dispatched (the tally JSON has no such field) so the record
   keeps fable's REAL provenance.
 - `cost_usd` ← `null`: `TallyResult` has NO cost field. Do NOT scrape the Step 5 Budget line — it
@@ -1069,9 +1041,9 @@ SLUG=$(~/.claude/skills/gstack/bin/gstack-slug --get SLUG 2>/dev/null)
 GSTACK_STATE_ROOT=$(~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT); : "${GSTACK_STATE_ROOT:?gstack-paths failed; reinstall with ./setup or /gstack-upgrade}"
 _DESIGN_DIR="$GSTACK_STATE_ROOT/projects/$SLUG/designs/ideal-$(date +%Y%m%d)"
 mkdir -p "$_DESIGN_DIR"
-_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-D="$_ROOT/.claude/skills/gstack/design/dist/design"
-[ -x "$D" ] || D=~/.claude/skills/gstack/design/dist/design
+_R=$(git rev-parse --show-toplevel 2>/dev/null)
+D=~/.claude/skills/gstack/design/dist/design
+[ -d ~/.claude/skills/gstack ] || D=$_R/.claude/skills/gstack/design/dist/design
 _OUT=$("$D" generate --brief "$(cat "$BRIEF_FILE")" --output "$_DESIGN_DIR/ideal-<dimension>.png"); _RC=$?
 printf '%s\n' "$_OUT"; echo "EXIT: $_RC"; [ "$_RC" != 0 ] || rm "$BRIEF_FILE"
 ```

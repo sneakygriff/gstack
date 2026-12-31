@@ -118,7 +118,10 @@ describe('autobuilder-loop forum vs outside-voices panel — divergence pin (M3 
     test('all autobuilder entrypoints and sections are included in the policy scan', () => {
       const dir = path.join(ROOT, 'autobuilder-loop');
       const entries = fs.readdirSync(dir).filter((f) => !f.startsWith('.'));
-      expect(entries.sort()).toEqual(['SKILL.md', 'SKILL.md.tmpl', 'autobuilder-preflight.js', 'autobuilder-unit.js', 'sections']);
+      expect(entries.sort()).toEqual(['SKILL.md', 'SKILL.md.tmpl', 'autobuilder-preflight.js', 'autobuilder-unit.js', 'references', 'sections']);
+      // Seat C's frozen checklist files; they carry review criteria, no gate or tally.
+      expect(fs.readdirSync(path.join(dir, 'references')).sort()).toEqual(['blocker-gate.md', 'review-checklist.md']);
+      for (const f of ['blocker-gate.md', 'review-checklist.md']) expect(fs.readFileSync(path.join(dir, 'references', f), 'utf8')).not.toMatch(/tallyVoices|gstack-vote/);
       const manifest = JSON.parse(fs.readFileSync(path.join(sectionDir, 'manifest.json'), 'utf8'));
       const covered = ['manifest.json', 'preservation.json', ...manifest.sections.flatMap((entry: { file: string }) => [entry.file, `${entry.file}.tmpl`])];
       expect(fs.readdirSync(sectionDir).filter(f => !f.startsWith('.')).sort()).toEqual(covered.sort());

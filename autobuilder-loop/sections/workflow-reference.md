@@ -103,7 +103,7 @@ PASS|FAIL|INVALID|ABSENT, p1_count, substituted}` — Seat X's copied from the h
 The unit workflow executes these recipes. When executing a gate manually or diagnosing its
 evidence, load the following section; routine Workflow execution does not need this recipe text.
 
-> **STOP.** Before executing a gate manually without Workflow, or diagnosing gate evidence, Read `sections/manual-gate.md` relative to the installed `autobuilder-loop`/`gstack-autobuilder-loop` SKILL.md directory in full and follow it.
+> **STOP.** Before executing a gate manually without Workflow, or diagnosing gate evidence, Read `sections/manual-gate.md` relative to the installed `gstack-autobuilder-loop` SKILL.md directory in full and follow it.
 > Use this host's installed path, never the product working directory or another host's assets.
 > Missing or unreadable section: BLOCKED. Never infer gate instructions from memory.
 

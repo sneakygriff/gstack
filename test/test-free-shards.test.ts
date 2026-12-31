@@ -34,6 +34,8 @@ import {
   ciPlanMatrix,
   MAX_CI_JOB_TIMEOUT_MINUTES,
   createFreeCiPlan,
+  createWindowsCiPlan,
+  loadWindowsFreeTestDurations,
   validateFreeCiPlan,
   verifyFreeCiResults,
   eligibleFreeRetryFiles,
@@ -138,10 +140,8 @@ describe('test-free-shards: isolated CI and explicit quick feedback', () => {
     expect(selectQuickFreeFiles(candidates, measured)).toEqual([...QUICK_CORE, ...files.slice(0, 2)]);
     expect(QUICK_CORE.every(file => collectFreeTestFiles(ROOT).includes(file))).toBe(true);
     expect(selectQuickFreeFiles([
-      'test/qa-functional-observer.test.ts', 'test/qa-checkpoint-evidence.test.ts',
-      'test/test-free-shards-capture.test.ts', 'test/qa-exploratory-callers.test.ts',
+      'test/test-free-shards-capture.test.ts', 'test/review-enum-lifecycle.test.ts',
     ], {})).toEqual([
-      'test/qa-functional-observer.test.ts', 'test/qa-checkpoint-evidence.test.ts',
       'test/test-free-shards-capture.test.ts',
     ]);
   });
@@ -387,7 +387,6 @@ describe('test-free-shards: Windows curation', () => {
     expect(result.safe).toContain('test/claude-code-runner.test.ts');
     expect(result.safe).toContain('test/claude-code-windows-job.test.ts');
     expect(result.safe).toContain('test/qa-deadline.test.ts');
-    expect(result.safe).toContain('test/qa-deadline-selection.test.ts');
     // These replay real callbacks with injected subprocess/SDK boundaries.
     // Fixture-only bin paths must not hide the native PATH/supervision checks.
     expect(result.safe).toContain('test/setup-gbrain-remote-caller.test.ts');
@@ -401,16 +400,10 @@ describe('test-free-shards: Windows curation', () => {
 
   test('retains native POSIX coverage in the full suite without admitting it to the Windows profile', () => {
     const posixOnly = [
-      'test/qa-functional-fixture.test.ts',
       'test/qa-functional-observer-atomic.test.ts',
-      'test/docsync-report-interface.test.ts',
     ];
     const portable = [
-      'test/docsync-lifecycle-interface.test.ts',
-      'test/docsync-authority.test.ts',
-      'test/qa-browser-preservation.test.ts',
       'test/review-enum-lifecycle.test.ts',
-      'test/shared-libs-source-reads.test.ts',
     ];
     const fullSuite = collectFreeTestFiles(ROOT);
     for (const file of [...posixOnly, ...portable]) expect(fullSuite).toContain(file);
@@ -1018,6 +1011,37 @@ describe('test-free-shards: duration-aware packing (full-suite LPT)', () => {
   test('every file lands in exactly one shard', () => {
     const { shards } = packShardsByDuration(files, 3, {});
     expect(shards.flat().sort()).toEqual([...files].sort());
+  });
+
+  test('stratified packing balances seeded load without letting unseeded p99 weights starve sibling shards', () => {
+    // 12 seeded files (total 240s = 80s per shard across 3 shards) + 4 unseeded
+    // files with a 60s outlier pushing p99 high. Naive LPT dumps unseeded
+    // phantom weights onto two shards and piles extra real work onto shard 0.
+    const seededFiles = Array.from({ length: 12 }, (_, i) => `test/seeded-${String(i).padStart(2, '0')}.test.ts`);
+    const unseededFiles = Array.from({ length: 4 }, (_, i) => `test/unseeded-${i}.test.ts`);
+    const durations: Record<string, number> = Object.fromEntries(
+      seededFiles.map((f, i) => [f, i === 0 ? 60_000 : i < 4 ? 30_000 : 11_250]),
+    );
+    const { shards, predictedMs } = packShardsByDuration([...seededFiles, ...unseededFiles], 3, durations, 45_000);
+    expect(shards.flat().sort()).toEqual([...seededFiles, ...unseededFiles].sort());
+    const seededTotals = shards.map(s => s.reduce((sum, f) => sum + (durations[f] ?? 0), 0));
+    const unseededCounts = shards.map(s => s.filter(f => durations[f] === undefined).length);
+    // Seeded work stays tight across all 3 shards and unseeded files spread 1–2 each.
+    expect(Math.max(...seededTotals) - Math.min(...seededTotals)).toBeLessThanOrEqual(15_000);
+    expect(Math.max(...unseededCounts) - Math.min(...unseededCounts)).toBeLessThanOrEqual(1);
+    // Conservative predictedMs uses the explicit global fallback override for each unseeded file.
+    shards.forEach((s, i) => {
+      expect(predictedMs[i]).toBe(seededTotals[i] + unseededCounts[i] * 45_000);
+    });
+  });
+
+  test('createWindowsCiPlan preserves joint-LPT budget headroom when unseeded files exceed shard count', () => {
+    const safe = curateWindowsSafe(collectFreeTestFiles()).safe;
+    const durations = loadWindowsFreeTestDurations();
+    const extraUnseeded = Array.from({ length: 6 }, (_, i) => `test/synthetic-new-windows-${i}.test.ts`);
+    const plan = createWindowsCiPlan([...safe, ...extraUnseeded], 8, 720_000, durations, 'rev', 1);
+    expect(plan.shards.length).toBeLessThanOrEqual(16);
+    expect(plan.shards.every(s => s.predictedMs <= 720_000)).toBe(true);
   });
 
   test('invalid shard count throws', () => {

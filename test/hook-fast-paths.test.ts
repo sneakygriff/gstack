@@ -19,7 +19,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { ASK_NOTE } from '../hosts/claude/hooks/destructive-guard-hook.ts';
 import { freezePrecheck, plainlyInside } from '../hosts/claude/hooks/freeze-precheck.ts';
-import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, carefulFastAllow, commandIsPlainReadOnly } from '../lib/careful-prefilter';
+import { CHECK_CAREFUL_SHA256, HOOK_EXTRACT_SHA256, PREFILTER_RULES, SHELL_WORDS_SHA256, carefulFastAllow, commandIsPlainReadOnly } from '../lib/careful-prefilter';
 import { HOOK_FIELDS_ENV, HOOK_FIELDS_FLAG, hookFields, parseHookPayload } from '../lib/hook-payload';
 import { EDGE_COMMANDS, PREFILTER_MUTANTS, generateCommands, generateFreezeCases, makeFreezeLayout, type FreezeLayout } from './helpers/hook-fuzz';
 
@@ -166,21 +166,21 @@ describe.skipIf(!POSIX)('hook JSON string encoder', () => {
     expect(fs.existsSync(path.join(dir, 'started'))).toBe(false);
   });
 
-  test('any other character goes to the parser as before', () => {
+  test('any other character is escaped without starting a parser', () => {
     const others = ['say "hi"', 'back\\slash', 'two\nlines', 'tab\there', 'caf\u00e9', 'bell\u0007', 'del\u007f', 'dollar $x', 'tick `x`', 'star *', 'amp &', 'lt <', 'gt >', 'pipe |', 'semi; ok', 'hash #', 'bang !', 'brace {', 'tilde ~', 'caret ^', 'question?'];
     for (const text of others) expect({ text, parsed: JSON.parse(encode(text, process.env.PATH ?? '')) }).toEqual({ text, parsed: text });
     for (const text of ['say "hi"', 'two\nlines', 'caf\u00e9', 'question?', 'star *']) {
       const dir = stubs();
-      encode(text, `${dir}:/usr/bin:/bin`);
-      expect({ text, started: fs.existsSync(path.join(dir, 'started')) }).toEqual({ text, started: true });
+      expect({ text, parsed: JSON.parse(encode(text, `${dir}:/usr/bin:/bin`)) }).toEqual({ text, parsed: text });
+      expect({ text, started: fs.existsSync(path.join(dir, 'started')) }).toEqual({ text, started: false });
     }
   });
 
-  test('with no parser on PATH the old stripped fallback still answers', () => {
+  test('with no parser on PATH the whole text is still there', () => {
     const dir = fs.mkdtempSync(path.join(base, 'noparser-'));
     for (const tool of ['tr', 'cat']) fs.symlinkSync(Bun.which(tool)!, path.join(dir, tool));
-    const out = runSync([Bun.which('bash')!, '-c', ENCODE_DRIVER, 'driver', EXTRACT, '[careful] plain (text)'], '', repo, env(state, { PATH: dir })).out;
-    expect(out).toBe('"careful plain text"');
+    const out = runSync([Bun.which('bash')!, '-c', ENCODE_DRIVER, 'driver', EXTRACT, '[careful] plain (text), "caf\u00e9"'], '', repo, env(state, { PATH: dir })).out;
+    expect(JSON.parse(out)).toBe('[careful] plain (text), "caf\u00e9"');
   });
 });
 
@@ -216,6 +216,13 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     const actual = createHash('sha256').update(fs.readFileSync(EXTRACT)).digest('hex');
     if (actual !== HOOK_EXTRACT_SHA256) {
       throw new Error(`careful/bin/hook-extract.sh changed (sha256 ${actual}), so the prefilter now passes nothing. Check that check-careful.sh still loads it and that its fields reader still reads what lib/hook-payload.ts writes, then set HOOK_EXTRACT_SHA256 in lib/careful-prefilter.ts to that value.`);
+    }
+  });
+
+  test('the prefilter was checked against this shell-words.awk', () => {
+    const actual = createHash('sha256').update(fs.readFileSync(path.join(ROOT, 'careful/bin/shell-words.awk'))).digest('hex');
+    if (actual !== SHELL_WORDS_SHA256) {
+      throw new Error(`careful/bin/shell-words.awk changed (sha256 ${actual}), so the prefilter now passes nothing. Re-check PREFILTER_RULES in lib/careful-prefilter.ts against it, add a new kind of command's words to test/helpers/hook-fuzz.ts, then set SHELL_WORDS_SHA256 to that value.`);
     }
   });
 
@@ -295,7 +302,7 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     fs.symlinkSync(process.execPath, path.join(bunOnly, 'bun'));
     expect(carefulFastAllow(payload, ROOT, { ...env(), PATH: bunOnly })).toBe(true);
     const copy = fs.mkdtempSync(path.join(base, 'install-'));
-    for (const rel of ['careful/bin/check-careful.sh', 'careful/bin/hook-extract.sh', 'bin/gstack-state-root.sh']) {
+    for (const rel of ['careful/bin/check-careful.sh', 'careful/bin/hook-extract.sh', 'careful/bin/shell-words.awk', 'bin/gstack-state-root.sh']) {
       fs.mkdirSync(path.dirname(path.join(copy, rel)), { recursive: true });
       fs.copyFileSync(path.join(ROOT, rel), path.join(copy, rel));
     }
@@ -303,6 +310,9 @@ describe.skipIf(!POSIX)('destructive-command prefilter', () => {
     fs.appendFileSync(path.join(copy, 'careful/bin/check-careful.sh'), '# a later rule\n');
     expect(carefulFastAllow(payload, copy, env())).toBe(false);
     fs.copyFileSync(CHECK, path.join(copy, 'careful/bin/check-careful.sh'));
+    fs.rmSync(path.join(copy, 'careful/bin/shell-words.awk'));
+    expect(carefulFastAllow(payload, copy, env())).toBe(false);
+    fs.copyFileSync(path.join(ROOT, 'careful/bin/shell-words.awk'), path.join(copy, 'careful/bin/shell-words.awk'));
     const helper = path.join(copy, 'careful/bin/hook-extract.sh');
     fs.appendFileSync(helper, '# a local edit\n');
     expect(carefulFastAllow(payload, copy, env())).toBe(false);

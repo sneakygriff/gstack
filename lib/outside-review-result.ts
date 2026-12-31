@@ -73,8 +73,11 @@ export const QUOTA_FAILURE = /usage limit|insufficient_quota|exceeded your curre
 export const BUDGET_FAILURE = /(?:http(?:\/\d(?:\.\d)?)?|status|code|error)\b[\s:="']{0,4}402\b|\b402\s+payment|payment[\s_-]?required/i;
 /** How lib/claude-code.ts opens its budget stop (a 402 or a usage limit): read as budget_exhausted, never as Codex's quota stop. */
 export const CLAUDE_CODE_BUDGET_STOP = "Claude Code's provider refused the call because";
-/** OpenAI's cyber-security refusal (R95): Capy relays it as `OpenAI key declined the request: cyber_policy: ...`; read from error lines only. */
+/** OpenAI's cyber-security refusal: Capy relays it as `OpenAI key declined the request: cyber_policy: ...`; read from error lines only. */
 export const CYBER_POLICY_REFUSAL = /\bcyber_policy\b/;
+/** Provider content-policy refusal reported in error text or reply prose. */
+export const CONTENT_POLICY_REFUSAL = /\bcontent_policy\b/i;
+
 /** A plain HTTP 429 or rate limit: transient, so a separate reason from the quota. */
 export const RATE_LIMIT_FAILURE = /rate.?limit|too many requests|(?:^|[^0-9])429(?:[^0-9]|$)/i;
 /** `codex review` transcript on stderr: a command that ran prints " succeeded in Nms:". */
@@ -109,7 +112,7 @@ function failureEventMessages(events: string): string[] {
 }
 
 function stderrHead(stderr: string): string | undefined {
-  return stderr.split(/\r?\n/).map(line => line.trim()).find(Boolean)?.slice(0, 240);
+  return stderr.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('NOTICE: '))?.slice(0, 240);
 }
 
 function execution(input: OutsideReviewInput, token?: VerdictToken): OutsideReviewClassification['execution'] {
@@ -119,6 +122,8 @@ function execution(input: OutsideReviewInput, token?: VerdictToken): OutsideRevi
   const hostErrors = (input.providerError ?? '').split(/\r?\n/).map(line => line.trim());
   const cyber = hostErrors.find(line => CYBER_POLICY_REFUSAL.test(line));
   if (cyber) return { state: 'unavailable', reason: 'cyber_policy_refused', detail: cyber.slice(0, 240) };
+  const hostContent = hostErrors.find(line => CONTENT_POLICY_REFUSAL.test(line));
+  if (hostContent) return { state: 'unavailable', reason: 'review_refused', detail: hostContent.slice(0, 240) };
   const hostBudget = hostErrors.find(line => BUDGET_FAILURE.test(line));
   if (hostBudget) return { state: 'unavailable', reason: 'budget_exhausted', detail: hostBudget.slice(0, 240) };
   const hostQuota = hostErrors.find(line => QUOTA_FAILURE.test(line));
@@ -130,6 +135,8 @@ function execution(input: OutsideReviewInput, token?: VerdictToken): OutsideRevi
     const errors = exit === 124 ? [] : final !== undefined ? [final] : codexErrorLines(stderr);
     const refusal = errors.find(line => CYBER_POLICY_REFUSAL.test(line));
     if (refusal) return { state: 'unavailable', reason: 'cyber_policy_refused', detail: refusal.slice(0, 240) };
+    const contentRefusal = errors.find(line => CONTENT_POLICY_REFUSAL.test(line));
+    if (contentRefusal) return { state: 'unavailable', reason: 'review_refused', detail: contentRefusal.slice(0, 240) };
     const budget = errors.find(line => BUDGET_FAILURE.test(line) || line.includes(CLAUDE_CODE_BUDGET_STOP));
     if (budget) return { state: 'unavailable', reason: 'budget_exhausted', detail: budget.slice(0, 240) };
     const quota = errors.find(line => QUOTA_FAILURE.test(line));

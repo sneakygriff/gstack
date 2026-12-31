@@ -204,7 +204,7 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
   test('permanently-red CI loop: 1, 2, 3 ok; 4th trips kind=ci-retry and stays tripped until reset', () => {
     const init = runBin(BREAKER_BIN, ['init', '--run', 'ci-red']);
     expect(init.status).toBe(EXIT_OK);
-    expect(init.stdout).toMatch(/^BREAKER: ok run=ci-red initialized=true ci_retry=0\/3 fix_round=0\/2 mutation=0\/20/);
+    expect(init.stdout).toMatch(/^BREAKER: ok run=ci-red initialized=true ci_retry=0\/3 fix_round=0\/unbounded mutation=0\/20/);
 
     for (let i = 1; i <= 3; i += 1) {
       const r = runBin(BREAKER_BIN, ['record', '--run', 'ci-red', '--kind', 'ci-retry', '--reason', `red attempt ${i}`]);
@@ -256,8 +256,17 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
     expect(afterReset.stdout).toContain('BREAKER: ok run=ci-red ci_retry=0/3');
   });
 
-  test('runaway review-fix loop: exceeds maxFixRounds -> BREAKER_TRIPPED kind=fix-round', () => {
-    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-loop']).status).toBe(EXIT_OK);
+  test('review-fix loop: fix-rounds have no limit, the old settings for one are ignored, and --max-fix-rounds trips for the run that asked', () => {
+    const old = { GSTACK_REVIEW_CAP_MODE: 'fixed2', GSTACK_REVIEW_CONVERGENCE_ROLLBACK: '1', GSTACK_REVIEW_CONVERGENCE_PILOT: '0', GSTACK_CONVERGENCE_DISABLED: '1' };
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-conv'], old).status).toBe(EXIT_OK);
+    for (let i = 1; i <= 5; i += 1) {
+      const r = runBin(BREAKER_BIN, ['record', '--run', 'fix-conv', '--kind', 'fix-round', '--reason', `converging round ${i}`], old);
+      expect(r.status).toBe(EXIT_OK);
+      expect(r.stdout).toContain(`fix_round=${i}/unbounded`);
+    }
+
+    // Explicit --max-fix-rounds 2 trips fail-closed on round 3
+    expect(runBin(BREAKER_BIN, ['init', '--run', 'fix-loop', '--max-fix-rounds', '2']).status).toBe(EXIT_OK);
     expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-loop', '--kind', 'fix-round']).status).toBe(EXIT_OK);
     expect(runBin(BREAKER_BIN, ['record', '--run', 'fix-loop', '--kind', 'fix-round']).status).toBe(EXIT_OK);
     const third = runBin(BREAKER_BIN, ['record', '--run', 'fix-loop', '--kind', 'fix-round', '--reason', 'third review bounce']);
@@ -483,8 +492,8 @@ describe('circuit breaker fault injection (lib + bin/gstack-breaker)', () => {
 });
 
 describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and telemetry-sync', () => {
-  test('bin/gstack-ship-release blocks push, finish (commit), and version with 0 commits/pushes/writes; normal when unset', () => {
-    const { bare, work, head } = setupTempGitRepo();
+  test('bin/gstack-ship-release blocks push and version with 0 commits/pushes/writes; normal when unset', () => {
+    const { bare, work } = setupTempGitRepo();
     const remoteBefore = runGit(bare, ['for-each-ref', '--format=%(refname) %(objectname)']);
     const versionBefore = fs.readFileSync(path.join(work, 'VERSION'), 'utf8');
 
@@ -493,23 +502,11 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(pushRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
     expect(pushRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:push target=feat/sample');
 
-    // Finish (commit) blocked
-    fs.writeFileSync(path.join(work, 'VERSION'), '0.1.1.0\n');
-    const finishRes = runBin(SHIP_RELEASE_BIN, ['finish', '--base', 'main', '--reviewed-tree', 'abc', '--docs-post', 'none.json'], { GSTACK_DRY_RUN: '1' }, work);
-    expect(finishRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
-    expect(finishRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:finish target=main');
-    expect(runGit(work, ['rev-parse', 'HEAD'])).toBe(head);
-
-    // Restore VERSION and verify version, accept, and nested -h cannot bypass dry-run
-    fs.writeFileSync(path.join(work, 'VERSION'), versionBefore);
+    // version and a nested -h cannot bypass dry-run
     const verRes = runBin(SHIP_RELEASE_BIN, ['version', '--base', 'main', '--bump', 'micro'], { GSTACK_DRY_RUN: 'true' }, work);
     expect(verRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
     expect(verRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:version target=main');
     expect(fs.readFileSync(path.join(work, 'VERSION'), 'utf8')).toBe(versionBefore);
-
-    const acceptRes = runBin(SHIP_RELEASE_BIN, ['accept', '--base', 'main', '--lane', 'tests=true'], { GSTACK_DRY_RUN: '1' }, work);
-    expect(acceptRes.status).toBe(EXIT_DRY_RUN_BLOCKED);
-    expect(acceptRes.stdout.trim()).toBe('DRY_RUN_BLOCKED: action=ship-release:accept target=main');
 
     const nestedH = runBin(SHIP_RELEASE_BIN, ['push', '--branch', 'feat/sample', '-h'], { GSTACK_DRY_RUN: '1' }, work);
     expect(nestedH.status).toBe(EXIT_DRY_RUN_BLOCKED);
@@ -519,7 +516,7 @@ describe('GSTACK_DRY_RUN=1 side-effect guards on ship-release, ship-queue, and t
     expect(runGit(bare, ['for-each-ref', '--format=%(refname) %(objectname)'])).toBe(remoteBefore);
     // Dry-run intents logged
     const entries = fs.readFileSync(dryRunLogPath(makeEnv()), 'utf8').trim().split('\n').map(l => JSON.parse(l));
-    expect(entries.map(e => e.action)).toEqual(['ship-release:push', 'ship-release:finish', 'ship-release:version', 'ship-release:accept', 'ship-release:push']);
+    expect(entries.map(e => e.action)).toEqual(['ship-release:push', 'ship-release:version', 'ship-release:push']);
 
     // Top-level and nested --help still work under GSTACK_DRY_RUN=1 (matching lib/ship-release.ts)
     expect(runBin(SHIP_RELEASE_BIN, ['--help'], { GSTACK_DRY_RUN: '1' }, work).status).toBe(EXIT_OK);

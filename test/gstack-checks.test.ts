@@ -10,11 +10,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
-import { VERDICT_BASIS_VERSION, declaredVerify, healthStack, isOfflineEnv, ledgerPath, manifestChecks, quickLine, readLedger, testVerdict, type Outcome } from '../lib/checks';
+import { HEALTH_STACK_FILES, VERDICT_BASIS_VERSION, declaredVerify, detectChecks, detectLocalTestRunner, findHealthStackFile, healthDimensions, healthStack, isOfflineEnv, ledgerPath, manifestChecks, quickLine, readLedger, testVerdict, type Outcome } from '../lib/checks';
 import { mergeTestOutcomes } from '../lib/checks-fallback';
+import { runScriptSync } from '../lib/script-invocation';
 import { parseSummary } from '../lib/pregate/summary';
 import type { CheckResult } from '../lib/pregate/types';
-import { BASE_PREGATE, ROOT, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
+import { BASE_PREGATE, BIN, ROOT, cleanup, commit, makeFixtureRepo, runBin, write, type FixtureRepo } from './helpers/pregate-fixture';
 
 const repos: FixtureRepo[] = [];
 const dirs: string[] = [];
@@ -99,6 +100,206 @@ describe('detection', () => {
     fs.writeFileSync(path.join(py, 'pyproject.toml'), '[tool.ruff]\nline-length = 100\n[tool.mypy]\nstrict = true\n');
     expect(manifestChecks(py).map(c => c.command)).toEqual(['ruff check .', 'mypy .']);
   });
+
+  // Value: protects=Health Stack discovery reads AGENTS.md and GEMINI.md as well as CLAUDE.md in deterministic
+  //   CLAUDE.md > AGENTS.md > GEMINI.md precedence across healthDimensions, detectChecks, detectLocalTestRunner,
+  //   and the real bin/gstack-checks detect --for health CLI; fails_when=AGENTS.md-only repos detect 0/3 commands,
+  //   CLAUDE.md control regresses, multi-file precedence drifts, or unrelated AGENTS.md blocks fallback;
+  //   why_new=multi-host Health Stack discovery; seam=real bin/gstack-checks detect --for health + lib/checks helpers
+  test('Health Stack discovers AGENTS.md and GEMINI.md with CLAUDE.md > AGENTS.md > GEMINI.md precedence', () => {
+    expect(HEALTH_STACK_FILES).toEqual(['CLAUDE.md', 'AGENTS.md', 'GEMINI.md']);
+    const bareHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-home-'));
+    dirs.push(bareHome);
+    const cliEnv = { ...process.env, HOME: bareHome };
+    const mk = (prefix: string, files: Record<string, string>) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+      dirs.push(dir);
+      for (const [rel, body] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+        fs.writeFileSync(path.join(dir, rel), body);
+      }
+      return dir;
+    };
+    const healthCli = (cwd: string) => {
+      const r = runScriptSync(BIN('gstack-checks'), ['detect', '--for', 'health'], { cwd, env: cliEnv, encoding: 'utf8', timeout: 60_000 });
+      expect(r.status, r.stderr).toBe(0);
+      return (r.stdout ?? '').split(/\r?\n/).filter(Boolean);
+    };
+
+    const customStack = '# Project\n\n## Health Stack\n\n- typecheck: bun run typecheck\n- lint: bun run lint\n- test: bun test\n';
+
+    // 1. AGENTS.md-only repo detects all 3/3 commands (and handles CRLF line endings).
+    const agentsOnly = mk('gstack-checks-agents-only-', { 'AGENTS.md': customStack });
+    const agentsHealth = healthDimensions(agentsOnly, { PATH: '', HOME: bareHome });
+    expect(agentsHealth.checks).toEqual([
+      { dimension: 'typecheck', command: 'bun run typecheck', source: 'AGENTS.md Health Stack' },
+      { dimension: 'lint', command: 'bun run lint', source: 'AGENTS.md Health Stack' },
+      { dimension: 'test', command: 'bun test', source: 'AGENTS.md Health Stack' },
+    ]);
+    expect(agentsHealth.missing).toEqual([
+      { dimension: 'deadcode', reason: 'not in the AGENTS.md Health Stack section' },
+      { dimension: 'shell', reason: 'not in the AGENTS.md Health Stack section' },
+      { dimension: 'gbrain', reason: 'not in the AGENTS.md Health Stack section' },
+    ]);
+    const agentsLines = healthCli(agentsOnly);
+    expect(agentsLines).toEqual([
+      'DIMENSION typecheck bun run typecheck  (AGENTS.md Health Stack)',
+      'DIMENSION lint bun run lint  (AGENTS.md Health Stack)',
+      'DIMENSION test bun test  (AGENTS.md Health Stack)',
+      'DIMENSION deadcode none  (not in the AGENTS.md Health Stack section)',
+      'DIMENSION shell none  (not in the AGENTS.md Health Stack section)',
+      'DIMENSION gbrain none  (not in the AGENTS.md Health Stack section)',
+    ]);
+    expect(detectChecks(agentsOnly)).toEqual([
+      { name: 'typecheck', command: 'bun run typecheck', source: 'AGENTS.md Health Stack' },
+      { name: 'lint', command: 'bun run lint', source: 'AGENTS.md Health Stack' },
+    ]);
+    expect(detectLocalTestRunner(agentsOnly)).toEqual({
+      command: 'bun test',
+      source: 'AGENTS.md Health Stack',
+      kind: 'manifest-script',
+    });
+
+    const agentsCrlf = mk('gstack-checks-agents-crlf-', { 'AGENTS.md': customStack.replace(/\n/g, '\r\n') });
+    expect(healthDimensions(agentsCrlf, { PATH: '', HOME: bareHome }).checks).toEqual(agentsHealth.checks);
+
+    // 2. CLAUDE.md-only control detects all 3/3 commands identically with CLAUDE.md Health Stack source.
+    const claudeOnly = mk('gstack-checks-claude-only-', { 'CLAUDE.md': customStack });
+    const claudeHealth = healthDimensions(claudeOnly, { PATH: '', HOME: bareHome });
+    expect(claudeHealth.checks).toEqual([
+      { dimension: 'typecheck', command: 'bun run typecheck', source: 'CLAUDE.md Health Stack' },
+      { dimension: 'lint', command: 'bun run lint', source: 'CLAUDE.md Health Stack' },
+      { dimension: 'test', command: 'bun test', source: 'CLAUDE.md Health Stack' },
+    ]);
+    expect(claudeHealth.missing).toEqual([
+      { dimension: 'deadcode', reason: 'not in the CLAUDE.md Health Stack section' },
+      { dimension: 'shell', reason: 'not in the CLAUDE.md Health Stack section' },
+      { dimension: 'gbrain', reason: 'not in the CLAUDE.md Health Stack section' },
+    ]);
+    expect(healthCli(claudeOnly)).toEqual([
+      'DIMENSION typecheck bun run typecheck  (CLAUDE.md Health Stack)',
+      'DIMENSION lint bun run lint  (CLAUDE.md Health Stack)',
+      'DIMENSION test bun test  (CLAUDE.md Health Stack)',
+      'DIMENSION deadcode none  (not in the CLAUDE.md Health Stack section)',
+      'DIMENSION shell none  (not in the CLAUDE.md Health Stack section)',
+      'DIMENSION gbrain none  (not in the CLAUDE.md Health Stack section)',
+    ]);
+    expect(detectChecks(claudeOnly).map(c => [c.name, c.source])).toEqual([
+      ['typecheck', 'CLAUDE.md Health Stack'],
+      ['lint', 'CLAUDE.md Health Stack'],
+    ]);
+    expect(detectLocalTestRunner(claudeOnly)?.source).toBe('CLAUDE.md Health Stack');
+
+    // 3. GEMINI.md-only repo detects commands when neither CLAUDE.md nor AGENTS.md has Health Stack.
+    const geminiOnly = mk('gstack-checks-gemini-only-', { 'GEMINI.md': customStack });
+    expect(healthDimensions(geminiOnly, { PATH: '', HOME: bareHome }).checks).toEqual([
+      { dimension: 'typecheck', command: 'bun run typecheck', source: 'GEMINI.md Health Stack' },
+      { dimension: 'lint', command: 'bun run lint', source: 'GEMINI.md Health Stack' },
+      { dimension: 'test', command: 'bun test', source: 'GEMINI.md Health Stack' },
+    ]);
+
+    // 4. Precedence when multiple files exist: CLAUDE.md > AGENTS.md > GEMINI.md.
+    const bothHaveStack = mk('gstack-checks-both-stack-', {
+      'CLAUDE.md': '## Health Stack\n- typecheck: tsc --noEmit\n- test: npm test\n',
+      'AGENTS.md': '## Health Stack\n- typecheck: bun run typecheck\n- lint: bun run lint\n- test: bun test\n',
+      'GEMINI.md': '## Health Stack\n- lint: ruff check .\n',
+    });
+    expect(healthDimensions(bothHaveStack, { PATH: '', HOME: bareHome }).checks).toEqual([
+      { dimension: 'typecheck', command: 'tsc --noEmit', source: 'CLAUDE.md Health Stack' },
+      { dimension: 'test', command: 'npm test', source: 'CLAUDE.md Health Stack' },
+    ]);
+    expect(healthCli(bothHaveStack).slice(0, 2)).toEqual([
+      'DIMENSION typecheck tsc --noEmit  (CLAUDE.md Health Stack)',
+      'DIMENSION test npm test  (CLAUDE.md Health Stack)',
+    ]);
+    expect(detectChecks(bothHaveStack)).toEqual([
+      { name: 'typecheck', command: 'tsc --noEmit', source: 'CLAUDE.md Health Stack' },
+    ]);
+    expect(detectLocalTestRunner(bothHaveStack)).toEqual({
+      command: 'npm test',
+      source: 'CLAUDE.md Health Stack',
+      kind: 'manifest-script',
+    });
+
+    const agentsOverGemini = mk('gstack-checks-agents-over-gemini-', {
+      'AGENTS.md': '## Health Stack\n- lint: eslint .\n',
+      'GEMINI.md': '## Health Stack\n- lint: ruff check .\n',
+    });
+    expect(healthDimensions(agentsOverGemini, { PATH: '', HOME: bareHome }).checks).toEqual([
+      { dimension: 'lint', command: 'eslint .', source: 'AGENTS.md Health Stack' },
+    ]);
+
+    // When CLAUDE.md exists without a Health Stack section, fall through to AGENTS.md's Health Stack.
+    const claudeWithoutStack = mk('gstack-checks-claude-no-stack-', {
+      'CLAUDE.md': '# Project notes\n\n## Architecture\n- Keep it simple.\n',
+      'AGENTS.md': customStack,
+    });
+    expect(healthDimensions(claudeWithoutStack, { PATH: '', HOME: bareHome }).checks).toEqual(agentsHealth.checks);
+    expect(detectChecks(claudeWithoutStack).map(c => c.source)).toEqual(['AGENTS.md Health Stack', 'AGENTS.md Health Stack']);
+    expect(detectLocalTestRunner(claudeWithoutStack)?.source).toBe('AGENTS.md Health Stack');
+
+    // An explicit empty Health Stack in CLAUDE.md still wins over AGENTS.md and disables auto-detection.
+    const claudeEmptyStack = mk('gstack-checks-claude-empty-stack-', {
+      'CLAUDE.md': '## Health Stack\n\nNo health tools configured.\n',
+      'AGENTS.md': customStack,
+      'tsconfig.json': '{}',
+    });
+    const claudeEmptyRes = healthDimensions(claudeEmptyStack, { PATH: '', HOME: bareHome });
+    expect(claudeEmptyRes.checks).toEqual([]);
+    expect(claudeEmptyRes.missing[0].reason).toBe('the CLAUDE.md Health Stack section has no "- key: command" rows');
+
+    // CLAUDE.md gstack:verify: keeps top authority over AGENTS.md Health Stack in detectChecks / detectLocalTestRunner.
+    const claudeVerifyWithAgents = mk('gstack-checks-verify-over-agents-', {
+      'CLAUDE.md': '<!-- gstack:verify: npm run verify -->\n',
+      'AGENTS.md': customStack,
+    });
+    expect(detectChecks(claudeVerifyWithAgents)).toEqual([
+      { name: 'verify', command: 'npm run verify', source: 'CLAUDE.md gstack:verify:' },
+    ]);
+    expect(detectLocalTestRunner(claudeVerifyWithAgents)).toBeNull();
+
+    // 5. Empty or unrelated AGENTS.md without Health Stack falls through cleanly to auto-detection / manifests.
+    for (const [label, body] of [
+      ['empty', ''],
+      ['unrelated', '# Agents\n\n## Conventions\n- Run tests before pushing.\n'],
+      ['split-heading', '## \nHealth Stack\n- lint: nope\n'],
+    ] as const) {
+      const fallthrough = mk(`gstack-checks-agents-${label}-`, {
+        'AGENTS.md': body,
+        'tsconfig.json': '{}',
+        'package.json': JSON.stringify({ scripts: { lint: 'eslint .', test: 'vitest run' } }),
+      });
+      expect(findHealthStackFile(fallthrough)).toBeNull();
+      const h = healthDimensions(fallthrough, { PATH: '', HOME: bareHome });
+      expect(h.checks).toEqual([
+        { dimension: 'typecheck', command: 'tsc --noEmit', source: 'tsconfig.json' },
+        { dimension: 'test', command: 'vitest run', source: 'package.json' },
+      ]);
+      expect(detectChecks(fallthrough).map(c => [c.name, c.source])).toEqual([['lint', 'package.json']]);
+      expect(detectLocalTestRunner(fallthrough)).toEqual({
+        command: 'npm run test',
+        source: 'package.json',
+        body: 'vitest run',
+        kind: 'manifest-script',
+      });
+    }
+
+    // Empty Health Stack section in AGENTS.md turns auto-detection off and names AGENTS.md in the reason.
+    const agentsEmptyStack = mk('gstack-checks-agents-empty-stack-', {
+      'AGENTS.md': '## Health Stack\n\nNo tools configured.\n',
+      'tsconfig.json': '{}',
+    });
+    const agentsEmptyRes = healthDimensions(agentsEmptyStack, { PATH: '', HOME: bareHome });
+    expect(agentsEmptyRes.checks).toEqual([]);
+    expect(agentsEmptyRes.missing[0].reason).toBe('the AGENTS.md Health Stack section has no "- key: command" rows');
+
+    // /health Step 1 recognizes any host's '<file> Health Stack' source rather than hardcoding CLAUDE.md Health Stack.
+    for (const rel of ['health/SKILL.md.tmpl', 'health/SKILL.md']) {
+      const skill = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+      expect(skill).toContain("no line's source ends with `Health Stack`");
+      expect(skill).not.toContain("no line's source is `CLAUDE.md Health Stack`");
+    }
+  });
 });
 
 describe('testVerdict', () => {
@@ -122,6 +323,18 @@ describe('testVerdict', () => {
     expect(deferredOnly.detail).toContain('tests/live/**');
     const mixed = testVerdict(r({ status: 'pass', deferred: ['tests/live/**'], detail: '1 tests ran in 1 file(s), exit 0' }));
     expect([mixed.verdict, mixed.notCovered]).toEqual(['PASS', ['tests/live/**']]);
+    const unsupportedOnly = testVerdict(r({ status: 'pass', unsupported: ['test/resize_test.py'], unsupportedOnly: true, detail: 'no selected file is one the declared runner can run' }));
+    expect([unsupportedOnly.verdict, unsupportedOnly.notCovered, unsupportedOnly.unsupported]).toEqual(['INCOMPLETE', ['test/resize_test.py'], ['test/resize_test.py']]);
+    const unsupportedPlusDeferred = testVerdict(r({ status: 'pass', deferred: ['tests/live/**'], unsupported: ['test/resize_test.py'], unsupportedOnly: true, detail: 'no selected file is one the declared runner can run' }));
+    expect([unsupportedPlusDeferred.verdict, unsupportedPlusDeferred.notCovered, unsupportedPlusDeferred.unsupported]).toEqual(['INCOMPLETE', ['test/resize_test.py', 'tests/live/**'], ['test/resize_test.py']]);
+    const mixedUnsupported = testVerdict(r({ status: 'pass', unsupported: ['test/resize_test.py'], detail: '1 tests ran in 1 file(s), exit 0; 1 selected file(s) the declared runner cannot run' }));
+    expect([mixedUnsupported.verdict, mixedUnsupported.notCovered, mixedUnsupported.unsupported]).toEqual(['PASS', ['test/resize_test.py'], ['test/resize_test.py']]);
+    const warnUnsupportedOnly = testVerdict(r({ status: 'warn', code: 'PREGATE_NO_LANE', unsupported: ['test/resize_test.py'], unsupportedOnly: true, detail: 'no selected file is one the declared runner can run; 1 touched file(s) with no test lane: lib/orphan.ts' }));
+    expect([warnUnsupportedOnly.verdict, warnUnsupportedOnly.notCovered, warnUnsupportedOnly.unsupported]).toEqual(['INCOMPLETE', ['test/resize_test.py'], ['test/resize_test.py']]);
+    const noPolicyUnsupportedOnly = testVerdict(r({ status: 'warn', code: 'PREGATE_NO_POLICY', unsupported: ['test/resize_test.py'], unsupportedOnly: true, detail: 'no selected file is one the declared runner can run' }));
+    expect([noPolicyUnsupportedOnly.verdict, noPolicyUnsupportedOnly.notCovered, noPolicyUnsupportedOnly.unsupported]).toEqual(['INCOMPLETE', ['test/resize_test.py'], ['test/resize_test.py']]);
+    const warnMixedUnsupported = testVerdict(r({ status: 'warn', code: 'PREGATE_NO_LANE', unsupported: ['test/resize_test.py'], detail: '1 tests ran; 1 touched file(s) with no test lane' }));
+    expect([warnMixedUnsupported.verdict, warnMixedUnsupported.notCovered, warnMixedUnsupported.unsupported]).toEqual(['UNMAPPED', ['test/resize_test.py'], ['test/resize_test.py']]);
   });
 });
 
@@ -161,6 +374,16 @@ describe('parseSummary skipped vs executed', () => {
     expect(parseSummary('ℹ tests 1\nℹ pass 0\nℹ fail 1\nℹ skipped 0\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0')).toEqual({ executed: 2, skipped: 0, failed: 1 });
     expect(parseSummary('ℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0\nℹ tests 1\nℹ pass 0\nℹ fail 0\nℹ skipped 1')).toEqual({ executed: 1, skipped: 1, failed: 0 });
     expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\n 1 pass\n 0 fail\nRan 1 test across 1 file.', 'bun test {files}')).toEqual({ executed: 2, skipped: 0, failed: 1 });
+    // Quiet pytest summaries (pytest -q, including failure-only runs without passed counts) and declared-runner precedence over nested output.
+    expect(parseSummary('F\n1 failed in 0.01s\nteardown', 'pytest -q {files}; echo teardown')).toEqual({ executed: 1, skipped: 0, failed: 1 });
+    expect(parseSummary('1 failed, 2 passed, 1 warning in 0.12s (0:00:00)', 'pytest -q {files}')).toEqual({ executed: 3, skipped: 0, failed: 1 });
+    expect(parseSummary('3 skipped in 0.01s', 'pytest -q {files}')).toEqual({ executed: 0, skipped: 3, failed: 0 });
+    expect(parseSummary('1 error in 0.02s', 'python3 -m pytest -q {files}')).toEqual({ executed: 1, skipped: 0, failed: 1 });
+    expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\n======= 1 passed in 0.10s =======', 'pytest -s {files}')).toEqual({ executed: 1, skipped: 0, failed: 0 });
+    expect(parseSummary('1 failed in 0.01s\n 1 pass\n 0 fail\nRan 1 test across 1 file.', 'bun test {files}')).toEqual({ executed: 1, skipped: 0, failed: 0 });
+    // Compound runners combine all explicitly named suites, and bordered pytest blocks never suppress outer quiet footers.
+    expect(parseSummary(' 0 pass\n 1 fail\nRan 1 test across 1 file.\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ skipped 0', 'bun test {files}; node --test test/extra.test.cjs; echo done')).toEqual({ executed: 2, skipped: 0, failed: 1 });
+    expect(parseSummary('==== 1 passed in 0.03s ====\n1 failed in 0.02s\nteardown', 'pytest -q {files}; echo teardown')).toEqual({ executed: 2, skipped: 0, failed: 1 });
   });
 });
 
@@ -183,6 +406,12 @@ describe('quickLine', () => {
     expect(quickLine([o('typecheck', 'PASS'), defTests]).line).toBe('VERIFY PASS: typecheck in 0.2s (not run: tests DEFERRED (not run here: tests/live/**))');
     const mixedPass: Outcome = { name: 'tests', verdict: 'PASS', ms: 100, detail: '1 tests ran', lines: [], notCovered: ['tests/live/**'] };
     expect(quickLine([o('typecheck', 'PASS'), mixedPass]).line).toBe('VERIFY PASS: typecheck, tests in 0.2s (not run here: tests/live/**)');
+    const unsupportedInc: Outcome = { name: 'tests', verdict: 'INCOMPLETE', ms: 100, detail: 'no selected file', lines: [], notCovered: ['test/resize_test.py'], unsupported: ['test/resize_test.py'] };
+    expect(quickLine([unsupportedInc]).line).toBe('VERIFY FAIL: tests INCOMPLETE (unsupported by declared runner: test/resize_test.py)');
+    const mixedUnsupPass: Outcome = { name: 'tests', verdict: 'PASS', ms: 100, detail: '1 tests ran', lines: [], notCovered: ['test/resize_test.py'], unsupported: ['test/resize_test.py'] };
+    expect(quickLine([mixedUnsupPass]).line).toBe('VERIFY PASS: tests in 0.1s (not run here (unsupported by declared runner): test/resize_test.py)');
+    const mixedBothPass: Outcome = { name: 'tests', verdict: 'PASS', ms: 100, detail: '1 tests ran', lines: [], notCovered: ['test/resize_test.py', 'tests/live/**'], unsupported: ['test/resize_test.py'] };
+    expect(quickLine([mixedBothPass]).line).toBe('VERIFY PASS: tests in 0.1s (not run here: tests/live/**; not run here (unsupported by declared runner): test/resize_test.py)');
     // mergeTestOutcomes preserves PASS+DEFERRED -> PASS with notCovered and DEFERRED+DEFERRED -> DEFERRED.
     const mergedPassDef = mergeTestOutcomes(o('tests', 'PASS'), defTests, 20);
     expect([mergedPassDef.verdict, mergedPassDef.notCovered]).toEqual(['PASS', ['tests/live/**']]);
@@ -426,18 +655,41 @@ describe('gstack-checks on a fixture repo', () => {
     expect(fbSkip.status).toBe(1);
     expect(fbSkip.out).toContain('CHECK tests ZERO_RUN');
     expect(fbSkip.out).toContain('1 skipped, 0 executed');
+    // Local-fallback status and quick must also refuse readiness on all-skipped runs (never READY_LOCAL or READY_FOR_SHIP).
+    const fbSkipStatus = runBin(nodeFx.repo, 'gstack-checks', ['status'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbSkipStatus.status).toBe(1);
+    expect(fbSkipStatus.out).toStartWith('NOT_READY');
+    expect(fbSkipStatus.out).toContain('tests=ZERO_RUN');
+    expect(fbSkipStatus.out).not.toMatch(/READY_(?:FOR_SHIP|LOCAL)/);
+    expect(runBin(nodeFx.repo, 'gstack-checks', ['trust'], { GSTACK_OFFLINE: '1' }, fbDir).status).toBe(0);
+    const fbSkipQuick = runBin(nodeFx.repo, 'gstack-checks', ['quick'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbSkipQuick.status).toBe(1);
+    expect(fbSkipQuick.out).toContain('VERIFY FAIL: tests ZERO_RUN');
+    // Mixed fail + skip must also fail and never report ready.
+    write(fbDir, 'test/skip.test.js', "const test = require('node:test');\nconst assert = require('node:assert');\ntest('fails', () => assert.strictEqual(1, 2));\ntest.skip('skips', () => {});\n");
+    const fbFailSkip = runBin(nodeFx.repo, 'gstack-checks', ['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbFailSkip.status).toBe(1);
+    expect(fbFailSkip.out).toContain('CHECK tests FAIL');
+    const fbFailSkipStatus = runBin(nodeFx.repo, 'gstack-checks', ['status'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbFailSkipStatus.status).toBe(1);
+    expect(fbFailSkipStatus.out).toStartWith('NOT_READY');
+    expect(fbFailSkipStatus.out).toContain('tests=FAIL');
+    expect(fbFailSkipStatus.out).not.toMatch(/READY_(?:FOR_SHIP|LOCAL)/);
     write(fbDir, 'test/skip.test.js', "const test = require('node:test');\ntest('runs', () => {});\ntest.skip('skips', () => {});\n");
     const fbMix = runBin(nodeFx.repo, 'gstack-checks', ['run', '--allow-repo-commands'], { GSTACK_OFFLINE: '1' }, fbDir);
     expect(fbMix.status).toBe(0);
     expect(fbMix.out).toContain('CHECK tests PASS');
     expect(fbMix.out).toContain('1 skipped');
+    const fbMixStatus = runBin(nodeFx.repo, 'gstack-checks', ['status'], { GSTACK_OFFLINE: '1' }, fbDir);
+    expect(fbMixStatus.status).toBe(0);
+    expect(fbMixStatus.out).toStartWith('READY_LOCAL');
   }, 60_000);
 
   // Value: protects=upgraded verdict rules invalidate pre-upgrade same-tree PASS ledgers in status and selective reruns
   //   without invalidating command trust (commandSet stays identical); fails_when=old unversioned basis stays READY_FOR_SHIP
   //   or carries stale tests=PASS across --only typecheck, or upgrading breaks TRUST trusted; seam=real ledger file & CLI
   test('versioned verdict basis rejects stale pre-upgrade PASS ledgers without invalidating command trust', () => {
-    expect(VERDICT_BASIS_VERSION).toBeGreaterThanOrEqual(2);
+    expect(VERDICT_BASIS_VERSION).toBeGreaterThanOrEqual(3);
     const s = setup();
     commit(s.repo, { 'lib/util.js': 'exports.add = (a, b) => b + a;\n' });
     expect(s.checks(['trust']).status).toBe(0);
@@ -453,13 +705,13 @@ describe('gstack-checks on a fixture repo', () => {
     const configDigest = createHash('sha256')
       .update(fs.readFileSync(path.join(s.repo.work, '.gstack/pregate.json')))
       .digest('hex');
-    const oldBasis = createHash('sha256')
-      .update(JSON.stringify(['origin/main', baseSha, 'origin/main:.gstack/pregate.json', configDigest]))
+    const v2Basis = createHash('sha256')
+      .update(JSON.stringify([2, 'origin/main', baseSha, 'origin/main:.gstack/pregate.json', configDigest]))
       .digest('hex');
-    expect(oldBasis).not.toBe(current.basis);
+    expect(v2Basis).not.toBe(current.basis);
     fs.writeFileSync(file, JSON.stringify({
       ...current,
-      basis: oldBasis,
+      basis: v2Basis,
     }, null, 2) + '\n');
 
     // Command trust stays valid, while status rejects the stale ledger.
@@ -826,6 +1078,225 @@ describe('gstack-checks on a fixture repo', () => {
     const spoofedMain = runBin(repo, 'gstack-checks', ['detect'], {}, offlineMain);
     expect(spoofedMain.status).toBe(3);
     expect(spoofedMain.err).toContain('origin/main is not a resolvable commit');
+  }, 60_000);
+
+  // Value: protects=a teardown command that forces exit 0 after a counted test failure still fails gstack-checks run, quick,
+  //   and status (both pregate-backed and local-fallback), while a green control certifies READY_FOR_SHIP;
+  //   fails_when=exit 0 overrides parsed failure counts to certify PASS or READY_FOR_SHIP
+  test('teardown-masked exit-0 test failures fail run, quick, and status across pregate and local fallback; green control passes', () => {
+    const bunApp = {
+      'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b;\n',
+      'test/sum.test.ts': "import { expect, test } from 'bun:test';\nimport { sum } from '../lib/sum';\ntest('sum', () => expect(sum(1, 2)).toBe(3));\n",
+    };
+    const makeRepo = (sumBody: string) => {
+      const repo = makeFixtureRepo({
+        prefix: 'gstack-checks-masked-fail-',
+        pregate: { ...BASE_PREGATE, runner: 'bun test {files}; echo teardown' },
+        baseFiles: bunApp,
+      });
+      repos.push(repo);
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      commit(repo, { 'lib/sum.ts': sumBody });
+      expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+      return repo;
+    };
+
+    const red = makeRepo('export const sum = (a: number, b: number) => a + b - 1;\n');
+    const rRed = runBin(red, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rRed.status).toBe(1);
+    expect(rRed.out).toContain('CHECK tests FAIL');
+    expect(rRed.out).toContain('runner exited 0');
+    const stRed = runBin(red, 'gstack-checks', ['status', '--base', 'main']);
+    expect(stRed.status).toBe(1);
+    expect(stRed.out).toStartWith('NOT_READY');
+    expect(stRed.out).toContain('tests=FAIL');
+    const qRed = runBin(red, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(qRed.status).toBe(1);
+    expect(qRed.out).toContain('VERIFY FAIL: tests');
+
+    const green = makeRepo('export const sum = (a: number, b: number) => b + a;\n');
+    const rGreen = runBin(green, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rGreen.status).toBe(0);
+    expect(rGreen.out).toContain('CHECK tests PASS');
+    const stGreen = runBin(green, 'gstack-checks', ['status', '--base', 'main']);
+    expect(stGreen.status).toBe(0);
+    expect(stGreen.out).toStartWith('READY_FOR_SHIP');
+
+    // Local-fallback path (no origin/main): a package.json test script ending in `; echo teardown` still fails on counted failures.
+    const localDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-checks-fallback-masked-'));
+    dirs.push(localDir);
+    const gitEnv = { ...process.env, ...red.env };
+    expect(spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: localDir, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    write(localDir, 'package.json', JSON.stringify({ name: 'fx', version: '1.0.0', scripts: { test: 'bun test test/sum.test.ts; echo teardown' } }) + '\n');
+    write(localDir, 'test/sum.test.ts', "import { expect, test } from 'bun:test';\ntest('sum', () => expect(1 + 1).toBe(3));\n");
+    expect(spawnSync('git', ['add', '-A'], { cwd: localDir, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(spawnSync('git', ['commit', '-qm', 'init'], { cwd: localDir, env: gitEnv, timeout: 30_000 }).status).toBe(0);
+    expect(runBin(red, 'gstack-checks', ['trust'], {}, localDir).status).toBe(0);
+    const fbRun = runBin(red, 'gstack-checks', ['run'], {}, localDir);
+    expect(fbRun.status).toBe(1);
+    expect(fbRun.out).toContain('CHECK tests FAIL');
+    expect(fbRun.out).toContain('exited 0');
+    const fbSt = runBin(red, 'gstack-checks', ['status'], {}, localDir);
+    expect(fbSt.status).toBe(1);
+    expect(fbSt.out).toStartWith('NOT_READY');
+  }, 60_000);
+
+  // Value: protects=renaming a generated.json input into docs cannot pass gstack-checks as docs/no-tests under staged or
+  //   committed R100 renames, while an ordinary non-generated docs rename remains READY_FOR_SHIP;
+  //   fails_when=gstack-checks certifies READY_FOR_SHIP after a generator-input rename breaks a test reading its output
+  test('renaming a generated.json input into docs fails gstack-checks; ordinary docs rename stays READY_FOR_SHIP', () => {
+    const baseFiles = {
+      'schema/product.json': '{"name":"widget"}\n',
+      'generated/catalog.json': '{"items":["widget"]}\n',
+      'docs/guide.md': '# Guide\n',
+      'scripts/gen-catalog.js': "const fs=require('node:fs');if(fs.existsSync('schema/product.json')){const n=JSON.parse(fs.readFileSync('schema/product.json','utf8')).name;fs.writeFileSync('generated/catalog.json',JSON.stringify({items:[n]})+'\\n');}\n",
+      'test/index.test.js': "const test=require('node:test');const assert=require('node:assert/strict');const fs=require('node:fs');test('catalog',()=>{assert.equal(JSON.parse(fs.readFileSync('generated/catalog.json','utf8')).items.length,1);assert.equal(fs.existsSync('schema/product.json'),true);});\n",
+      '.gstack/generated.json': JSON.stringify({ entries: [{ id: 'catalog', inputs: ['schema/**'], outputs: ['generated/catalog.json'], command: 'node scripts/gen-catalog.js' }] }) + '\n',
+    };
+    const makeGenRepo = () => {
+      const repo = makeFixtureRepo({
+        prefix: 'gstack-checks-gen-rename-',
+        pregate: { ...BASE_PREGATE, dependencies: { ...BASE_PREGATE.dependencies, 'scripts/**': [] } },
+        baseFiles,
+      });
+      repos.push(repo);
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+      return repo;
+    };
+
+    const staged = makeGenRepo();
+    staged.git('mv', 'schema/product.json', 'docs/product.md');
+    expect(runBin(staged, 'gstack-checks', ['run', '--base', 'main']).status).toBe(1);
+    expect(runBin(staged, 'gstack-checks', ['status', '--base', 'main']).out).toStartWith('NOT_READY');
+
+    const committed = makeGenRepo();
+    committed.git('mv', 'schema/product.json', 'docs/product.md');
+    committed.git('commit', '-qm', 'rename schema to docs');
+    expect(runBin(committed, 'gstack-checks', ['run', '--base', 'main']).status).toBe(1);
+    expect(runBin(committed, 'gstack-checks', ['status', '--base', 'main']).out).toStartWith('NOT_READY');
+
+    const control = makeGenRepo();
+    control.git('mv', 'docs/guide.md', 'docs/manual.md');
+    control.git('commit', '-qm', 'rename docs guide');
+    expect(runBin(control, 'gstack-checks', ['run', '--base', 'main']).status).toBe(0);
+    expect(runBin(control, 'gstack-checks', ['status', '--base', 'main']).out).toStartWith('READY_FOR_SHIP');
+  }, 60_000);
+
+  // Value: protects=when a declared runner drops unsupported selected test files (e.g. Python tests under bun test),
+  //   all-dropped runs fail INCOMPLETE / NOT_READY, mixed runs surface unsupported files in NOT_COVERED and not_covered
+  //   without ever claiming CI owns them (even alongside deferred CI tiers), and pure runnable selections stay PASS / not_covered=none;
+  //   fails_when=unsupported files certify PASS / not_covered=none, get passed to bun, or are labeled as CI-owned
+  test('declared-runner unsupported files report INCOMPLETE when all dropped, surface NOT_COVERED when mixed, and never claim CI owns them', () => {
+    const bunApp = {
+      'lib/sum.ts': 'export const sum = (a: number, b: number) => a + b;\n',
+      'test/sum.test.ts': "import { expect, test } from 'bun:test';\nimport { sum } from '../lib/sum';\ntest('sum', () => expect(sum(1, 2)).toBe(3));\n",
+      'test/resize_test.py': 'def test_resize():\n    assert False\n',
+      'tests/live/x.test.ts': "import { expect, test } from 'bun:test';\ntest('live', () => expect(true).toBe(true));\n",
+    };
+    const makeRepo = (files: Record<string, string>, extraDeps: Record<string, string[]> = {}) => {
+      const repo = makeFixtureRepo({
+        prefix: 'gstack-checks-unsupported-',
+        pregate: { ...BASE_PREGATE, runner: 'bun test {files}', dependencies: { ...BASE_PREGATE.dependencies, ...extraDeps } },
+        baseFiles: bunApp,
+      });
+      repos.push(repo);
+      commit(repo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+      repo.git('push', '-q', 'origin', 'HEAD:main');
+      repo.git('fetch', '-q', 'origin');
+      commit(repo, files);
+      expect(runBin(repo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+      return repo;
+    };
+
+    // 1. Python-only selection under bun runner -> INCOMPLETE, NOT_READY, VERIFY FAIL
+    const pyOnly = makeRepo({ 'test/resize_test.py': 'def test_resize():\n    assert 1 == 2\n' });
+    const rPy = runBin(pyOnly, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rPy.status).toBe(1);
+    expect(rPy.out).toContain('CHECK tests INCOMPLETE');
+    expect(rPy.out).toContain('NOT_COVERED test/resize_test.py (not run here; unsupported by declared runner, not owned by CI)');
+    expect(rPy.out).not.toContain('tests/live');
+    const stPy = runBin(pyOnly, 'gstack-checks', ['status', '--base', 'main']);
+    expect(stPy.status).toBe(1);
+    expect(stPy.out).toStartWith('NOT_READY');
+    expect(stPy.out).toContain('tests=INCOMPLETE');
+    expect(stPy.out).toContain('unsupported by declared runner, not owned by CI: test/resize_test.py');
+    const qPy = runBin(pyOnly, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(qPy.status).toBe(1);
+    expect(qPy.out).toContain('VERIFY FAIL: tests INCOMPLETE (unsupported by declared runner: test/resize_test.py)');
+    const pyLedger = readLedger(ledgerPath(pyOnly.work, { ...process.env, ...pyOnly.env }))!;
+    expect(pyLedger.notCovered).toEqual(['test/resize_test.py']);
+    expect(pyLedger.unsupported).toEqual(['test/resize_test.py']);
+
+    // 2. Mixed Python + passing TS -> PASS with explicit NOT_COVERED (not owned by CI)
+    const mixed = makeRepo({
+      'lib/sum.ts': 'export const sum = (a: number, b: number) => b + a;\n',
+      'test/resize_test.py': 'def test_resize():\n    assert 1 == 2\n',
+    });
+    const rMix = runBin(mixed, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rMix.status).toBe(0);
+    expect(rMix.out).toContain('CHECK tests PASS');
+    expect(rMix.out).toContain('test/resize_test.py');
+    expect(rMix.out).toContain('NOT_COVERED test/resize_test.py (not run here; unsupported by declared runner, not owned by CI)');
+    const stMix = runBin(mixed, 'gstack-checks', ['status', '--base', 'main']);
+    expect(stMix.status).toBe(0);
+    expect(stMix.out).toStartWith('READY_FOR_SHIP');
+    expect(stMix.out).toContain('not_covered=test/resize_test.py');
+    expect(stMix.out).not.toContain('not_covered=none');
+    expect(stMix.out).toContain('unsupported by declared runner, not owned by CI: test/resize_test.py');
+    const qMix = runBin(mixed, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(qMix.status).toBe(0);
+    expect(qMix.out).toContain('VERIFY PASS: tests');
+    expect(qMix.out).toContain('not run here (unsupported by declared runner): test/resize_test.py');
+
+    // 3. Mixed Python + deferred CI tier (no runnable local test) -> INCOMPLETE (never DEFERRED) and distinguishes causes
+    const pyPlusDeferred = makeRepo({
+      'test/resize_test.py': 'def test_resize():\n    assert 1 == 2\n',
+      'tests/live/x.test.ts': "import { expect, test } from 'bun:test';\ntest('live', () => expect(1).toBe(1));\n",
+    }, { 'tests/live/**': [] });
+    const rPyDef = runBin(pyPlusDeferred, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rPyDef.status).toBe(1);
+    expect(rPyDef.out).toContain('CHECK tests INCOMPLETE');
+    expect(rPyDef.out).not.toContain('CHECK tests DEFERRED');
+    expect(rPyDef.out).toContain('unsupported by declared runner, not owned by CI: test/resize_test.py');
+    expect(rPyDef.out).toContain("deferred/platform CI tiers /ship's pregate owns: tests/live/**");
+    expect(runBin(pyPlusDeferred, 'gstack-checks', ['status', '--base', 'main']).status).toBe(1);
+
+    // 3b. All-unsupported selection alongside an unrelated unmapped file under warn: ['lanes'] still fails quick as INCOMPLETE (never green UNMAPPED)
+    const warnRepo = makeFixtureRepo({
+      prefix: 'gstack-checks-unsup-warn-',
+      pregate: { ...BASE_PREGATE, runner: 'bun test {files}', warn: ['lanes'], dependencies: { ...BASE_PREGATE.dependencies } },
+      baseFiles: { ...bunApp, 'lib/orphan.ts': 'export const x = 1;\n' },
+    });
+    repos.push(warnRepo);
+    commit(warnRepo, { '.github/workflows/free-tests.yml': null, '.github/workflows/windows.yml': null }, 'no workflows');
+    warnRepo.git('push', '-q', 'origin', 'HEAD:main');
+    warnRepo.git('fetch', '-q', 'origin');
+    commit(warnRepo, { 'lib/orphan.ts': 'export const x = 2;\n', 'test/resize_test.py': 'def test_resize():\n    assert 1 == 2\n' });
+    expect(runBin(warnRepo, 'gstack-checks', ['trust', '--base', 'main']).status).toBe(0);
+    const qWarn = runBin(warnRepo, 'gstack-checks', ['quick', '--base', 'main']);
+    expect(qWarn.status).toBe(1);
+    expect(qWarn.out).toContain('VERIFY FAIL: tests INCOMPLETE (unsupported by declared runner: test/resize_test.py)');
+    const rWarn = runBin(warnRepo, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rWarn.status).toBe(1);
+    expect(rWarn.out).toContain('CHECK tests INCOMPLETE');
+    expect(rWarn.out).toContain('NOT_COVERED test/resize_test.py');
+
+    // 4. Control: pure passing TS has PASS and not_covered=none
+    const ctrl = makeRepo({ 'lib/sum.ts': 'export const sum = (a: number, b: number) => b + a;\n' });
+    const rCtrl = runBin(ctrl, 'gstack-checks', ['run', '--base', 'main']);
+    expect(rCtrl.status).toBe(0);
+    expect(rCtrl.out).toContain('CHECK tests PASS');
+    expect(rCtrl.out).not.toContain('NOT_COVERED');
+    const stCtrl = runBin(ctrl, 'gstack-checks', ['status', '--base', 'main']);
+    expect(stCtrl.status).toBe(0);
+    expect(stCtrl.out).toStartWith('READY_FOR_SHIP');
+    expect(stCtrl.out).toContain('not_covered=none');
+    expect(readLedger(ledgerPath(ctrl.work, { ...process.env, ...ctrl.env }))?.unsupported).toBeUndefined();
   }, 60_000);
 });
 

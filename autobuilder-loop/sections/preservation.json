@@ -53,8 +53,8 @@
       "source_start_line": 907,
       "source_sha256": "a653327e1b9063e76b0173b70c84dfefde7cac2c3b7719f786b20fa5c07e9097",
       "target": "sections/contracts.md.tmpl",
-      "target_sha256": "9ad2b2b9c3cf6473ad947cc81d7df0506dac81996475db73d9ab1ed4ccd82921",
-      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy. The T3 owner on L2 becomes Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
+      "target_sha256": "1d56a138d5e9c082b29a1319cc72972b2cc3fdb639e3242af228cf3d4612cca8",
+      "change": "Align narrow installed-instruction Read permission with the lazy entrypoint; point Seat C at the dedicated canonical rubric and checklist without changing gate policy. The T3 owner on L2 becomes Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f. v1.116.1 port: ship named by its one-page steps, documentation audit self-contained, removed skills no longer suggested"
     },
     {
       "id": "round1-5",
@@ -62,8 +62,8 @@
       "source_start_line": 399,
       "source_sha256": "9e84973cf43c5d751a9a26ca8dde9b7bba7be5f47c73bdd4daa1ca74c57bb813",
       "target": "sections/build.md.tmpl",
-      "target_sha256": "a37af9bf2a542b15b02399ce68662a6cd086b34af0aafc7512afa66ade3f64d3",
-      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes. Build wrappers no longer repeat the coder's passing checks; Integrate re-runs every named check. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). States how a check must match the owed command once nothing re-runs it, and the single check-only run. Round two: checks after Build are proven by gstack-check-run receipts of location-free commands. Round two: check commands never hide a failure; a base failure is excused only with a passing control in the same receipt. Final list: only && and | in checks; same failing tests at the base. Last review: failures are read by the helper, compared as pairs; no URL in a check. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f The sensitive-path description matches the narrowed classifier. The briefs' base and blob ids are recorded when they are finished, for the short refresh. Pricing and invoicing names count under an admin folder only."
+      "target_sha256": "38f91ec4d3a18c3a4b18a3faec5c9c1eae07ac33f92f29fa0045ba99e1fa036d",
+      "change": "Decomposition, the small-delta Claude seat and the integration worker move from Opus 5.5 to Opus 5.6. One sharded gstack-suite-shards run counts as the one full-suite runner. The full suite runs once per unit at integration; concurrency suites repeat 5x only there and in fixes. Build wrappers no longer repeat the coder's passing checks; Integrate re-runs every named check. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). States how a check must match the owed command once nothing re-runs it, and the single check-only run. Round two: checks after Build are proven by gstack-check-run receipts of location-free commands. Round two: check commands never hide a failure; a base failure is excused only with a passing control in the same receipt. Final list: only && and | in checks; same failing tests at the base. Last review: failures are read by the helper, compared as pairs; no URL in a check. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f The sensitive-path description matches the narrowed classifier. The briefs' base and blob ids are recorded when they are finished, for the short refresh. Pricing and invoicing names count under an admin folder only. v1.116.1 port: the rejected inline Python interpreter is named without its flag"
     },
     {
       "id": "round1-6",
@@ -80,8 +80,8 @@
       "source_start_line": 610,
       "source_sha256": "0e29465dba2116f9b6469ef760fbeed058017f5c6306509be40cdca4f2b2cf68",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "949382ea3170f78a9239bd27c361a218aad30e808d50277d83c0946f9af10d96",
-      "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI. Packet values are pasted as plain words or single-quoted (pr_title_sh). Late documentation edits are limited to hand-written prose (anything else blocks the packet), and an existing PR gets the scanned title and body before the push. Round two: literal redaction commands, finish-scan-hash-publish order, default branch from the packet, single-quoted docs message, resume by remote ref. Final list: settled head, two body files, look before create, audit classifies pages, resume by crash point. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
+      "target_sha256": "38904b3d01f6c79640df9ec552a83783f650e6f5d8b04d1396ef604ff68c9cac",
+      "change": "The merge-conflict re-dispatch of /ship prepare moves from Opus 5.5 to Opus 5.6. Unit script stops at READY_TO_PUBLISH before any push; the orchestrator session publishes the packet (workflow push/PR/CI agents removed). Adds the publish procedure: documentation audit, exact-SHA push, API and PR identity checks, state record, CI. Packet values are pasted as plain words or single-quoted (pr_title_sh). Late documentation edits are limited to hand-written prose (anything else blocks the packet), and an existing PR gets the scanned title and body before the push. Round two: literal redaction commands, finish-scan-hash-publish order, default branch from the packet, single-quoted docs message, resume by remote ref. Final list: settled head, two body files, look before create, audit classifies pages, resume by crash point. v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f. v1.116.1 port: ship named by its one-page steps, documentation audit self-contained, removed skills no longer suggested"
     },
     {
       "id": "round1-8",
@@ -98,8 +98,8 @@
       "source_start_line": 705,
       "source_sha256": "a0535283d0412de46c0064e1335782a26b2af64b8e283ebb6affda81f4e82947",
       "target": "sections/release.md.tmpl",
-      "target_sha256": "76d413e0c45f1547cb453deecfa3c61b27965f3cd25aa28f241a23a87b01fab2",
-      "change": "v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f"
+      "target_sha256": "f20bef95bff0cad48d138714a40e14e4f0b96af9622335ac7e394873eae5bd0f",
+      "change": "v1.110.3 port: /ship renamed /gstack-ship, upstream's ship headings, state-root and gstack-slug --get paths, explicit run_in_background, no rm -f. v1.116.1 port: ship named by its one-page steps, documentation audit self-contained, removed skills no longer suggested"
     },
     {
       "id": "round1-10",

@@ -51,11 +51,11 @@ Probe;err/doc;cmd+rev,stderr,gaps,null=ok,1x
 ## Ground Rules
 Ban:`env`,bare `printenv`,`set`/`-x`,`export`/`-p`/`-n`/`$(...)`,`declare -p`/`-x`,`typeset -p`,`git config --list`/`-l`,`ps aux`/`-ef`/`-o args`,`docker top ... args`,`docker inspect` Env;Use:git config --get,[ -n "${NAME:-}" ] && echo set,~/.claude/skills/gstack/bin/gstack-paths --get GSTACK_STATE_ROOT,gstack-pr-wait <n> --until green
 ## Completion Status & Questions
-DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no;E/S:err;RIFC:Full
+DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT;last,PLAN MODE EXCEPTION;--outcome success|error|abort|unknown;--used-browse yes|no;RIFC:Full
 ```bash
-~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --error-message "E" --failed-step "S" --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
+~/.claude/skills/gstack/bin/gstack-skill-end --skill SKILL_NAME --outcome OUTCOME --session-id ID --tel-start TS --used-browse YN --exit-reason R --invoked I --model-family F --checks C 2>/dev/null || true
 ```
-- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Full:~/.claude/skills/gstack/references/preamble-full.md
+- Ask one decision per `AskUserQuestion`: body:ELI10:,Recommendation: X because <why>,"Pros / cons:" (✅/❌),Net:,"options differ in kind" if kind-based;option label:(recommended);headless=BLOCKED;CONDUCTOR_SESSION: true=prose+STOP;QUESTION_TUNING: true=`gstack-question-preference`,`<gstack-qid:id>`;Recoverable:undo harm?,unknown!=reversible,keep controls;Full:~/.claude/skills/gstack/references/preamble-full.md
 
 # browse: give the agent eyes
 
@@ -74,7 +74,8 @@ Use Aside first: the user's real browser and signed-in sessions. If unavailable,
 _gs_d() { if command -v gtimeout >/dev/null; then gtimeout 30 "$@"; elif command -v timeout >/dev/null; then timeout 30 "$@"
 elif command -v perl >/dev/null; then perl -e 'alarm(shift);exec(@ARGV)' 30 "$@"; else return 125; fi; }
 _A=aside; command -v aside >/dev/null || _A=$(command -v ~/.local/bin/aside)
-if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ] || [ -z "$_A" ]; then
+if [ "${GSTACK_SKIP_ASIDE:-}" = "1" ]; then echo "ASIDE_SKIPPED: GSTACK_SKIP_ASIDE=1 (don't offer Aside)"
+elif [ -z "$_A" ]; then
   echo "NEEDS_ASIDE: ${GSTACK_PLATFORM:-$(uname)}"
 elif case ${BROWSE_PUBLIC_ONLY-} in ''|0|false|off) false;; esac; then echo "ASIDE_SKIPPED: BROWSE_PUBLIC_ONLY"
 else
@@ -118,13 +119,12 @@ Applies to any non-READY BROWSER SETUP result (absent, stopped, timed-out, unava
 
 ```bash
 _ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-B=""
-[ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
-[ -z "$B" ] && B="$HOME/.claude/skills/gstack/browse/dist/browse"
+B="$HOME/.claude/skills/gstack/browse/dist/browse"
+[ ! -d "$HOME/.claude/skills/gstack" ] && [ -n "$_ROOT" ] && [ -x "$_ROOT/.claude/skills/gstack/browse/dist/browse" ] && B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
 [ -x "$B" ] && "${B%/browse/*}/bin/gstack-browser-ensure" && echo "READY: $B" || echo "NEEDS_SETUP"
 ```
 
-If `NEEDS_SETUP`: tell the user "gstack's own browser needs a one-time build (~10 seconds). OK to proceed?", STOP for the answer, then run `cd <SKILL_DIR> && ./setup` (it installs bun when missing). If neither Aside nor `$B` is available after that, stop and say so — never substitute unit tests or curl for the browser step.
+If Chromium is missing, this check downloads it once (~115 MiB): tell the user when it does. If `NEEDS_SETUP`: tell the user "gstack's own browser needs a one-time build (~10 seconds). OK to proceed?", STOP for the answer, then run `cd <SKILL_DIR> && ./setup` (it installs bun when missing). If neither Aside nor `$B` is available after that, stop and say so — never substitute unit tests or curl for the browser step.
 
 ### Translate the Aside scripts step by step
 
@@ -140,7 +140,7 @@ Every `aside repl` script in this skill maps onto `$B` commands. State persists 
 | `CONSOLE_ERRORS=` (the console hook) | `$B console --errors` (active tab + uncaught pageerrors since pass-start `$B console --clear`) |
 | `pg.screenshot()` + `saveArtifact` | `$B screenshot <path>` (already on disk) |
 | `annotatedScreenshot(pg)` | `$B snapshot -i -a -o <path>` |
-| the responsive loop (`Emulation.setDeviceMetricsOverride`) | `$B responsive <prefix>` |
+| the responsive loop (`pg.setViewportSize`) | `$B responsive <prefix>` |
 | the links script (`LINK <status> <url>`) | `$B links` (`text → href`, no status); for statuses run the HEAD-fetch loop via `$B js` |
 | `document.body.innerText` (`TEXT_START`/`TEXT_END`) | `$B text` |
 | `NAV=` / `RESOURCES=` | `$B perf` (+ `$B js "<expr>"` for resources) |
@@ -164,13 +164,15 @@ Each block is one `aside repl` call (saving ones via `gstack-aside-repl`, rule 8
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 const s = await snapshot(pg, { interactive: true });
 console.log(s.tree);                                                   // refs like [ref=e12] name every interactive element
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 console.log("TEXT_START"); console.log((await pg.evaluate(() => document.body.innerText)).slice(0, 20000)); console.log("TEXT_END");
 saveArtifact("initial.jpg", await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 await closeTab(pg);
@@ -184,10 +186,12 @@ Then Read the printed `SAVED=` file.
 
 ```bash
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
-const HOOK = `(() => { window.__gstackErrs = window.__gstackErrs || []; const oe = console.error; console.error = (...a) => { window.__gstackErrs.push(a.map(String).join(" ")); oe.apply(console, a); }; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + e.message)); })()`;
+const HOOK = () => { if (window.__gstackHooked) return; window.__gstackHooked = true; window.__gstackErrs = window.__gstackErrs || []; window.addEventListener("error", e => window.__gstackErrs.push("uncaught: " + (e.message || String(e.error)))); window.addEventListener("unhandledrejection", e => window.__gstackErrs.push("unhandledrejection: " + (e.reason && e.reason.message || e.reason))); };
 const pg = await openTab("about:blank");
-await pg._sendToTarget("Page.addScriptToEvaluateOnNewDocument", { source: HOOK });
-await pg.goto("<url>");
+await pg.goto("<url>", { waitUntil: "commit" });                 // Aside keeps raw CDP private: hook in at commit, then wait for load
+await pg.evaluate(HOOK).catch(() => {});
+await pg.waitForLoadState("load");
+await pg.evaluate(HOOK);
 await snapshot(pg, { interactive: true });                            // establishes the baseline for .diff
 saveArtifact("issue-001-step-1.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await pg.fill("#email", "qa@example.com");                           // CSS selectors work; so do refs: pg.locator("e12"), pg.getByRole("button", { name: "Save" }), pg.getByLabel("Email")
@@ -196,14 +200,14 @@ await sleep(500);                                                      // or: aw
 const s = await snapshot(pg);
 console.log("DIFF_START"); console.log(s.diff); console.log("DIFF_END");   // what changed since the baseline snapshot
 console.log("URL=" + pg.url());
-console.log("CONSOLE_ERRORS=" + JSON.stringify(await pg.evaluate(() => window.__gstackErrs)));
+console.log("CONSOLE_ERRORS=" + JSON.stringify((await pg.console.logs()).filter(l => l.level === "error").map(l => l.message).concat(await pg.evaluate(() => window.__gstackErrs || []))));
 saveArtifact("issue-001-result.jpg", await pg.screenshot({ type: "jpeg", quality: 60 }));
 await closeTab(pg);
 console.log("GSTACK_STEP_OK");
 '
 ```
 
-A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`.
+A new snapshot invalidates old refs — re-snapshot before clicking by ref again. Locators support the Playwright surface: `click`, `fill`, `check`, `selectOption`, `press`, `hover`, `textContent`, `innerText`, `isVisible`, `count`, `screenshot`, `waitFor`. Note: `pg.console.logs()` captures `console.error` on the current document and `window.__gstackErrs` captures post-commit uncaught exceptions on the hooked document (a full-page navigation clears prior logs and listeners; use the fallback browser for first-parse or cross-navigation error capture).
 
 **Annotated screenshot (ref labels drawn on the page):**
 
@@ -222,25 +226,15 @@ await closeTab(pg); console.log("GSTACK_STEP_OK");
 $HOME/.claude/skills/gstack/bin/gstack-aside-repl --out <outdir> '
 const pg = await openTab("<url>");
 for (const [name, width, height] of [["mobile", 375, 812], ["tablet", 768, 1024], ["desktop", 1440, 900]]) {
-  await pg._sendToTarget("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 2, mobile: width < 1024 });
+  await pg.setViewportSize({ width, height });
   await sleep(300);
   saveArtifact(`page-${name}.jpg`, await pg.screenshot({ type: "jpeg", quality: 60, fullPage: true }));
 }
-await pg._sendToTarget("Emulation.clearDeviceMetricsOverride", {});
 await closeTab(pg); console.log("GSTACK_STEP_OK");
 '
 ```
 
-**Touch (verified in Aside 1.26; add the Responsive override for phone size):**
-
-```bash
-aside repl '
-const pg = await openTab("<url>"), t = (m, p) => pg._sendToTarget(m, p);
-await t("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-for (const [type, touchPoints] of [["touchStart", [{ x: <tap-x>, y: <tap-y> }]], ["touchEnd", []]]) await t("Input.dispatchTouchEvent", { type, touchPoints });
-await closeTab(pg); console.log("GSTACK_STEP_OK");
-'
-```
+**Phone & touch emulation:** `pg.setViewportSize` resizes the CSS viewport without `mobile: true` viewport-meta or touch emulation (`pg.touchscreen` is undefined and raw CDP is private). Check phone-specific or touch-only behaviour on the fallback browser.
 
 **Links and their status (same-origin; on a LOCAL target each link is HEAD-checked, on a real site the user's cookies would ride every request so links are listed as `LINK ?` unfetched — consent to LOOK is not consent to hit every URL):**
 
@@ -305,10 +299,10 @@ sections. Read a section in full before doing its step; do not work from memory.
 
 ## What this skill is for
 
-One-off browser work that does not deserve a full /qa or /design-review pass: open a URL
+One-off browser work that needs no skill of its own: open a URL
 and report what loads, click through a flow and say what changed, grab a screenshot for a
 bug report, check a page for console errors, confirm a deploy actually rendered. The
-bigger skills (/qa, /qa-only, /design-review, /scrape, /benchmark, /canary) drive the
+bigger skills (/scrape, /benchmark, /canary) drive the
 same browser under the same contract — reach for them when you need their rubric, not
 just eyes.
 

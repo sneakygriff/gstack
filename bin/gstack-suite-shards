@@ -64,7 +64,8 @@ ss_lock() { # <dir>
   mkdir "$1" 2>/dev/null || ss_die "another run holds $1 (pid $(cat "$1/pid" 2>/dev/null || echo unknown)). Wait for it. If that process is gone, check that no shard survived it (ps -axo pid,command | grep '${PREFIX}_') and only then remove $1"
   LOCKS+=("$1"); printf '%s\n' "$$" > "$1/pid" || ss_die "cannot write the lock"
 }
-ss_lock "${GSTACK_HOME:-$HOME/.gstack}/locks/suite-shards-${PREFIX:0:100}-$(printf '%s' "$PREFIX" | cksum | cut -d' ' -f1)"
+STATE="$("$(cd "$(dirname "$0")" && pwd -P)/gstack-paths" --get GSTACK_STATE_ROOT)" && [ -n "$STATE" ] || ss_die "cannot find gstack's state directory"
+ss_lock "$STATE/locks/suite-shards-${PREFIX:0:100}-$(printf '%s' "$PREFIX" | cksum | cut -d' ' -f1)"
 ss_lock "$OUT/.lock"
 rm -f "$OUT/result.json" "$OUT"/shard-[1-6].log
 

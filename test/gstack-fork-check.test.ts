@@ -92,6 +92,24 @@ describe('gstack-fork-check tree', () => {
     expect(check('tree').code).toBe(0);
   });
 
+  // Value: protects=the list refreshed before the merge commit names only fork work; fails_when=upstream's new files land on it;
+  //   why_new=the v1.116.1 merge first listed 17,000 upstream lines; seam=none; no_claim=which side a conflict took
+  test('refresh during an uncommitted upstream merge leaves upstream\'s own work off the list', () => {
+    const { root, check } = fork();
+    git(root, 'switch', '-qc', 'upstream', 'origin/main');
+    write(root, 'theirs/SKILL.md.tmpl', 'name: theirs\n');
+    write(root, 'other.md', 'Upstream rewrote this sentence itself.\n');
+    commit(root, 'upstream moves on');
+    git(root, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+    git(root, 'switch', '-q', 'main');
+    git(root, 'merge', '-q', '--no-commit', '--no-ff', 'origin/main');
+    expect(check('refresh').code).toBe(0);
+    const list = JSON.parse(fs.readFileSync(path.join(root, 'docs/fork/must-survive.json'), 'utf8'));
+    expect(list.upstream_base).toBe(git(root, 'rev-parse', 'origin/main'));
+    expect(list.skills).toEqual(['mine']);
+    expect(Object.keys(list.changes)).toEqual(['README.md']);
+  });
+
   // Value: protects=a broken or missing list is an error, never a pass; fails_when=exit 0 without having checked anything;
   //   why_new=a guard that cannot run must say so; seam=none; no_claim=repair
   test('an unreadable list is exit 2', () => {

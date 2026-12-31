@@ -1,26 +1,17 @@
 /**
- * The release gate (docs/ship-policy.md#release-gate; plan ship-90-90 choice A):
- * the full paid gate on the gated branch's head every cadence_hours, only when
- * the branch moved since the last gate, instead of a gate per train or per push.
+ * The release gate (docs/ship-policy.md#release-gate): what a commit must pass before
+ * crew/scripts/release-cut.ts may release it.
  *
- *   run     skip when the branch head equals the stable branch, already has a
- *           green or red record, or the last gate is younger than the cadence;
- *           otherwise write a PENDING `release` record to refs/notes/gstack-trains,
- *           dispatch gate_workflow on the head (eval-bg's backstop nonce), follow
- *           it, and record GREEN, RED or INCOMPLETE. Rule-16 reruns happen inside
- *           the gate run (scripts/lib/paid-rerun.ts): a case that failed once and
- *           passed its one rerun is green and listed as flaky here.
- *   bisect  a red record's red verdict cases, one trial each, on up to
- *           MAX_PREFIXES first-parent commits between the last green gate (or
- *           the stable branch) and the red head, dispatched on release-gate/<id>
- *           and narrowed round by round until first_bad is the commit right after
- *           a green one; spend-capped and resumable.
- *   status  stable, the last gate, pending commits and the hold.
+ *   run     picks the newest commit on the gated branch that could be released, reruns the
+ *           full-gate cases a change since the last gated commit can reach (every case when
+ *           no earlier gate counts), and records the verdict in refs/notes/gstack-trains
+ *           with the commit each pass came from. A case that failed once and passed its one
+ *           rule-16 rerun is green and listed as flaky.
+ *   status  stable, the last gate and pending commits.
  *
- * The gate never writes the stable branch. crew/scripts/release-cut.ts is its only
- * writer: it reads a green record (or the check_name check run this gate's
- * workflow publishes) as gated, and refuses every cut while a red record is not
- * followed by a green gate on a later commit (the hold, on_red hold-release).
+ * A failing case blocks only that commit, and only when it passes on Stable: a red gate
+ * runs its failing cases on Stable's commit once, and one that fails there too is an
+ * existing problem for the release notes. The gate never writes the stable branch.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -28,23 +19,23 @@ import * as path from 'node:path';
 import { DISPATCH_INPUTS, makeNonce } from '../../scripts/eval-bg';
 import { pollDelayMs } from '../../lib/gh-poll';
 import { ghFailureReason, type GhRunner } from '../scripts/recover-receipts';
-import { MAX_BISECT_CASES, MAX_PREFIXES, RELEASE_BISECT_ARTIFACT, RELEASE_BISECT_REF, type Git } from '../scripts/train-gate';
+import { type Git } from '../scripts/train-gate';
+import type { CaseResult } from '../../scripts/lib/paid-rerun';
+import { E2E_TIERS } from '../../test/helpers/touchfiles-data';
+import { versionAtRef } from '../../lib/restamp';
 import type { ReleaseGatePolicy } from '../../lib/release-gate-policy';
-import { loadPolicyFromBase, mergePolicy, validatePolicy } from '../../lib/ship-policy';
+import { loadPolicyFromBase, mergePolicy, validatePolicy, type ShipPolicy } from '../../lib/ship-policy';
+import { cmpVersion, parseVersion } from '../../lib/version-source';
 import {
-  CASE_ID, NOTES_REF, fetchNotes, persist, persistExclusive, repoIdentity,
-  type PrefixResult, type ReleaseBisect, type ReleaseBisectRound, type ReleaseRecord,
+  NOTES_REF, fetchNotes, persistExclusive, repoIdentity,
+  type ReleasePass, type ReleaseRecord,
 } from './ship-queue-train-record';
 
-export const RELEASE_TRIAL_RESERVATION_USD = 1.5;
-/** A bisect case runs one trial and, on a VERDICT failure, its one rule-16 rerun (crew/scripts/train-gate.ts runBisectPrefix). */
-export const RELEASE_TRIALS_PER_CASE = 2;
 /** The gate plus the one re-dispatch EVAL_POLICY.infraRedispatch allows an incomplete census. */
 export const MAX_RELEASE_ATTEMPTS = 2;
 /** Cron start jitter the cadence forgives. */
 export const CADENCE_GRACE_HOURS = 1;
-export const MAX_BISECT_ROUNDS = 4;
-/** An open gate (a run past its budget, or a red gate's running bisect) on an older commit is finished first for this many cadences; after that it stops holding up main's head. */
+/** An open gate (a run past its budget) on an older commit is finished first for this many cadences; after that it stops holding up main's head. */
 export const OPEN_GATE_CADENCES = 3;
 /** Clock-skew margin subtracted from record timestamps when querying GitHub workflow_runs by created time. */
 export const CLOCK_SKEW_MARGIN_MS = 120_000;
@@ -76,103 +67,193 @@ export interface GateOut { action: GateAction; sha: string | null; lines: string
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 12) : 'none');
 const usd = (n: number | null) => (n === null ? 'unknown' : n.toFixed(2));
 
-/** The release_gate block from origin/<base>'s reviewed policy, or from --policy <file> (validated the same way). */
-export function loadReleaseGate(repoRoot: string, o: { policyFile?: string; base?: string }): { gate: ReleaseGatePolicy | null; label: string } | { error: string } {
+/** The validated ship policy and its release_gate block from origin/<base> or --policy <file>. */
+export function loadReleaseGatePolicy(
+  repoRoot: string,
+  o: { policyFile?: string; base?: string },
+): { gate: ReleaseGatePolicy | null; policy: ShipPolicy; label: string } | { error: string } {
   if (o.policyFile) {
     let raw: unknown;
     try { raw = JSON.parse(fs.readFileSync(o.policyFile, 'utf8')); } catch (e: any) { return { error: `${o.policyFile} is not readable JSON: ${e.message}` }; }
     const errors = validatePolicy(raw);
     if (errors.length) return { error: `${o.policyFile}: ${errors.map(e => `${e.path} ${e.message}`).join('; ')}` };
-    return { gate: mergePolicy(raw as Record<string, unknown>, o.policyFile).policy.release_gate, label: o.policyFile };
+    const { policy } = mergePolicy(raw as Record<string, unknown>, o.policyFile);
+    return { gate: policy.release_gate, policy, label: o.policyFile };
   }
   const loaded = loadPolicyFromBase(repoRoot, o.base ?? 'main');
   if ('unavailable' in loaded) return { error: `no reviewed policy: ${loaded.detail}` };
   if (loaded.errors.length) return { error: `${loaded.source.label}: ${loaded.errors.map(e => `${e.path} ${e.message}`).join('; ')}` };
-  return { gate: loaded.policy.release_gate, label: loaded.source.label };
+  return { gate: loaded.policy.release_gate, policy: loaded.policy, label: loaded.source.label };
+}
+
+/** The release_gate block from origin/<base>'s reviewed policy, or from --policy <file> (validated the same way). */
+export function loadReleaseGate(repoRoot: string, o: { policyFile?: string; base?: string }): { gate: ReleaseGatePolicy | null; label: string } | { error: string } {
+  const loaded = loadReleaseGatePolicy(repoRoot, o);
+  return 'error' in loaded ? loaded : { gate: loaded.gate, label: loaded.label };
 }
 
 export type ReleaseRecordsResult = { ok: true; records: ReleaseRecord[] } | { ok: false; error: string };
 
-/** This repository's release records from the local notes ref, newest first. Fails closed on git list/read errors. */
+/** Max unique note OIDs sent to one git cat-file --batch process to bound peak stdout memory while reading live note trees in one call. */
+export const RELEASE_NOTES_BATCH_MAX_OIDS = 4_096;
+const RELEASE_NOTES_SINGLE_MAX_BUFFER = 256 * 1024 * 1024;
+const NOTE_OID = /^[0-9a-f]{40,64}$/i;
+
+function parseReleaseBatchChunk(
+  buf: Buffer,
+  expectedOids: readonly string[],
+  repoKey: string,
+  parsedByOid: Map<string, ReleaseRecord | null>,
+): string | null {
+  let offset = 0;
+  for (const expected of expectedOids) {
+    if (offset >= buf.length) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: truncated batch output`;
+    }
+    const nl = buf.indexOf(0x0a, offset);
+    if (nl < 0) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: truncated batch header`;
+    }
+    const hdr = buf.subarray(offset, nl).toString('utf8');
+    const parts = hdr.split(' ');
+    if (parts.length === 2 && parts[1] === 'missing') {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: missing object`;
+    }
+    if (parts.length !== 3) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: malformed batch header`;
+    }
+    const [gotOid, gotType, sizeStr] = parts as [string, string, string];
+    if (gotOid.toLowerCase() !== expected.toLowerCase()) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: unexpected object ${gotOid.slice(0, 12)} in batch output`;
+    }
+    if (gotType !== 'blob') {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: expected blob, got ${gotType}`;
+    }
+    if (!/^\d+$/.test(sizeStr)) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: invalid blob size ${sizeStr.slice(0, 32)}`;
+    }
+    const size = Number(sizeStr);
+    if (!Number.isSafeInteger(size) || size < 0) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: invalid blob size ${sizeStr.slice(0, 32)}`;
+    }
+    const bodyStart = nl + 1;
+    const bodyEnd = bodyStart + size;
+    if (bodyEnd >= buf.length) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: truncated blob body (expected ${size} bytes)`;
+    }
+    if (buf[bodyEnd] !== 0x0a) {
+      return `cannot read note ${expected.slice(0, 12)} in ${NOTES_REF}: missing record terminator after ${size} bytes`;
+    }
+    const text = buf.subarray(bodyStart, bodyEnd).toString('utf8');
+    offset = bodyEnd + 1;
+    let rec: ReleaseRecord | null = null;
+    try {
+      const parsed = JSON.parse(text) as ReleaseRecord;
+      if (parsed?.kind === 'release' && parsed.repo_key === repoKey && SHA.test(parsed.sha)) rec = parsed;
+    } catch { /* non-JSON or malformed note: skipped */ }
+    parsedByOid.set(expected.toLowerCase(), rec);
+  }
+  if (offset !== buf.length) {
+    return `cannot read notes in ${NOTES_REF}: unexpected trailing bytes (${buf.length - offset}) in batch output`;
+  }
+  return null;
+}
+
+/** This repository's release records from the local notes ref, newest first. Reads via bounded git cat-file --batch and fails closed on list, batch, or framing errors. */
 export function releaseRecords(git: Git, repoKey: string): ReleaseRecordsResult {
   const listed = git(['notes', `--ref=${NOTES_REF}`, 'list']);
   if (!listed.ok) return { ok: false, error: `cannot list ${NOTES_REF}: ${listed.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git notes list failed'}` };
   if (!listed.out.trim()) return { ok: true, records: [] };
-  const records: ReleaseRecord[] = [];
+  const blobs: string[] = [];
+  const uniqueBlobs: string[] = [];
+  const seen = new Set<string>();
   for (const line of listed.out.split('\n')) {
     const blob = line.trim().split(/\s+/)[0];
     if (!blob) continue;
-    const cat = git(['cat-file', 'blob', blob]);
-    if (!cat.ok) return { ok: false, error: `cannot read note ${blob.slice(0, 12)} in ${NOTES_REF}: ${cat.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git cat-file failed'}` };
-    try {
-      const r = JSON.parse(cat.out) as ReleaseRecord;
-      if (r?.kind === 'release' && r.repo_key === repoKey && SHA.test(r.sha)) records.push(r);
-    } catch { continue; }
+    if (!NOTE_OID.test(blob)) {
+      return { ok: false, error: `cannot read note ${blob.slice(0, 12)} in ${NOTES_REF}: invalid object id` };
+    }
+    const key = blob.toLowerCase();
+    blobs.push(key);
+    if (!seen.has(key)) { seen.add(key); uniqueBlobs.push(blob); }
+  }
+  if (!uniqueBlobs.length) return { ok: true, records: [] };
+  const parsedByOid = new Map<string, ReleaseRecord | null>();
+  const isOverflow = (r: { ok: boolean; out: string; enobufs?: boolean }) =>
+    !r.ok && Boolean(r.enobufs || /\bENOBUFS\b|SPAWN_OUTPUT_INCOMPLETE|maxBuffer/i.test(r.out));
+  const pending: string[][] = [];
+  for (let i = 0; i < uniqueBlobs.length; i += RELEASE_NOTES_BATCH_MAX_OIDS) {
+    pending.push(uniqueBlobs.slice(i, i + RELEASE_NOTES_BATCH_MAX_OIDS));
+  }
+  pending.reverse();
+  while (pending.length) {
+    const chunk = pending.pop()!;
+    let cat = git(['cat-file', '--batch', '--buffer'], { input: chunk.join('\n') + '\n', raw: true });
+    if (isOverflow(cat)) {
+      if (chunk.length > 1) {
+        const mid = Math.floor(chunk.length / 2);
+        pending.push(chunk.slice(mid), chunk.slice(0, mid));
+        continue;
+      }
+      cat = git(['cat-file', '--batch', '--buffer'], { input: chunk[0] + '\n', raw: true, maxBuffer: RELEASE_NOTES_SINGLE_MAX_BUFFER });
+    }
+    if (!cat.ok) {
+      const detail = cat.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git cat-file --batch failed';
+      return { ok: false, error: `cannot read notes in ${NOTES_REF}: ${detail}` };
+    }
+    const buf = cat.buf ?? Buffer.from(cat.out, 'utf8');
+    const err = parseReleaseBatchChunk(buf, chunk, repoKey, parsedByOid);
+    if (err) return { ok: false, error: err };
+  }
+  const records: ReleaseRecord[] = [];
+  const emitted = new Set<string>();
+  for (const key of blobs) {
+    const rec = parsedByOid.get(key);
+    if (!rec) continue;
+    records.push(emitted.has(key) ? structuredClone(rec) : rec);
+    emitted.add(key);
   }
   records.sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''));
   return { ok: true, records };
 }
 
-/** The red record that holds releases: red, and no green record sits on a later commit that contains it. Null when none. */
-export function activeHold(records: readonly ReleaseRecord[], isAncestor: (older: string, newer: string) => boolean): ReleaseRecord | null {
-  const greens = records.filter(r => r.verdict === 'GREEN');
-  return records.filter(r => r.verdict === 'RED').find(red => !greens.some(g => g.sha !== red.sha && isAncestor(red.sha, g.sha))) ?? null;
+/** The gate with a verdict on the closest earlier commit of `history` (newest first, the candidate itself left out), whenever it ran: its passes still count wherever no change reaches them. */
+export function reusableGate(records: readonly ReleaseRecord[], history: readonly string[]): ReleaseRecord | null {
+  const judged = new Map(records.filter(r => r.verdict === 'GREEN' || r.verdict === 'RED').map(r => [r.sha, r]));
+  return judged.get(history.find(sha => judged.has(sha)) ?? '') ?? null;
 }
 
-/** The newest green record on an ancestor of sha: where pending commits and a bisect start. */
-export function greenBase(records: readonly ReleaseRecord[], sha: string, isAncestor: (older: string, newer: string) => boolean): ReleaseRecord | null {
-  return records.find(r => r.verdict === 'GREEN' && r.sha !== sha && isAncestor(r.sha, sha)) ?? null;
-}
+export interface ReportFacts { verdict: 'GREEN' | 'RED' | 'NONE'; cost: number | null }
 
-export interface ReportFacts { verdict: 'GREEN' | 'RED' | 'NONE'; red: string[]; other: string[]; cost: number | null }
-
-/** report-verdict's report.txt: the verdict, each failed case (a verdict red, or another class), and the known cost. */
+/** report-verdict's report.txt: the verdict and the known cost. Its case lines are for people; the gate reads caseFacts. */
 export function parseReport(text: string): ReportFacts {
-  const verdict = (/VERDICT (GREEN|RED)/.exec(text)?.[1] as 'GREEN' | 'RED' | undefined) ?? 'NONE';
-  const red: string[] = [];
-  const other: string[] = [];
-  for (const m of text.matchAll(/^\s+✗ (\S(?:.*?\S)?) {2,}(\w+) {2,}(\w+)(?: {2,}([A-Z_]+))?/gm)) {
-    (m[3] === 'FAIL' && (!m[4] || m[4] === 'VERDICT') ? red : other).push(m[1]!);
-  }
   const cost = /· cost \$(\d+(?:\.\d+)?)/.exec(text)?.[1];
-  return { verdict, red: [...new Set(red)].sort(), other: [...new Set(other)].sort(), cost: cost ? Number(cost) : null };
+  return { verdict: (/VERDICT (GREEN|RED)/.exec(text)?.[1] as 'GREEN' | 'RED' | undefined) ?? 'NONE', cost: cost ? Number(cost) : null };
 }
 
-/** A finished gate run as one verdict; green needs the run's own success, which follows its rule-16 report. */
-export function classifyRun(run: Pick<Run, 'status' | 'conclusion'>, report: ReportFacts | null): { verdict: ReleaseRecord['verdict']; red: string[]; detail: string } {
+/** What a finished gate run says about each case it planned (scripts/lib/paid-rerun.ts caseResults), by the tested commit's own list of cases; a planned case in none of the sets has no result. */
+export interface CaseFacts { planned: string[]; all: boolean; passed: Set<string>; failed: Set<string>; failedTwice: Set<string>; skipped: Set<string> }
+
+/** Null when the run published no readable plan or case results. A run with a problem no case explains passes nothing. */
+export function caseFacts(files: Record<'manifest.json' | 'collector-outcomes.json', string | null>): CaseFacts | null {
+  try {
+    const manifest = JSON.parse(files['manifest.json']!);
+    const { planned, cases, passesCount, failedTwice } = JSON.parse(files['collector-outcomes.json']!) as { planned: string[]; cases: Record<string, CaseResult>; passesCount: boolean; failedTwice: string[] };
+    const having = (result: CaseResult) => new Set(Object.keys(cases).filter(id => cases[id] === result));
+    return { planned: planned.slice(), all: manifest.selection.e2e === null, failed: having('failed'), failedTwice: new Set(failedTwice),
+      passed: passesCount === true ? having('passed') : new Set(), skipped: passesCount === true ? having('skipped') : new Set() };
+  } catch { return null; }
+}
+
+/** A finished gate run as one verdict; green needs the run's own success, which follows its rule-16 report, and red a failing case. */
+export function classifyRun(run: Pick<Run, 'status' | 'conclusion'>, report: ReportFacts | null, failed: readonly string[]): { verdict: ReleaseRecord['verdict']; red: string[]; detail: string } {
   if (run.status !== 'completed') return { verdict: 'PENDING', red: [], detail: `run is ${run.status}` };
   if (run.conclusion === 'success') {
-    if (report?.verdict === 'GREEN') return { verdict: 'GREEN', red: [], detail: 'run and report green' };
-    return { verdict: 'INCOMPLETE', red: [], detail: report ? `the run concluded success but its report says ${report.verdict}` : 'the run concluded success but its report artifact is missing' };
+    if (report?.verdict === 'GREEN' && !failed.length) return { verdict: 'GREEN', red: [], detail: 'run and report green' };
+    return { verdict: 'INCOMPLETE', red: [], detail: report ? `the run concluded success but its report says ${failed.length ? `${failed.join(', ')} failed` : report.verdict}` : 'the run concluded success but its report artifact is missing' };
   }
-  if (report?.verdict === 'RED' && report.red.length) {
-    return { verdict: 'RED', red: report.red, detail: `${report.red.length} red case(s)${report.other.length ? `; also not green: ${report.other.join(', ')}` : ''}` };
-  }
-  return { verdict: 'INCOMPLETE', red: [], detail: `run concluded ${run.conclusion ?? 'unknown'}; report ${report ? `${report.verdict}${report.other.length ? ` (${report.other.join(', ')})` : ''}` : 'missing'}` };
-}
-
-/** Up to max commits spread evenly over the interior of a range (oldest first), never the endpoints. */
-export function planPrefixes(interior: readonly string[], max = MAX_PREFIXES): string[] {
-  if (interior.length <= max) return [...interior];
-  const picked = Array.from({ length: max }, (_, i) => interior[Math.round(((i + 1) * (interior.length + 1)) / (max + 1)) - 1]!);
-  return [...new Set(picked)];
-}
-
-/**
- * One round's results narrow (good, bad]: the earliest prefix where any case is
- * red becomes bad, the prefix before it good. Every case must be monotone
- * (green, then red) over the tested prefixes and have a result on each.
- */
-export function narrow(range: { good: string; bad: string }, tested: ReadonlyArray<{ sha: string; results: Record<string, PrefixResult> }>, cases: readonly string[]): { good: string; bad: string } | { unknown: string } {
-  let firstRed = tested.length;
-  for (const c of cases) {
-    const seq = tested.map(p => (p.results[c] === 'red' ? 'R' : p.results[c] === 'green' ? 'G' : '?')).join('');
-    if (seq.includes('?')) return { unknown: `no result for ${c} on ${tested.filter(p => !p.results[c]).map(p => short(p.sha)).join(', ')}` };
-    const at = seq.indexOf('R');
-    if (at >= 0 && seq.slice(at).includes('G')) return { unknown: `${c} is not monotone over the tested commits (${seq})` };
-    if (at >= 0) firstRed = Math.min(firstRed, at);
-  }
-  return { good: firstRed > 0 ? tested[firstRed - 1]!.sha : range.good, bad: firstRed < tested.length ? tested[firstRed]!.sha : range.bad };
+  if (report?.verdict === 'RED' && failed.length) return { verdict: 'RED', red: [...failed].sort(), detail: `${failed.length} red case(s)` };
+  return { verdict: 'INCOMPLETE', red: [], detail: `run concluded ${run.conclusion ?? 'unknown'}; report ${report?.verdict ?? 'missing'}, no case verdict failed` };
 }
 
 function ghJson<T>(env: GateEnv, args: string[]): T | null {
@@ -181,21 +262,28 @@ function ghJson<T>(env: GateEnv, args: string[]): T | null {
   try { return JSON.parse(r.stdout) as T; } catch { return null; }
 }
 
-/** One file of a run's artifact, or null when the artifact or the file is missing. */
-function artifactFile(env: GateEnv, run: number, name: string, file: string): string | null {
+/** Read one or more files from a single downloaded artifact directory; each missing file maps to null. */
+function artifactFiles<const K extends readonly string[]>(env: GateEnv, run: number, name: string, files: K): Record<K[number], string | null> {
+  const out = Object.fromEntries(files.map(f => [f, null])) as Record<K[number], string | null>;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'release-gate-'));
   try {
-    if (env.gh(['run', 'download', String(run), '-R', env.repo, '-n', name, '-D', dir], GH_MS).status !== 0) return null;
-    const find = (d: string): string | null => {
+    if (env.gh(['run', 'download', String(run), '-R', env.repo, '-n', name, '-D', dir], GH_MS).status !== 0) return out;
+    const wanted = new Set<string>(files);
+    const walk = (d: string): void => {
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         const p = path.join(d, e.name);
-        if (e.isDirectory()) { const hit = find(p); if (hit) return hit; } else if (e.name === file) return p;
+        if (e.isDirectory()) walk(p);
+        else if (wanted.has(e.name) && out[e.name as K[number]] === null) out[e.name as K[number]] = fs.readFileSync(p, 'utf8');
       }
-      return null;
     };
-    const hit = find(dir);
-    return hit ? fs.readFileSync(hit, 'utf8') : null;
+    walk(dir);
+    return out;
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** One file of a run's artifact, or null when the artifact or the file is missing. */
+function artifactFile(env: GateEnv, run: number, name: string, file: string): string | null {
+  return artifactFiles(env, run, name, [file] as const)[file];
 }
 
 function dispatch(env: GateEnv, workflow: string, ref: string, inputs: Record<string, string>): string | null {
@@ -362,15 +450,7 @@ function follow(
   return { outcome: 'pending', run, ...(lastSearchError ? { error: lastSearchError } : {}) };
 }
 
-const runRef = (env: GateEnv, run: Run) => ({ id: run.id, url: run.html_url ?? `https://github.com/${env.repo}/actions/runs/${run.id}` });
-
-/** Writes the record and pushes it to origin's notes; false when the push failed, so no paid dispatch may follow. */
-function save(env: GateEnv, rec: ReleaseRecord, lines: string[]): boolean {
-  rec.updated_at = envNowIso(env);
-  const p = persist(env.repoRoot, [rec], { remote: env.remote });
-  if (!p.pushed) lines.push(`RELEASE: record ${p.detail}`);
-  return p.pushed;
-}
+const runRef = (env: GateEnv, run: Run) => ({ id: run.id, attempt: run.run_attempt ?? 1, url: run.html_url ?? `https://github.com/${env.repo}/actions/runs/${run.id}` });
 
 function claimRecord(
   env: GateEnv,
@@ -392,15 +472,29 @@ function context(env: GateEnv, gate: ReleaseGatePolicy): Context | { error: stri
   const repoKey = repoIdentity(env.repoRoot).key;
   const recs = releaseRecords(env.git, repoKey);
   if (!recs.ok) return { error: recs.error };
-  const stable = env.git(['ls-remote', env.remote, `refs/heads/${gate.stable_ref}`]).out.split(/\s/)[0] || null;
+  const stableRes = env.git(['ls-remote', env.remote, `refs/heads/${gate.stable_ref}`]);
+  if (!stableRes.ok) {
+    return { error: `cannot resolve ${gate.stable_ref} on ${env.remote}: ${stableRes.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git ls-remote failed'}` };
+  }
+  const stable = stableRes.out.split(/\s/)[0] || null;
   const isAncestor = (a: string, b: string) => env.git(['merge-base', '--is-ancestor', a, b]).ok;
   return { gate, repoKey, stable: stable && SHA.test(stable) ? stable : null, records: recs.records, isAncestor };
 }
 
-/** Make sure the gated branch's history is here (a shallow checkout gets it), so ancestry and ranges read true. */
-function ensureHistory(env: GateEnv, gate: ReleaseGatePolicy, sha: string): void {
-  if (env.git(['rev-parse', '--is-shallow-repository']).out === 'true') env.git(['fetch', '--no-tags', '-q', '--unshallow', env.remote, gate.branch, gate.stable_ref]);
-  if (!env.git(['cat-file', '-e', `${sha}^{commit}`]).ok) env.git(['fetch', '--no-tags', '-q', env.remote, gate.branch]);
+/** Make sure the gated branch and stable ref histories are present locally so ancestry and stamp checks read true. */
+function ensureHistory(
+  env: GateEnv,
+  gate: ReleaseGatePolicy,
+  commits: ReadonlyArray<string | null | undefined>,
+  stableSha?: string | null,
+): void {
+  const missing = (sha: string | null | undefined) => Boolean(sha && SHA.test(sha) && !env.git(['cat-file', '-e', `${sha}^{commit}`]).ok);
+  if (env.git(['rev-parse', '--is-shallow-repository']).out === 'true') {
+    const refs = stableSha ? [gate.branch, gate.stable_ref] : [gate.branch];
+    env.git(['fetch', '--no-tags', '-q', '--unshallow', env.remote, ...refs]);
+  }
+  if (commits.some(missing)) env.git(['fetch', '--no-tags', '-q', env.remote, gate.branch]);
+  if (missing(stableSha)) env.git(['fetch', '--no-tags', '-q', env.remote, gate.stable_ref]);
 }
 
 const firstParents = (env: GateEnv, from: string, to: string): string[] | null => {
@@ -408,7 +502,150 @@ const firstParents = (env: GateEnv, from: string, to: string): string[] | null =
   return r.ok ? r.out.split('\n').filter(Boolean) : null;
 };
 
-export interface RunOptions { gate: ReleaseGatePolicy | null; label: string; sha?: string; dryRun: boolean; ignoreCadence: boolean }
+function normalizeFragmentsDir(dir: string): { ok: true; prefix: string } | { ok: false; error: string } {
+  const raw = dir.trim().replace(/\\/g, '/');
+  if (!raw || raw.startsWith('/') || raw.includes(':') || raw.includes('\0')) {
+    return { ok: false, error: `invalid changelog_fragments.dir (${dir})` };
+  }
+  const prefix = path.posix.normalize(raw).replace(/^\/+|\/+$/g, '');
+  if (!prefix || prefix === '.' || prefix === '..' || prefix.startsWith('../')) {
+    return { ok: false, error: `invalid changelog_fragments.dir (${dir})` };
+  }
+  return { ok: true, prefix };
+}
+
+/** List unstamped changelog fragment markdown files under `dir/` at `sha` (excluding README.md). Fails closed on git errors. */
+export function listUnstampedFragments(git: Git, sha: string, dir: string): { ok: true; files: string[] } | { ok: false; error: string } {
+  const norm = normalizeFragmentsDir(dir);
+  if (!norm.ok) return norm;
+  const prefix = norm.prefix;
+  const listed = git(['ls-tree', '-r', '-z', '--full-tree', sha, '--', prefix]);
+  if (!listed.ok) return { ok: false, error: `cannot list ${prefix} at ${short(sha)}: ${listed.out.replace(/\s+/g, ' ').trim().slice(0, 160) || 'git ls-tree failed'}` };
+  if (!listed.out) return { ok: true, files: [] };
+  const files: string[] = [];
+  for (const entry of listed.out.split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const file = entry.slice(tab + 1);
+    if (!file.startsWith(`${prefix}/`)) continue;
+    const rel = file.slice(prefix.length + 1);
+    if (rel === 'README.md' || !rel.endsWith('.md')) continue;
+    files.push(file);
+  }
+  files.sort();
+  return { ok: true, files };
+}
+
+/** Why a commit could not be released whatever its gate says, or null: it still has unreleased notes, or its version is not above Stable's. */
+function notReleasable(env: GateEnv, policy: ShipPolicy, stable: string | null, sha: string): { reason: string; fatal?: boolean } | null {
+  const notes = listUnstampedFragments(env.git, sha, policy.changelog_fragments!.dir);
+  if (!notes.ok) return { reason: notes.error, fatal: true };
+  if (notes.files.length) return { reason: `carries unstamped fragment(s): ${notes.files.join(', ')}` };
+  const now = versionAtRef(env.repoRoot, sha);
+  const was = stable ? versionAtRef(env.repoRoot, stable) : null;
+  if ('error' in now) return { reason: now.error, fatal: true };
+  if (was && 'error' in was) return { reason: was.error, fatal: true };
+  return was && cmpVersion(parseVersion(now.version)!, parseVersion(was.version)!) <= 0
+    ? { reason: `VERSION ${now.version} is not above ${was.version}, the version ${short(stable)} already released` } : null;
+}
+
+function resolveEffectivePolicy(
+  env: GateEnv,
+  branchHead: string,
+  explicit: ShipPolicy | null | undefined,
+): { ok: true; policy: ShipPolicy | null } | { ok: false; error: string } {
+  if (explicit !== undefined) return { ok: true, policy: explicit };
+  const listed = env.git(['ls-tree', '--full-tree', branchHead, '--', '.gstack/ship-policy.json']);
+  if (!listed.ok) return { ok: false, error: `cannot check .gstack/ship-policy.json at ${short(branchHead)}: ${listed.out}` };
+  if (!listed.out.trim()) return { ok: true, policy: null };
+  const shown = env.git(['show', `${branchHead}:.gstack/ship-policy.json`]);
+  if (!shown.ok) return { ok: false, error: `cannot read .gstack/ship-policy.json at ${short(branchHead)}: ${shown.out}` };
+  let raw: unknown;
+  try { raw = JSON.parse(shown.out); } catch (e: any) { return { ok: false, error: `.gstack/ship-policy.json at ${short(branchHead)} is not readable JSON: ${e.message}` }; }
+  const errors = validatePolicy(raw);
+  if (errors.length) return { ok: false, error: `.gstack/ship-policy.json at ${short(branchHead)}: ${errors.map(e => `${e.path} ${e.message}`).join('; ')}` };
+  return { ok: true, policy: mergePolicy(raw as Record<string, unknown>, `${short(branchHead)}:.gstack/ship-policy.json`).policy };
+}
+
+type CandidateSelection =
+  | { status: 'selected'; sha: string; skippedAbove: number }
+  | { status: 'skip'; sha: string | null; reason: string }
+  | { status: 'error'; sha: string | null; reason: string };
+
+function selectReleaseCandidate(
+  env: GateEnv,
+  c: Context,
+  gate: ReleaseGatePolicy,
+  branchHead: string,
+  policy: ShipPolicy | null,
+  explicitSha?: string,
+): CandidateSelection {
+  if (!policy?.changelog_fragments) {
+    const sha = explicitSha ?? branchHead;
+    if (explicitSha && !env.git(['cat-file', '-e', `${explicitSha}^{commit}`]).ok) {
+      return { status: 'error', sha: null, reason: `cannot resolve --sha ${short(explicitSha)} in repository history` };
+    }
+    return { status: 'selected', sha, skippedAbove: 0 };
+  }
+
+  const fragDir = normalizeFragmentsDir(policy.changelog_fragments.dir);
+  if (!fragDir.ok) return { status: 'error', sha: null, reason: fragDir.error };
+  if (c.stable && !c.isAncestor(c.stable, branchHead)) {
+    return { status: 'error', sha: null, reason: `${gate.stable_ref} (${short(c.stable)}) is not an ancestor of ${gate.branch} (${short(branchHead)}); refusing to select a release candidate` };
+  }
+  if (explicitSha) {
+    if (!env.git(['cat-file', '-e', `${explicitSha}^{commit}`]).ok) {
+      return { status: 'error', sha: null, reason: `cannot resolve --sha ${short(explicitSha)} in repository history` };
+    }
+    const fp = env.git(['rev-list', '--first-parent', branchHead]);
+    if (!fp.ok) return { status: 'error', sha: null, reason: `cannot walk ${gate.branch} first-parent history: ${fp.out}` };
+    if (!fp.out.split('\n').includes(explicitSha)) {
+      return { status: 'error', sha: null, reason: `refused --sha ${short(explicitSha)}: not on ${gate.branch}'s first-parent history` };
+    }
+    if (c.stable && explicitSha !== c.stable && c.isAncestor(explicitSha, c.stable)) {
+      return { status: 'error', sha: null, reason: `refused --sha ${short(explicitSha)}: commit is already behind ${gate.stable_ref} (${short(c.stable)})` };
+    }
+    if (explicitSha === c.stable || c.records.some(r => r.sha === explicitSha && (r.verdict === 'GREEN' || r.verdict === 'RED'))) {
+      return { status: 'selected', sha: explicitSha, skippedAbove: 0 };
+    }
+    const not = notReleasable(env, policy, c.stable, explicitSha);
+    if (not) return { status: 'error', sha: null, reason: `refused --sha ${short(explicitSha)}: it cannot be released (${not.reason})` };
+    return { status: 'selected', sha: explicitSha, skippedAbove: 0 };
+  }
+
+  if (branchHead === c.stable) return { status: 'skip', sha: branchHead, reason: `${gate.branch} has not moved since ${gate.stable_ref}` };
+  const revList = env.git(c.stable
+    ? ['rev-list', '--first-parent', `${c.stable}..${branchHead}`]
+    : ['rev-list', '--first-parent', '--max-count=200', branchHead]);
+  if (!revList.ok) {
+    return { status: 'error', sha: null, reason: `cannot walk ${gate.branch} commits in (${short(c.stable)}, ${short(branchHead)}]: ${revList.out}` };
+  }
+  const commits = revList.out.split('\n').filter(Boolean);
+  let headReason: string | null = null;
+  for (let i = 0; i < commits.length; i++) {
+    const cand = commits[i]!;
+    const not = notReleasable(env, policy, c.stable, cand);
+    if (!not) return { status: 'selected', sha: cand, skippedAbove: i };
+    if (not.fatal) return { status: 'error', sha: null, reason: not.reason };
+    if (i === 0) headReason = not.reason;
+  }
+  return {
+    status: 'skip',
+    sha: null,
+    reason: `no releasable commit on ${gate.branch} in (${short(c.stable)}, ${short(branchHead)}] (checked ${commits.length} commit(s)${headReason ? `; head ${short(branchHead)}: ${headReason}` : ''})`,
+  };
+}
+
+export interface RunOptions {
+  gate: ReleaseGatePolicy | null;
+  label: string;
+  policy?: ShipPolicy | null;
+  sha?: string;
+  skipOpenGates?: boolean;
+  dryRun: boolean;
+  ignoreCadence: boolean;
+}
 
 type ReconcileResult =
   | { status: 'found'; run: Run }
@@ -443,28 +680,128 @@ function reconcilePendingWithoutDispatch(env: GateEnv, workflow: string, rec: Re
   return { status: 'absent' };
 }
 
+/** The cases a gate on `sha` must pass however little changed: every one the gate at `from` did not pass, and every one that failed on a commit between them. */
+function owedCases(env: GateEnv, records: readonly ReleaseRecord[], from: ReleaseRecord, sha: string): string[] {
+  const between = new Set(firstParents(env, from.sha, sha) ?? []);
+  const failed = (r: ReleaseRecord) => [...r.red_cases, ...(r.existing_red ?? [])];
+  return [...new Set([...failed(from), ...(from.no_result ?? []), ...records.filter(r => between.has(r.sha)).flatMap(failed)])].sort();
+}
+
+/** Fills rec.passes and rec.no_result: the run's own passes at rec.sha, then the earlier gate's wherever the planner found that no changed file reaches the case. A case the lane is green without (skipped, or quarantined) counts, unless it is owed. */
+function countPasses(rec: ReleaseRecord, from: ReleaseRecord | undefined, facts: CaseFacts): void {
+  const owed = new Set(rec.owed ?? []);
+  const due = new Set([...facts.planned, ...owed]);
+  const passed = (id: string) => facts.passed.has(id) || (facts.skipped.has(id) && !owed.has(id));
+  rec.removed_red = rec.removed_red?.filter(id => !due.has(id));
+  rec.no_result = [...due].filter(id => !passed(id) && !facts.failed.has(id)).sort();
+  const earlier: ReleasePass[] = facts.all || !from ? [] : from.passes ?? [{ sha: from.sha, run: from.run!.id, cases: null }];
+  rec.passes = [
+    { sha: rec.sha, run: rec.run!.id, cases: facts.all && !rec.no_result.length ? null : facts.planned.filter(passed) },
+    ...earlier.map(p => ({ ...p, cases: p.cases?.filter(id => !due.has(id)) ?? null, why: `no file they use changed in ${short(p.sha)}..${short(rec.sha)}` })),
+  ].filter(p => p.cases === null || p.cases.length > 0);
+}
+
+/** A commit whose planner can rerun chosen cases; an older one would run the whole gate instead. */
+const canRerun = (env: GateEnv, sha: string) => env.git(['grep', '-q', 'EVALS_RERUN_FROM', sha, '--', 'scripts/lib/paid-select.ts']).ok;
+
+/** Runs a red gate's failing cases once on Stable's commit and returns those that fail there too; null while that run is still going. Anything it cannot show counts as new. */
+function failingOnStable(env: GateEnv, c: Context, rec: ReleaseRecord, failing: readonly string[], lines: string[]): { red: string[]; cost: number | null } | null {
+  const unknown = (why: string) => { lines.push(`RELEASE: ${why}, so its failing cases count as new`); return { red: [], cost: 0 }; };
+  if (!c.stable || !canRerun(env, c.stable)) return unknown(`cannot run chosen cases on ${c.gate.stable_ref}`);
+  if (!rec.stable_check) {
+    rec.stable_check = { sha: c.stable, nonce: makeNonce('gate', c.stable, c.stable, env.random(), { purpose: 'backstop' }), dispatched_at: envNowIso(env) };
+    if (claimRecord(env, rec, r => r !== null && r.nonce === rec.nonce && r.verdict === 'PENDING', lines) !== 'claimed') return null;
+    const failed = dispatch(env, c.gate.gate_workflow, c.gate.branch, rerunInputs(rec.stable_check.sha, rec.stable_check.nonce, rec.stable_check.sha, failing));
+    if (failed) return unknown(`the run on ${c.gate.stable_ref} was not accepted (${failed})`);
+  }
+  const { sha, nonce, dispatched_at } = rec.stable_check;
+  const sent = Date.parse(dispatched_at);
+  const followed = follow(env, c.gate.gate_workflow, nonce, null, lines, { anchorMs: sent, confirmUntilMs: sent + DISPATCH_CONFIRMATION_WINDOW_MS });
+  if (followed.outcome === 'pending') return null;
+  if (followed.outcome === 'unconfirmed') return unknown(`the run on ${c.gate.stable_ref} never appeared`);
+  const files = artifactFiles(env, followed.run.id, `report-verdict-a${followed.run.run_attempt ?? 1}`, ['report.txt', 'tested-sha.txt', 'manifest.json', 'collector-outcomes.json'] as const);
+  if (files['report.txt'] === null || files['tested-sha.txt']?.trim() !== sha) return unknown(`run ${followed.run.id} did not report on ${c.gate.stable_ref} ${short(sha)}`);
+  const facts = caseFacts(files);
+  if (!facts) return unknown(`run ${followed.run.id} published no readable case results`);
+  return { red: failing.filter(id => facts.failed.has(id) && facts.failedTwice.has(id)), cost: parseReport(files['report.txt']).cost };
+}
+
+function rerunInputs(sha: string, nonce: string, from: string, cases: readonly string[]): Record<string, string> {
+  return { [DISPATCH_INPUTS.evalsAll]: 'false', [DISPATCH_INPUTS.expectedSha]: sha, [DISPATCH_INPUTS.nonce]: nonce, [DISPATCH_INPUTS.rerunFrom]: from, [DISPATCH_INPUTS.cases]: cases.join(',') };
+}
+
 function recordCompletedRun(env: GateEnv, c: Context, rec: ReleaseRecord, run: Run, lines: string[], out: (a: GateAction, s: string | null) => GateOut): GateOut {
   const sha = rec.sha;
   rec.run = runRef(env, run);
   rec.dispatched_at ??= run.created_at ?? envNowIso(env);
   rec.incomplete_reason = null;
   const attempt = run.run_attempt ?? 1;
-  const reportText = artifactFile(env, run.id, `report-verdict-a${attempt}`, 'report.txt');
+  const verdictFiles = artifactFiles(env, run.id, `report-verdict-a${attempt}`, ['report.txt', 'tested-sha.txt', 'manifest.json', 'collector-outcomes.json'] as const);
+  const reportText = verdictFiles['report.txt'];
+  const testedShaRaw = verdictFiles['tested-sha.txt'];
   const report = reportText === null ? null : parseReport(reportText);
   const flakes = artifactFile(env, run.id, `flake-records-a${attempt}`, 'flake-records.jsonl') ?? '';
-  const k = classifyRun(run, report);
+  const facts = caseFacts(verdictFiles);
+  let k = classifyRun(run, report, [...(facts?.failed ?? [])]);
+  if (testedShaRaw !== null) {
+    const testedSha = testedShaRaw.trim();
+    if (!SHA.test(testedSha) || testedSha !== sha) {
+      k = {
+        verdict: 'INCOMPLETE',
+        red: [],
+        detail: `run ${run.id} tested ${testedSha ? short(testedSha) : 'unknown'} instead of expected ${short(sha)}`,
+      };
+    }
+  } else if ((k.verdict === 'GREEN' || k.verdict === 'RED') && (!SHA.test(run.head_sha) || run.head_sha !== sha)) {
+    k = {
+      verdict: 'INCOMPLETE',
+      red: [],
+      detail: `run ${run.id} omitted tested-sha.txt while head_sha ${run.head_sha ? short(run.head_sha) : 'unknown'} differs from expected ${short(sha)}`,
+    };
+  }
+  const failing = k.red;
+  rec.existing_red = [];
+  rec.no_result = [];
+  rec.passes = [{ sha, run: run.id, cases: null }];
+  const from = rec.rerun_from ? c.records.find(r => r.sha === rec.rerun_from) : undefined;
+  if (rec.rerun_from && (!facts || !from)) k = { verdict: 'INCOMPLETE', red: [], detail: `run ${run.id} published no readable plan and case results, so it cannot say which passes to reuse` };
+  else if (facts && (k.verdict === 'GREEN' || k.verdict === 'RED')) {
+    countPasses(rec, from, facts);
+    if (k.verdict === 'GREEN' && rec.no_result.length) k = { verdict: 'INCOMPLETE', red: [], detail: `no result for ${rec.no_result.join(', ')}` };
+  }
+  let cost = report?.cost ?? null;
+  if (k.verdict === 'RED') {
+    const onStable = failingOnStable(env, c, rec, failing, lines);
+    if (!onStable) {
+      rec.detail = `run ${run.id} is red; its failing cases are still running on ${c.gate.stable_ref}`;
+      claimRecord(env, rec, r => r !== null && r.nonce === rec.nonce && r.verdict === 'PENDING', lines);
+      return out('failed', sha);
+    }
+    rec.existing_red = onStable.red;
+    if (cost !== null && onStable.cost !== null) cost = Math.round((cost + onStable.cost) * 100) / 100;
+    const fresh = failing.filter(id => !onStable.red.includes(id));
+    k = fresh.length ? { ...k, red: fresh }
+      : rec.no_result.length ? { verdict: 'INCOMPLETE', red: [], detail: `no result for ${rec.no_result.join(', ')}` }
+        : { verdict: 'GREEN', red: [], detail: `every failing case also fails on ${c.gate.stable_ref}` };
+  }
   Object.assign(rec, {
-    verdict: k.verdict, red_cases: k.red, detail: k.detail, cost_usd: report?.cost ?? null, incomplete_reason: null,
+    verdict: k.verdict, red_cases: k.red, detail: k.detail, cost_usd: cost, incomplete_reason: null,
     flaky: [...new Set(flakes.split('\n').flatMap(l => { try { const f = JSON.parse(l); return typeof f?.case === 'string' ? [f.case] : []; } catch { return []; } }))].sort(),
   });
   claimRecord(env, rec, r => r === null || (r.nonce === rec.nonce && r.verdict !== 'GREEN' && r.verdict !== 'RED'), lines);
   if (rec.flaky.length) lines.push(`RELEASE: flaky (failed once, passed its one rule-16 rerun in run ${run.id}): ${rec.flaky.join(', ')}`);
+  for (const p of rec.passes ?? []) if (p.why) lines.push(`RELEASE: reused passes from ${short(p.sha)} (run ${p.run}): ${p.cases?.join(', ') ?? 'every other case'}; ${p.why}`);
+  if (rec.existing_red.length) lines.push(`RELEASE: also failing on ${c.gate.stable_ref}, so not new: ${rec.existing_red.join(', ')}; name each in the release notes with an owner and a date`);
   if (rec.verdict === 'GREEN') {
     lines.push(`RELEASE: green sha=${sha} stable=${c.stable ?? 'none'} run=${run.id} cost=${usd(rec.cost_usd)}`,
       `RELEASE: ${c.gate.check_name} success goes on ${short(sha)}; crew/scripts/release-cut.ts moves ${c.gate.stable_ref} on its own schedule and floor`);
     return out('gated', sha);
   }
-  if (rec.verdict === 'RED') return finishRed(env, c, rec, lines, out);
+  if (rec.verdict === 'RED') {
+    lines.push(`RELEASE: red sha=${sha} run=${run.id} new since ${c.gate.stable_ref}: ${rec.red_cases.join(', ')}`,
+      'RELEASE: land the fix; the next gate reruns these cases and whatever the fix reaches, nothing else');
+    return out('held', sha);
+  }
   lines.push(`RELEASE: incomplete sha=${sha} run=${run.id} (${rec.detail})${rec.attempts < MAX_RELEASE_ATTEMPTS ? '; the next run re-dispatches it once' : ''}`);
   return out('failed', sha);
 }
@@ -516,9 +853,9 @@ function followAndFinalize(
 }
 
 function dispatchAndFollow(env: GateEnv, c: Context, rec: ReleaseRecord, lines: string[], out: (a: GateAction, s: string | null) => GateOut): GateOut {
-  const failed = dispatch(env, c.gate.gate_workflow, c.gate.branch, {
-    [DISPATCH_INPUTS.evalsAll]: 'true', [DISPATCH_INPUTS.expectedSha]: rec.sha, [DISPATCH_INPUTS.nonce]: rec.nonce,
-  });
+  const from = rec.rerun_from ? c.records.find(r => r.sha === rec.rerun_from) : undefined;
+  const failed = dispatch(env, c.gate.gate_workflow, c.gate.branch, from ? rerunInputs(rec.sha, rec.nonce, from.sha, rec.owed ?? [])
+    : { [DISPATCH_INPUTS.evalsAll]: 'true', [DISPATCH_INPUTS.expectedSha]: rec.sha, [DISPATCH_INPUTS.nonce]: rec.nonce });
   if (failed) {
     Object.assign(rec, { verdict: 'PENDING', dispatched_at: null, incomplete_reason: null, detail: `the gate dispatch failed (${failed})` });
     claimRecord(env, rec, r => r !== null && r.nonce === rec.nonce && r.verdict === 'PENDING' && !r.run && !r.dispatched_at, lines);
@@ -536,7 +873,7 @@ function dispatchAndFollow(env: GateEnv, c: Context, rec: ReleaseRecord, lines: 
   return followAndFinalize(env, c, rec, lines, out);
 }
 
-/** `run`: gate the branch head once when it moved; bisect a red. */
+/** `run`: reconcile open gates first, then gate the newest eligible stamped release candidate (or branch head when no changelog_fragments policy is declared). */
 export function runGate(env: GateEnv, o: RunOptions): GateOut {
   const lines: string[] = [];
   const out = (action: GateAction, sha: string | null): GateOut => ({ action, sha, lines });
@@ -544,36 +881,71 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   const gate = o.gate;
   const c = context(env, gate);
   if ('error' in c) { lines.push(`RELEASE: cannot read refs/notes/gstack-trains (${c.error}); nothing dispatched`); return out('failed', null); }
-  const head = o.sha ?? env.git(['ls-remote', env.remote, `refs/heads/${gate.branch}`]).out.split(/\s/)[0] ?? '';
-  if (!SHA.test(head)) { lines.push(`RELEASE: cannot resolve ${gate.branch} on ${env.remote} (${JSON.stringify(head)})`); return out('failed', null); }
+  const branchHead = env.git(['ls-remote', env.remote, `refs/heads/${gate.branch}`]).out.split(/\s/)[0] ?? '';
+  if (!SHA.test(branchHead)) { lines.push(`RELEASE: cannot resolve ${gate.branch} on ${env.remote} (${JSON.stringify(branchHead)})`); return out('failed', null); }
+  if (o.sha !== undefined && !SHA.test(o.sha)) { lines.push(`RELEASE: invalid --sha (${JSON.stringify(o.sha)})`); return out('failed', null); }
+  ensureHistory(env, gate, [branchHead, o.sha], c.stable);
+  const resolvedPolicy = resolveEffectivePolicy(env, branchHead, o.policy);
+  if (!resolvedPolicy.ok) { lines.push(`RELEASE: policy refused: ${resolvedPolicy.error}`); return out('failed', null); }
+  const effectivePolicy = resolvedPolicy.policy;
+  const targetLabel = o.sha ? short(o.sha) : `${gate.branch}@${short(branchHead)}`;
+
   const recordLatestMs = (r: Pick<ReleaseRecord, 'created_at' | 'dispatched_at'>) => {
     const cr = Date.parse(r.created_at);
     const dp = r.dispatched_at ? Date.parse(r.dispatched_at) : NaN;
     return Number.isFinite(cr) && Number.isFinite(dp) ? Math.max(cr, dp) : Number.isFinite(dp) ? dp : cr;
   };
   const fresh = (r: ReleaseRecord) => env.now() - recordLatestMs(r) < OPEN_GATE_CADENCES * gate.cadence_hours * HOUR;
+  let cachedTarget: CandidateSelection | null = null;
+  const getTarget = () => (cachedTarget ??= selectReleaseCandidate(env, c, gate, branchHead, effectivePolicy, o.sha));
 
   let open: ReleaseRecord | null = null;
   let openFoundRun: Run | null = null;
-  if (!o.sha) {
+  let openReconciledAbsent = false;
+  if (!o.skipOpenGates) {
     for (;;) {
-      const candidate = c.records.find(r => r.sha !== head && fresh(r) && (r.verdict === 'PENDING' || (r.verdict === 'RED' && r.bisect?.state === 'running'))) ?? null;
+      const candidate = c.records.find(r => fresh(r) && r.verdict === 'PENDING') ?? null;
       if (!candidate) break;
+      const sameAsRequested = o.sha ? candidate.sha === o.sha : candidate.sha === branchHead;
       if (o.dryRun) {
-        lines.push(`RELEASE: dry run: would finish the open gate on ${short(candidate.sha)} (${candidate.verdict}, run ${candidate.run?.id ?? '-'}) before gating ${gate.branch}@${short(head)}; nothing written`);
+        const tgt = sameAsRequested ? null : getTarget();
+        if (sameAsRequested || (tgt?.status === 'selected' && tgt.sha === candidate.sha)) {
+          open = candidate;
+          break;
+        }
+        lines.push(`RELEASE: dry run: would finish the open gate on ${short(candidate.sha)} (${candidate.verdict}, run ${candidate.run?.id ?? '-'}) before gating ${targetLabel}; nothing written`);
         return out('dry-run', candidate.sha);
       }
       if (candidate.verdict === 'PENDING' && !candidate.run && !candidate.dispatched_at) {
-        lines.push(`RELEASE: finishing the open gate on ${short(candidate.sha)} (${candidate.verdict}, run -) before gating ${gate.branch}@${short(head)}`);
+        if (!sameAsRequested) {
+          lines.push(`RELEASE: finishing the open gate on ${short(candidate.sha)} (${candidate.verdict}, run -) before gating ${targetLabel}`);
+        } else {
+          lines.push(`RELEASE: reconciling pending gate without dispatch confirmation on ${short(candidate.sha)} (nonce ${candidate.nonce})`);
+        }
         const reconciled = reconcilePendingWithoutDispatch(env, gate.gate_workflow, candidate);
         if (reconciled.status === 'blocked') {
           lines.push(`RELEASE: incomplete sha=${candidate.sha} run=- (${reconciled.detail})`);
           return out('failed', candidate.sha);
         }
         if (reconciled.status === 'absent') {
+          const tgt = getTarget();
+          if (tgt.status === 'error') {
+            lines.push(`RELEASE: ${tgt.reason}`);
+            return out('failed', tgt.sha);
+          }
+          if (tgt.status === 'selected' && tgt.sha === candidate.sha) {
+            open = candidate;
+            openReconciledAbsent = true;
+            break;
+          }
+          if (o.sha && (tgt.status !== 'selected' || !c.isAncestor(candidate.sha, tgt.sha))) {
+            lines.push(`RELEASE: open pending gate on ${short(candidate.sha)} (nonce ${candidate.nonce}) had no matching workflow run; refusing to close it for explicit --sha ${short(o.sha)}`);
+            return out('failed', candidate.sha);
+          }
+          const movedTo = tgt.status === 'selected' ? tgt.sha : branchHead;
           const prevAttempts = candidate.attempts;
           const prevNonce = candidate.nonce;
-          Object.assign(candidate, { verdict: 'INCOMPLETE', incomplete_reason: null, detail: `never dispatched before ${gate.branch} moved to ${short(head)}` });
+          Object.assign(candidate, { verdict: 'INCOMPLETE', incomplete_reason: null, detail: `never dispatched before ${gate.branch} moved to ${short(movedTo)}` });
           const claimed = claimRecord(env, candidate, r =>
             r !== null && r.verdict === 'PENDING' && r.nonce === prevNonce && r.attempts === prevAttempts && !r.run && !r.dispatched_at,
             lines);
@@ -586,14 +958,18 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
         }
         open = candidate;
         openFoundRun = reconciled.run;
-        lines.push(`RELEASE: run ${openFoundRun.id} ${openFoundRun.html_url ?? ''}`.trim());
+        if (sameAsRequested) {
+          lines.push(`RELEASE: adopted existing run ${openFoundRun.id} for nonce ${candidate.nonce} on ${short(candidate.sha)}`);
+        } else {
+          lines.push(`RELEASE: run ${openFoundRun.id} ${openFoundRun.html_url ?? ''}`.trim());
+        }
         break;
       }
       open = candidate;
       break;
     }
     if (!open && !o.dryRun) {
-      for (const unconfirmed of c.records.filter(r => r.sha !== head && fresh(r) && r.verdict === 'INCOMPLETE' && r.incomplete_reason === 'dispatch_unconfirmed')) {
+      for (const unconfirmed of c.records.filter(r => fresh(r) && r.verdict === 'INCOMPLETE' && r.incomplete_reason === 'dispatch_unconfirmed')) {
         const late = findRunByNonce(env, gate.gate_workflow, unconfirmed.nonce, recordAnchorMs(unconfirmed));
         if (late.status === 'error') {
           lines.push(`RELEASE: cannot check late run for unconfirmed nonce ${unconfirmed.nonce} on ${short(unconfirmed.sha)} (${late.error}); nothing dispatched`);
@@ -602,23 +978,41 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
         if (late.status === 'found') {
           open = unconfirmed;
           openFoundRun = late.run;
-          lines.push(`RELEASE: found late run ${late.run.id} for unconfirmed nonce ${unconfirmed.nonce} on ${short(unconfirmed.sha)} before gating ${gate.branch}@${short(head)}`);
+          const sameAsRequested = o.sha ? unconfirmed.sha === o.sha : unconfirmed.sha === branchHead;
+          lines.push(`RELEASE: found late run ${late.run.id} for unconfirmed nonce ${unconfirmed.nonce} on ${short(unconfirmed.sha)}${sameAsRequested ? '' : ` before gating ${targetLabel}`}`);
           break;
         }
       }
     }
   }
 
-  if (open && !openFoundRun) lines.push(`RELEASE: finishing the open gate on ${short(open.sha)} (${open.verdict}, run ${open.run?.id ?? '-'}) before gating ${gate.branch}@${short(head)}`);
-  const sha = open?.sha ?? head;
-  ensureHistory(env, gate, sha);
+  let sha: string;
+  if (open) {
+    const sameAsRequested = o.sha ? open.sha === o.sha : open.sha === branchHead;
+    if (!openFoundRun && !openReconciledAbsent && !sameAsRequested && !o.dryRun) {
+      lines.push(`RELEASE: finishing the open gate on ${short(open.sha)} (${open.verdict}, run ${open.run?.id ?? '-'}) before gating ${targetLabel}`);
+    }
+    sha = open.sha;
+    ensureHistory(env, gate, [sha], c.stable);
+  } else {
+    const target = getTarget();
+    if (target.status === 'error') {
+      lines.push(`RELEASE: ${target.reason}`);
+      return out('failed', target.sha);
+    }
+    if (target.status === 'skip') {
+      lines.push(`RELEASE: skip sha=${target.sha ?? 'none'} (${target.reason})`);
+      return out('skipped', target.sha);
+    }
+    sha = target.sha;
+    if (target.skippedAbove > 0) {
+      lines.push(`RELEASE: selected releasable commit sha=${sha}, skipping ${target.skippedAbove} newer commit(s) below ${gate.branch}@${short(branchHead)}`);
+    }
+  }
   const prior = open ?? c.records.find(r => r.sha === sha) ?? null;
   const skip = (why: string) => { lines.push(`RELEASE: skip sha=${sha} (${why})`); return out('skipped', sha); };
   if (!open && sha === c.stable) return skip(`${gate.branch} has not moved since ${gate.stable_ref}`);
-  if (prior?.verdict === 'GREEN' || prior?.verdict === 'RED') {
-    if (prior.verdict === 'RED' && prior.bisect?.state === 'running' && !o.dryRun) return finishRed(env, c, prior, lines, out);
-    return skip(`${gate.branch} has not moved since the last gate: ${prior.verdict} run ${prior.run?.id ?? '-'}`);
-  }
+  if (prior?.verdict === 'GREEN' || prior?.verdict === 'RED') return skip(`${gate.branch} has not moved since the last gate: ${prior.verdict} run ${prior.run?.id ?? '-'}`);
   if (prior?.verdict === 'INCOMPLETE' && prior.incomplete_reason === 'dispatch_unconfirmed') {
     if (o.dryRun) {
       lines.push(`RELEASE: dry run: would check for a late run for unconfirmed nonce ${prior.nonce} on ${short(sha)} (not re-dispatching); nothing written`);
@@ -650,13 +1044,21 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   if (!o.ignoreCadence && prior?.verdict !== 'PENDING' && age < gate.cadence_hours - CADENCE_GRACE_HOURS) {
     return skip(`the last gate was dispatched ${age.toFixed(1)} h ago on ${short(newest!.sha)}; cadence ${gate.cadence_hours} h`);
   }
-  const since = greenBase(c.records, sha, c.isAncestor)?.sha ?? c.stable;
-  const pending = since ? firstParents(env, since, sha)?.length ?? null : null;
-  lines.push(`RELEASE: gate sha=${sha} since=${short(since)} (${since === c.stable ? gate.stable_ref : 'last green gate'}) pending=${pending ?? 'unknown'} stable=${short(c.stable)}`);
+  const history = env.git(['rev-list', '--first-parent', `${sha}^`]);
+  let from = canRerun(env, sha) && history.ok ? reusableGate(c.records, history.out.split('\n')) : null;
+  const owed = from ? owedCases(env, c.records, from, sha) : [];
+  const removed = owed.filter(id => E2E_TIERS[id] !== 'gate');
+  const carried = from && !(c.stable && c.isAncestor(from.sha, c.stable)) ? (from.removed_red ?? []).filter(id => E2E_TIERS[id] !== 'gate') : [];
+  if (removed.length) {
+    lines.push(`RELEASE: ${removed.join(', ')} did not pass on ${short(from!.sha)} and is no longer in the gate, so every case runs`);
+    from = null;
+  }
+  const pending = c.stable ? firstParents(env, c.stable, sha)?.length ?? null : null;
+  lines.push(`RELEASE: gate sha=${sha} ${from ? `reusing ${short(from.sha)} (${from.verdict} run ${from.run?.id ?? '-'}) where no change reaches a case` : 'full'} pending=${pending ?? 'unknown'} stable=${short(c.stable)}`);
   if (o.dryRun) {
     lines.push(prior?.verdict === 'PENDING'
       ? `RELEASE: dry run: would reconcile pending gate on ${gate.branch}@${short(sha)} (nonce ${prior.nonce}); nothing written`
-      : `RELEASE: dry run: would dispatch ${gate.gate_workflow} on ${gate.branch}@${short(sha)} (full gate, about $37); nothing written`);
+      : `RELEASE: dry run: would dispatch ${gate.gate_workflow} on ${gate.branch}@${short(sha)} (${from ? 'only the cases a change reaches' : 'full gate, about $37'}); nothing written`);
     return out('dry-run', sha);
   }
   if (prior?.verdict === 'PENDING') {
@@ -669,17 +1071,19 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
       lines.push(`RELEASE: resuming the pending gate on ${short(sha)} (nonce ${prior.nonce})`);
       return followAndFinalize(env, c, prior, lines, out);
     }
-    lines.push(`RELEASE: reconciling pending gate without dispatch confirmation on ${short(sha)} (nonce ${prior.nonce})`);
-    const reconciled = reconcilePendingWithoutDispatch(env, gate.gate_workflow, prior);
-    if (reconciled.status === 'blocked') {
-      lines.push(`RELEASE: incomplete sha=${sha} run=- (${reconciled.detail})`);
-      return out('failed', sha);
-    }
-    if (reconciled.status === 'found') {
-      lines.push(`RELEASE: adopted existing run ${reconciled.run.id} for nonce ${prior.nonce} on ${short(sha)}`);
-      prior.run = runRef(env, reconciled.run);
-      prior.dispatched_at = reconciled.run.created_at ?? envNowIso(env);
-      return followAndFinalize(env, c, prior, lines, out, reconciled.run);
+    if (!openReconciledAbsent) {
+      lines.push(`RELEASE: reconciling pending gate without dispatch confirmation on ${short(sha)} (nonce ${prior.nonce})`);
+      const reconciled = reconcilePendingWithoutDispatch(env, gate.gate_workflow, prior);
+      if (reconciled.status === 'blocked') {
+        lines.push(`RELEASE: incomplete sha=${sha} run=- (${reconciled.detail})`);
+        return out('failed', sha);
+      }
+      if (reconciled.status === 'found') {
+        lines.push(`RELEASE: adopted existing run ${reconciled.run.id} for nonce ${prior.nonce} on ${short(sha)}`);
+        prior.run = runRef(env, reconciled.run);
+        prior.dispatched_at = reconciled.run.created_at ?? envNowIso(env);
+        return followAndFinalize(env, c, prior, lines, out, reconciled.run);
+      }
     }
     if (prior.attempts >= MAX_RELEASE_ATTEMPTS) {
       const prevAttempts = prior.attempts;
@@ -710,9 +1114,9 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   }
   const now = envNowIso(env);
   const rec: ReleaseRecord = {
-    schema: 1, kind: 'release', repo_key: c.repoKey, sha, tree: env.git(['rev-parse', `${sha}^{tree}`]).out, branch: gate.branch, stable: c.stable, since,
+    schema: 1, kind: 'release', repo_key: c.repoKey, sha, tree: env.git(['rev-parse', `${sha}^{tree}`]).out, branch: gate.branch, stable: c.stable, rerun_from: from?.run ? from.sha : null, ...(from?.run ? { owed } : {}), ...(removed.length || carried.length ? { removed_red: [...new Set([...carried, ...removed])].sort() } : {}),
     nonce: makeNonce('gate', sha, sha, env.random(), { purpose: 'backstop' }), attempts: (prior?.attempts ?? 0) + 1, run: null, dispatched_at: null, incomplete_reason: null, verdict: 'PENDING',
-    red_cases: [], flaky: [], cost_usd: null, detail: 'dispatching', bisect: null, created_at: now, updated_at: now,
+    red_cases: [], flaky: [], cost_usd: null, detail: 'dispatching', created_at: now, updated_at: now,
   };
   const claimed = claimRecord(env, rec, r =>
     prior === null ? r === null : (r !== null && r.verdict === prior.verdict && r.attempts === prior.attempts && r.nonce === prior.nonce),
@@ -724,132 +1128,21 @@ export function runGate(env: GateEnv, o: RunOptions): GateOut {
   return dispatchAndFollow(env, c, rec, lines, out);
 }
 
-function finishRed(env: GateEnv, c: Context, rec: ReleaseRecord, lines: string[], out: (a: GateAction, s: string | null) => GateOut): GateOut {
-  bisectRecord(env, c, rec, { dryRun: false }, lines);
-  lines.push(`RELEASE: red sha=${rec.sha} first_bad=${rec.bisect?.first_bad ?? 'unknown'} run=${rec.run?.id ?? '-'}`,
-    `RELEASE: hold: crew/scripts/release-cut.ts refuses to move ${c.gate.stable_ref} until a gate on a later commit is green (red: ${rec.red_cases.join(', ')}); land the revert or the fix-forward`);
-  return out('held', rec.sha);
-}
-
-/**
- * Collect a bisect round's prefix records into its results. Each case on each prefix adds its reported cost to the spend, or
- * RELEASE_TRIAL_RESERVATION_USD for each trial it ran when the cost is null: two for a VERDICT failure or a flaky pass (the
- * rule-16 rerun), one otherwise, and two when the prefix record is missing, so the cap holds across rounds.
- */
-function collectRound(env: GateEnv, b: ReleaseBisect, round: ReleaseBisectRound, run: Run): void {
-  for (const p of round.prefixes) {
-    const text = artifactFile(env, run.id, `${RELEASE_BISECT_ARTIFACT}-bisect-${p.sha.slice(0, 12)}`, 'bisect-prefix.json');
-    let rec: { kind?: string; nonce?: string; prefix_sha?: string; checked_out_sha?: string; panels?: Array<{ case: string; status: string; red_class: string | null; cost_usd: number | null; flaky?: unknown }> } | null = null;
-    try { rec = text ? JSON.parse(text) : null; } catch { rec = null; }
-    const valid = rec && rec.kind === 'train-bisect-prefix' && rec.nonce === round.nonce && rec.prefix_sha === p.sha && rec.checked_out_sha === p.sha && Array.isArray(rec.panels);
-    for (const c of b.cases) {
-      const panel = valid ? rec!.panels!.find(x => x.case === c) : undefined;
-      const trials = !panel || panel.flaky || (panel.status === 'FAIL' && panel.red_class === 'VERDICT') ? RELEASE_TRIALS_PER_CASE : 1;
-      b.spent_usd = Math.round((b.spent_usd + (typeof panel?.cost_usd === 'number' ? panel.cost_usd : trials * RELEASE_TRIAL_RESERVATION_USD)) * 100) / 100;
-      if (!panel) continue;
-      if (panel.status === 'PASS') p.results[panel.case] = 'green';
-      else if (panel.status === 'FAIL' && panel.red_class === 'VERDICT') p.results[panel.case] = 'red';
-    }
-  }
-}
-
-/**
- * Bisect a red record (resumable): finish a round still running, then narrow
- * (good, bad] with up to MAX_PREFIXES commits a round until they are adjacent,
- * the pattern is not monotone, the cap is spent, or MAX_BISECT_ROUNDS pass.
- * Without o.spendCap the bisect runs under the policy's current cap (stored as spend_cap), so lowering the policy stops further
- * rounds and raising it lets `bisect` resume; a one-off `bisect --spend-cap` (o.spendCap) applies to that invocation only and is never stored.
- */
-export function bisectRecord(env: GateEnv, c: Context, rec: ReleaseRecord, o: { spendCap?: number; dryRun: boolean }, lines: string[]): void {
-  const policyCap = c.gate.bisect_spend_cap_usd;
-  const b: ReleaseBisect = rec.bisect ?? { cases: rec.red_cases, good: rec.since, bad: rec.sha, first_bad: null, spend_cap: policyCap, spent_usd: 0, state: 'running', detail: '', rounds: [] };
-  b.spend_cap = policyCap;
-  const cap = o.spendCap ?? policyCap;
-  const stop = (state: ReleaseBisect['state'], detail: string) => { Object.assign(b, { state, detail }); };
-  if (!o.dryRun) rec.bisect = b;
-  if (b.state === 'running' && cap <= 0 && !b.rounds.length) stop('unknown', 'bisect_spend_cap_usd is 0: no bisect');
-  else if (b.state === 'running' && (!b.cases.length || b.cases.length > MAX_BISECT_CASES || b.cases.some(id => !CASE_ID.test(id)))) stop('unknown', `the red cases cannot be bisected (${b.cases.length} case ids, at most ${MAX_BISECT_CASES})`);
-  else if (b.state === 'running' && !b.good) stop('unknown', 'no green gate and no stable branch before the red commit to bisect from');
-  while (b.state === 'running') {
-    const open = b.rounds.at(-1);
-    if (open && open.prefixes.some(p => b.cases.some(cs => !p.results[cs])) && open.run?.id !== -1) {
-      if (o.dryRun) { lines.push(`RELEASE: dry run: round ${b.rounds.length} (nonce ${open.nonce}) still has prefixes to collect`); return; }
-      const roundCreatedMs = open.created_at ? Date.parse(open.created_at) : NaN;
-      const anchorMs = Number.isFinite(roundCreatedMs) ? roundCreatedMs : recordAnchorMs(rec);
-      const followed = follow(env, c.gate.gate_workflow, open.nonce, open.run?.id ?? null, lines, { anchorMs });
-      if (followed.outcome !== 'completed') {
-        if (followed.outcome === 'pending' && followed.run) open.run = runRef(env, followed.run);
-        b.detail = `round ${b.rounds.length} is still running`;
-        save(env, rec, lines);
-        return;
-      }
-      open.run = runRef(env, followed.run);
-      collectRound(env, b, open, followed.run);
-      env.git(['push', '-q', env.remote, '--delete', `refs/heads/${open.ref}`]);
-      const n = narrow({ good: b.good!, bad: b.bad }, open.prefixes, b.cases);
-      if ('unknown' in n) { stop('unknown', n.unknown); break; }
-      Object.assign(b, n);
-      lines.push(`RELEASE: bisect round ${b.rounds.length}: good=${short(b.good)} bad=${short(b.bad)} spent=$${b.spent_usd.toFixed(2)}`);
-      save(env, rec, lines);
-    }
-    const interior = firstParents(env, b.good!, b.bad);
-    if (!interior) { stop('unknown', `cannot list ${short(b.good)}..${short(b.bad)}`); break; }
-    interior.pop();
-    if (!interior.length) { b.first_bad = b.bad; stop('found', `${short(b.bad)} is the first red commit after green ${short(b.good)}`); break; }
-    if (b.rounds.length >= MAX_BISECT_ROUNDS) { stop('unknown', `${MAX_BISECT_ROUNDS} rounds left ${interior.length} commit(s) between ${short(b.good)} and ${short(b.bad)}`); break; }
-    const perPrefix = b.cases.length * RELEASE_TRIALS_PER_CASE * RELEASE_TRIAL_RESERVATION_USD;
-    const fits = Math.max(0, Math.floor((cap - b.spent_usd + 1e-9) / perPrefix));
-    const prefixes = planPrefixes(interior, Math.min(MAX_PREFIXES, fits));
-    if (!prefixes.length) { stop('capped', `the next round needs $${perPrefix.toFixed(2)} a prefix; $${Math.max(0, cap - b.spent_usd).toFixed(2)} of the $${cap.toFixed(2)} cap is left`); break; }
-    lines.push(`RELEASE: bisect round ${b.rounds.length + 1}: ${b.cases.length} case(s) on ${prefixes.length} of ${interior.length} commit(s) between ${short(b.good)} and ${short(b.bad)}, $${(perPrefix * prefixes.length).toFixed(2)} reserved`);
-    if (o.dryRun) { lines.push('RELEASE: dry run: nothing dispatched'); return; }
-    const nonce = makeNonce('gate', b.bad, b.good!, env.random(), { purpose: 'bisect' });
-    const ref = `${RELEASE_BISECT_REF}${nonce.slice(-6)}-${b.bad.slice(0, 12)}`;
-    const round: ReleaseBisectRound = { nonce, ref, run: null, prefixes: prefixes.map(sha => ({ sha, results: {} })), created_at: envNowIso(env) };
-    b.rounds.push(round);
-    if (!save(env, rec, lines)) { b.rounds.pop(); lines.push('RELEASE: bisect round not dispatched: the record did not reach ' + env.remote); return; }
-    const pushed = env.git(['push', '-q', env.remote, `${b.bad}:refs/heads/${ref}`]);
-    const failed = pushed.ok ? dispatch(env, c.gate.gate_workflow, ref, {
-      [DISPATCH_INPUTS.cases]: b.cases.join(','), [DISPATCH_INPUTS.prefixShas]: prefixes.join(','), [DISPATCH_INPUTS.expectedSha]: b.bad, [DISPATCH_INPUTS.nonce]: nonce,
-    }) : `git push ${ref} failed: ${pushed.out.slice(0, 120)}`;
-    if (failed) { round.run = { id: -1, url: '' }; env.git(['push', '-q', env.remote, '--delete', `refs/heads/${ref}`]); stop('unknown', `round ${b.rounds.length} dispatch failed: ${failed}`); }
-  }
-  lines.push(`RELEASE: bisect ${b.state}: ${b.detail} (spent $${b.spent_usd.toFixed(2)} of $${cap.toFixed(2)})`);
-  if (!o.dryRun) save(env, rec, lines);
-}
-
-/** `bisect`: resume or start the bisect of the newest red record (or the one at sha). */
-export function bisectGate(env: GateEnv, o: { gate: ReleaseGatePolicy | null; label: string; sha?: string; spendCap?: number; dryRun: boolean }): GateOut {
-  const lines: string[] = [];
-  if (!o.gate) { lines.push(`RELEASE: inert (${o.label} declares no release_gate block)`); return { action: 'inert', sha: null, lines }; }
-  const c = context(env, o.gate);
-  if ('error' in c) { lines.push(`RELEASE: cannot read refs/notes/gstack-trains (${c.error})`); return { action: 'failed', sha: null, lines }; }
-  const rec = o.sha ? c.records.find(r => r.sha === o.sha) : c.records.find(r => r.verdict === 'RED');
-  if (!rec || rec.verdict !== 'RED') { lines.push(`RELEASE: no red release record${o.sha ? ` at ${o.sha}` : ''} to bisect`); return { action: 'failed', sha: o.sha ?? null, lines }; }
-  ensureHistory(env, o.gate, rec.sha);
-  if (rec.bisect?.state === 'capped' && (o.spendCap ?? o.gate.bisect_spend_cap_usd) > rec.bisect.spent_usd) rec.bisect.state = 'running';
-  bisectRecord(env, c, rec, { spendCap: o.spendCap, dryRun: o.dryRun }, lines);
-  lines.push(`RELEASE: red sha=${rec.sha} first_bad=${rec.bisect?.first_bad ?? 'unknown'} run=${rec.run?.id ?? '-'}`);
-  return { action: o.dryRun ? 'dry-run' : 'held', sha: rec.sha, lines };
-}
-
 /** `status`: never spends and never writes. */
-export function gateStatus(env: GateEnv, o: { gate: ReleaseGatePolicy | null; label: string }): GateOut {
+export function gateStatus(env: GateEnv, o: { gate: ReleaseGatePolicy | null; label: string; policy?: ShipPolicy | null }): GateOut {
   const lines: string[] = [];
   if (!o.gate) { lines.push(`RELEASE: inert (${o.label} declares no release_gate block; the per-push main backstop gates main)`); return { action: 'inert', sha: null, lines }; }
   const c = context(env, o.gate);
   if ('error' in c) { lines.push(`RELEASE: cannot read refs/notes/gstack-trains (${c.error})`); return { action: 'failed', sha: null, lines }; }
   const head = env.git(['ls-remote', env.remote, `refs/heads/${o.gate.branch}`]).out.split(/\s/)[0] ?? '';
-  if (SHA.test(head)) ensureHistory(env, o.gate, head);
+  if (SHA.test(head)) ensureHistory(env, o.gate, [head], c.stable);
   const last = c.records[0];
-  const base = SHA.test(head) ? greenBase(c.records, head, c.isAncestor)?.sha ?? c.stable : null;
-  const pending = base && SHA.test(head) ? (base === head ? 0 : firstParents(env, base, head)?.length ?? null) : null;
-  const hold = activeHold(c.records, c.isAncestor);
+  const pending = c.stable && SHA.test(head) ? firstParents(env, c.stable, head)?.length ?? null : null;
   lines.push(
     `STABLE: ${o.gate.stable_ref} ${c.stable ?? 'absent'} (crew/scripts/release-cut.ts moves it; the gate never does)`,
     `LAST_GATE: ${last ? `${last.verdict} sha=${last.sha} run=${last.run?.id ?? '-'} at=${last.created_at} cost=${usd(last.cost_usd)}${last.incomplete_reason ? ` reason=${last.incomplete_reason}` : ''}${last.flaky.length ? ` flaky=${last.flaky.join(',')}` : ''}` : 'none'}`,
-    `PENDING: ${pending ?? 'unknown'} commit(s) on ${o.gate.branch} ${short(head)} since ${short(base)}`,
-    `HOLD: ${hold ? `red on ${hold.sha} since ${hold.created_at} (red: ${hold.red_cases.join(', ')}; first_bad=${hold.bisect?.first_bad ?? 'unknown'}, bisect ${hold.bisect?.state ?? 'not run'}); release-cut refuses until a gate on a later commit is green` : 'none'}`,
+    `PENDING: ${pending ?? 'unknown'} commit(s) on ${o.gate.branch} ${short(head)} since ${short(c.stable)}`,
+    `NEW_RED: ${last?.red_cases.join(', ') || 'none'}`,
   );
-  return { action: hold ? 'held' : 'skipped', sha: SHA.test(head) ? head : null, lines };
+  return { action: last?.verdict === 'RED' ? 'held' : 'skipped', sha: SHA.test(head) ? head : null, lines };
 }

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-evidence — verification-evidence ledger: the mechanical arm of /ship's
  * IRON LAW ("no completion claims without fresh verification evidence").
@@ -22,7 +22,7 @@
  * `tests_ran` (zero-run green, W3 of docs/designs/HONEST_WORK_GATE_INTEGRITY.md)
  * is parsed from a bounded tail of the streamed output for the supported
  * runners only: bun (shard-engine's summary parser where importable; executed =
- * pass + fail, so an all-skip run is 0), jest, vitest, pytest, rspec, Go's
+ * pass + fail, so an all-skip run is 0), jest, vitest, Playwright, pytest, rspec, Go's
  * zero-only case (every package `[no test files]`), gstack's own shard runner
  * (`bun run test:free` / `test:ubicloud`: the sum of its per-shard
  * `[test:free] PASS — N tests` epilogues, or a files-from run's
@@ -56,7 +56,7 @@
  * normalization — the same convention as bin/gstack-verify-gate (which hashes
  * for TRUST; this ledger hashes for FRESHNESS).
  *
- * `run --reuse` (GSTA-258, what gstack-ship-preflight and finish pass): before
+ * `run --reuse` (GSTA-258): before
  * running, the newest row for this label, command hash and working-tree
  * fingerprint decides. It is reused only when it passed with a counted run
  * (tests_ran > 0) under the same execution identity (bun and node versions,
@@ -72,14 +72,14 @@
  * mapped it (`origin/<base>@<sha>:…`); `carried` lists those rows at the
  * current tree for the ship receipt, only when that policy is origin/<the
  * receipt's base> (GST-1190: a row a run against another base wrote never
- * counts). With --remote-gate-stands-in (gstack-ship-release's lanes), a lane
+ * counts). With --remote-gate-stands-in, a lane
  * whose inventory command refuses HEAD's tree (inventory_failed) is recorded
  * as source "remote_gate" when the cleared pregate.json/remote_gate verifies
  * for that exact tree (lib/remote-gate-stand-in.ts, GST-1688); `carried`
  * never lists it, since no CI run carried it. Before it runs any file here (a
  * per_file remainder of CI-skipped files, or a test-lane exception's preflight),
- * it prints CI_RECORD_PHASE: local, which ends the ci_record_timeout_s bound
- * gstack-ship-release and gstack-ship-preflight hold it to (GST-3560).
+ * it prints CI_RECORD_PHASE: local, so a caller can bound
+ * the CI part only (GST-3560).
  *
  * MACHINE-LOCAL by design: neither the ledger nor the logs are brain-synced.
  * A synced record citing an unsynced log would grade FRESH on a machine where
@@ -92,6 +92,7 @@
  */
 
 import { openSync, writeSync, closeSync, readdirSync, statSync, unlinkSync, chmodSync, readFileSync } from "fs";
+import { isAuthoritativeForChannel, PROVENANCE_SPOOF_KEYS, stampToolProvenance } from "../lib/lab-provenance";
 import { mkdirpSync } from "../lib/fs-utils";
 import { join, dirname } from "path";
 import { spawnSync } from "../lib/spawn-sync";
@@ -106,6 +107,7 @@ import { bashCommandInvocation, runScriptSync, wtreeFingerprint } from "../lib/s
 import { carriedFromLine, findCarry, laneMapping, mappingCoverage, perFileCommand } from "../lib/ci-carry";
 import { DEFAULT_MAX_AGE_HOURS, rerunByRun, rerunMarker, runChanged } from "../lib/run-evidence";
 import { isConfigUnavailable, loadConfigFromBase } from "../lib/pregate/config";
+import { parseSummary } from "../lib/pregate/summary";
 import { buildRunCheck } from "../lib/pregate/run-check";
 import { readTestLaneExceptions, testLaneExceptionText, type BoundLaneException } from "../lib/test-lane-exception";
 
@@ -156,10 +158,14 @@ interface EvidenceRecord {
   rerun?: Record<string, { files: number; attempts: number[] }>;
   /** Per carried run (`<id>/<attempt>`) whose tree.json came from its job log because it held no artifact (HARN-118). */
   tree_source?: Record<string, "job-log">;
+  tool_channel?: "stable" | "lab";
+  lab_name?: string;
+  tool_sha?: string;
 }
 
 /** Bytes of streamed output kept for the tests_ran parse (the 2MB log would truncate the summary). */
 const TAIL_MAX_BYTES = 64 * 1024;
+const PLAYWRIGHT_START = /^Running (\d+) tests? using \d+ workers?(?:, shard \d+ of \d+)?(?:, shuffle seed \d+)?$/;
 
 /**
  * Ring of the last TAIL_MAX_BYTES of each child stream, kept per stream: the
@@ -168,6 +174,7 @@ const TAIL_MAX_BYTES = 64 * 1024;
  * Lines leaving the ring that bun's shard sum reads (a "--shard=i/N: running"
  * line, " N pass", " N fail", "Ran N tests across") are kept in order ahead of
  * the tail, so every shard of a long sharded run still counts (GBEV-3).
+ * Preserve the Playwright total too: a list reporter can easily fill the tail before its footer.
  */
 class OutputTail {
   private readonly decoders = { stdout: new TextDecoder("utf-8"), stderr: new TextDecoder("utf-8") };
@@ -176,7 +183,7 @@ class OutputTail {
   private trim(origin: "stdout" | "stderr", text: string): string {
     const cut = text.lastIndexOf("\n", text.length - TAIL_MAX_BYTES);
     if (cut < 0) return text.slice(-TAIL_MAX_BYTES);
-    const lines = text.slice(0, cut).split("\n").filter((l) => /^(?:--shard=\d+\/\d+: running |\s*\d+ (?:pass|fail)\s*$|Ran \d+ tests? across )/.test(strip(l)));
+    const lines = text.slice(0, cut).split("\n").filter((l) => PLAYWRIGHT_START.test(strip(l)) || /^(?:--shard=\d+\/\d+: running |\s*\d+ (?:pass|fail)\s*$|Ran \d+ tests? across )/.test(strip(l)));
     this.kept[origin] = [...this.kept[origin], ...lines].slice(-4096);
     return text.slice(cut + 1);
   }
@@ -307,6 +314,25 @@ function shardRunnerTestsRan(lines: string[]): number | "unknown" | undefined {
   return counts.length >= expected ? counts.reduce((sum, n) => sum + Number(n), 0) : "unknown";
 }
 
+/** Only pair an actual console footer with its own run. A skipped-only run is zero, a partial report is unknown. */
+function playwrightTestsRan(lines: string[], exitCode: number): { at: number; ran: number | "unknown" } | null {
+  const start = lines.findLastIndex(l => PLAYWRIGHT_START.test(l));
+  if (start < 0) return null;
+  const total = Number(PLAYWRIGHT_START.exec(lines[start])![1]);
+  const footer = /^  \d+ (?:failed|skipped|passed \(\d+(?:\.\d+)?(?:ms|[smhd])\)|flaky|interrupted|did not run|errors? (?:was|were) not a part of any test, see above for details)$/;
+  const at = lines.findLastIndex(l => footer.test(l));
+  if (at <= start) return { at: start, ran: "unknown" };
+  const rows = lines.slice(start + 1, at + 1).filter(l => footer.test(l));
+  // The shared parser takes the last count per status. Reject duplicate or incomplete footers before it does.
+  const kinds = rows.map(l => l.trim().split(" ")[1]);
+  const expected = ["failed", "skipped", "passed"].filter(k => kinds.includes(k));
+  if (kinds.join() !== expected.join()) return { at, ran: "unknown" };
+  const { executed, skipped, failed } = parseSummary(rows.join("\n"), "playwright test");
+  // Never reuse a partial run, a flaky retry, or failures masked by a successful wrapper.
+  const complete = executed !== null && skipped !== null && executed + skipped === total && (!failed || exitCode !== 0);
+  return { at, ran: complete ? executed : "unknown" };
+}
+
 function otherRunnersTestsRan(lines: string[]): { at: number; ran: number } | null {
   const hits: { at: number; ran: number }[] = [];
   const last = (re: RegExp) => {
@@ -353,12 +379,12 @@ function otherRunnersTestsRan(lines: string[]): { at: number; ran: number } | nu
 }
 
 /** The runner-reported test count from the output tail (see the header for which runners report executed vs ran), 0, or "unknown". Never throws into the caller's exit path. */
-async function parseTestsRan(tail: string): Promise<number | "unknown"> {
+async function parseTestsRan(tail: string, exitCode: number): Promise<number | "unknown"> {
   if (process.env.GSTACK_EVIDENCE_FAULT === "tests_ran") throw new Error("injected tests_ran parser fault");
   const lines = tail.split("\n").map(strip);
   const shard = shardRunnerTestsRan(lines);
   if (shard !== undefined) return shard;
-  const candidates = [await bunTestsRan(lines), otherRunnersTestsRan(lines)].filter((c): c is { at: number; ran: number } => c !== null);
+  const candidates = [await bunTestsRan(lines), otherRunnersTestsRan(lines), playwrightTestsRan(lines, exitCode)].filter(c => c !== null);
   if (candidates.length === 0) return "unknown";
   return candidates.reduce((a, b) => (b.at > a.at ? b : a)).ran;
 }
@@ -585,7 +611,7 @@ async function cmdRun(argv: string[]): Promise<number> {
   // can only change the receipt, never the code this wrapper returns.
   let testsRan: number | "unknown" = "unknown";
   try {
-    testsRan = await parseTestsRan(tail.end());
+    testsRan = await parseTestsRan(tail.end(), exitCode);
   } catch (e: any) {
     warn(`tests_ran parse failed (${e?.message ?? e}) — recorded as unknown; the command result stands`);
   }
@@ -637,6 +663,8 @@ function record(
       }
     }
     if (logPath) rec.log_path = logPath;
+    for (const k of PROVENANCE_SPOOF_KEYS) delete (rec as unknown as Record<string, unknown>)[k];
+    Object.assign(rec, stampToolProvenance(process.env));
     appendJsonl(paths.file, rec, { mode: 0o600 });
     try {
       chmodSync(paths.file, 0o600);
@@ -682,7 +710,7 @@ function cmdPassed(argv: string[]): number {
   let records: EvidenceRecord[] = [];
   try { records = readJsonl<EvidenceRecord>(ledgerPath().file); } catch { records = []; }
   const cmdSha = sha256(command);
-  const local = records.filter((r) => r.cmd_sha256 === cmdSha && r.source === undefined);
+  const local = records.filter((r) => isAuthoritativeForChannel(r, process.env) && r.cmd_sha256 === cmdSha && r.source === undefined);
   if (!local.length) { console.log("NOT_PASSED: no local ledger row for this command"); return 1; }
   const wtree = currentWtree();
   if (!wtree) { console.log("NOT_PASSED: no working-tree fingerprint"); return 1; }
@@ -706,10 +734,13 @@ function reused(file: string, label: string, cmdSha: string, maxAgeHours: number
   } catch {
     return false;
   }
-  const newest = records.findLast((r) => r.label === label && r.cmd_sha256 === cmdSha && r.wtree === wtree && r.source === undefined);
+  const newest = records.findLast((r) => isAuthoritativeForChannel(r, process.env) && r.label === label && r.cmd_sha256 === cmdSha && r.wtree === wtree && r.source === undefined);
   if (!newest || !countedPass(newest, maxAgeHours)) return false;
   try {
-    appendJsonl(file, { ...newest, reused_from: newest.reused_from ?? newest.ts }, { mode: 0o600 });
+    const reusedRow: Record<string, unknown> = { ...newest, reused_from: newest.reused_from ?? newest.ts };
+    for (const k of PROVENANCE_SPOOF_KEYS) delete reusedRow[k];
+    Object.assign(reusedRow, stampToolProvenance(process.env));
+    appendJsonl(file, reusedRow, { mode: 0o600 });
   } catch (e: any) {
     warn(`ledger append failed (${e?.message ?? e}) — running the command instead`);
     return false;
@@ -734,6 +765,7 @@ function reusableCiRow(label: string, want: Partial<EvidenceRecord>, remainder: 
   let rows: EvidenceRecord[] = [];
   try { rows = readJsonl<EvidenceRecord>(ledgerPath().file); } catch { return null; }
   const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+  rows = rows.filter((x) => isAuthoritativeForChannel(x, process.env));
   const at = rows.findLastIndex((x) => x.label === label);
   const r = rows[at];
   if (!r || r.source !== "ci" || r.exception || r.dirty !== false || r.tree !== want.wtree) return null;
@@ -801,7 +833,7 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
       console.error(`gstack-evidence record-ci: ledger setup failed (${e?.message ?? e}); nothing recorded`);
       return 1;
     }
-    const row: EvidenceRecord = { ts: gate.clearedAt, label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0, commit: head, tree, dirty: false, wtree: tree, tests_ran: gate.tests, source: "remote_gate", remote_gate: gate.receipt, policy: loaded.label };
+    const row: EvidenceRecord = { ts: gate.clearedAt, label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0, commit: head, tree, dirty: false, wtree: tree, tests_ran: gate.tests, source: "remote_gate", remote_gate: gate.receipt, policy: loaded.label, ...stampToolProvenance(process.env) };
     appendJsonl(gatePaths.file, row, { mode: 0o600 });
     console.error(`CARRY_STANDIN: ${v.reason}: ${v.detail}`);
     console.error(`gstack-evidence: recorded label=${label} exit=0 tests_ran=${gate.tests} log=- source=remote_gate receipt=${gate.receipt}`);
@@ -880,7 +912,7 @@ async function cmdRecordCi(argv: string[]): Promise<number> {
   }
   const rec: EvidenceRecord = {
     ts: new Date(v.runs.map((r) => r.finished_at).sort()[0]!).toISOString(), label, command, cmd_sha256: sha256(command), exit: 0, duration_s: 0,
-    commit: head, tree, dirty: false, wtree: tree, tests_ran: testsRan, source: "ci", runs, profiles: m.profiles, policy: loaded.label, ...(m.jobs ? { jobs: m.jobs } : {}), ...(v.unit ? { tests_unit: v.unit } : {}), ...(v.notOwed ? { not_owed: v.notOwed } : {}), ...(here ? { skipped_here: here } : {}), ...(exception ? { exception } : {}), ...(rerun ? { rerun } : {}), ...(tree_source ? { tree_source } : {}),
+    commit: head, tree, dirty: false, wtree: tree, tests_ran: testsRan, source: "ci", runs, profiles: m.profiles, policy: loaded.label, ...(m.jobs ? { jobs: m.jobs } : {}), ...(v.unit ? { tests_unit: v.unit } : {}), ...(v.notOwed ? { not_owed: v.notOwed } : {}), ...(here ? { skipped_here: here } : {}), ...(exception ? { exception } : {}), ...(rerun ? { rerun } : {}), ...(tree_source ? { tree_source } : {}), ...stampToolProvenance(process.env),
   };
   appendJsonl(paths.file, rec, { mode: 0o600 });
   console.error(recordedCiLine(rec));
@@ -907,7 +939,7 @@ function cmdCarried(argv: string[]): number {
   }
   const wtree = currentWtree();
   const latest = new Map<string, EvidenceRecord>();
-  for (const r of records) latest.set(r.label, r);
+  for (const r of records) if (isAuthoritativeForChannel(r, process.env)) latest.set(r.label, r);
   const carried = [...latest.values()].filter((r) => r.source === "ci" && !!wtree && r.wtree === wtree && Array.isArray(r.runs) && typeof r.policy === "string" && r.policy.startsWith(policyRef)
     && gradeRecord(r, { maxAgeHours: DEFAULT_MAX_AGE_HOURS, allowPaths: [], wtreeNow: wtree }).verdict === "FRESH")
     .flatMap((r) => r.runs!.map((ref) => {
@@ -952,7 +984,7 @@ function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCm
     // Content binding: identical working-tree fingerprint, or a diff confined
     // to the allow-list. Any git failure (gc'd tree, not a repo) → STALE —
     // never an error into the calling flow.
-    if (!latest.wtree || !/^[0-9a-f]{40}$/.test(latest.wtree) || !wtreeNow) {
+    if (!latest.wtree || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(latest.wtree) || !wtreeNow) {
       // Stored fingerprints are re-validated before reaching git argv — a
       // forged/corrupt ledger line must degrade, never inject options.
       verdict = "STALE";
@@ -960,7 +992,7 @@ function gradeRecord(latest: EvidenceRecord, o: { maxAgeHours?: number; expectCm
         ? changedDuringRun.length
           ? `content changed during the run: ${changedDuringRun.join(", ")}`
           : "record has no content fingerprint"
-        : !/^[0-9a-f]{40}$/.test(latest.wtree)
+        : !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(latest.wtree)
           ? "record has malformed fingerprint"
           : "current fingerprint unavailable";
     } else if (latest.wtree !== wtreeNow) {
@@ -1019,7 +1051,7 @@ function cmdCheck(argv: string[]): number {
 
   let records: EvidenceRecord[] = [];
   try {
-    records = readJsonl<EvidenceRecord>(ledgerPath().file);
+    records = readJsonl<EvidenceRecord>(ledgerPath().file).filter((r) => isAuthoritativeForChannel(r, process.env));
   } catch {
     records = [];
   }
@@ -1077,7 +1109,7 @@ function cmdBundle(argv: string[]): number {
   if (!out) { console.error("usage: gstack-evidence bundle --out <file> [--label <L>]... [--require <csv>] [--selection L=<text>]... [--run-url L=<url>]... [--import <json>]"); return 2; }
   const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
   let records: Record<string, unknown>[] = [];
-  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file); } catch { records = []; }
+  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file).filter((r) => isAuthoritativeForChannel(r, process.env)); } catch { records = []; }
   const policy = loadPolicyFromBase(repoRoot, resolveBaseBranch(repoRoot, base));
   const p = isUnavailable(policy) ? null : policy.policy;
   const head = versionAtRef(repoRoot, "HEAD");
@@ -1124,7 +1156,7 @@ function cmdVerify(argv: string[]): number {
   if (!read.bundle) { console.error(resultLine("gstack-evidence verify", read.error!.code, read.error!.message)); return 1; }
   const repoRoot = git(["rev-parse", "--show-toplevel"]) ?? process.cwd();
   let records: Record<string, unknown>[] = [];
-  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file); } catch { records = []; }
+  try { records = readJsonl<Record<string, unknown>>(ledgerPath().file).filter((r) => isAuthoritativeForChannel(r, process.env)); } catch { records = []; }
   const v = verifyBundle({ repoRoot, bundle: read.bundle, bundlePath: file, rerun: argv.includes("--rerun"), ledgerRecords: records });
   const outIdx = argv.indexOf("--out");
   if (outIdx >= 0 && argv[outIdx + 1]) {

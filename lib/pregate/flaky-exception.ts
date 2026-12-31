@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from '../spawn-sync';
 import * as path from 'node:path';
 import { locate, readRecord } from '../approval-record';
+import { isAuthoritativeForChannel } from '../lab-provenance';
 import type { PregateException, PregateFile } from '../headless-artifacts';
 import { parseRunRef, verifyRun, type ApiJob, type ApiRun, type RunArtifactDeps, type RunDeps, type RunEvidence, type RunProfile } from '../run-evidence';
 import { wtreeFingerprint } from '../script-invocation';
@@ -50,7 +51,7 @@ const SHARD_LAYOUTS: Record<string, ShardLayout> = {
 };
 /** A test of a security scanner (/cso, secrets, gitleaks, the sealed guard, redaction, OSV): never excepted. */
 const SECURITY_TEST = /(?:^|[-_.])(?:cso|secrets?|gitleaks|sealed|redact\w*|osv|security|sanitize\w*|injection|inject)(?=[-_.])/;
-const SHA = /^[0-9a-f]{40}$/;
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const LOG_FILE_HEADER = /^(\S.*\.test\.(?:[cm]?[jt]s|tsx|jsx)):$/;
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
@@ -67,7 +68,7 @@ export function exceptionBinding(e: ExceptionSubject): string {
 export function approvalGrants(repoRoot: string, env: NodeJS.ProcessEnv = process.env): (id: string) => GrantRow | null {
   return id => {
     const loc = locate({ cwd: repoRoot, env });
-    return 'code' in loc ? null : readRecord(loc).rows.find(r => r.id === id) ?? null;
+    return 'code' in loc ? null : readRecord(loc).rows.find(r => r.id === id && isAuthoritativeForChannel(r, env)) ?? null;
   };
 }
 

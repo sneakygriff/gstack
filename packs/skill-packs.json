@@ -4,7 +4,7 @@
   "routing": "explicit-opt-in",
   "packs": {
     "core": {
-      "description": "Default 10 core engineering workflow skills (planning, code review, QA, shipping, safety guards).",
+      "description": "Default 10 core engineering workflow skills (planning, code review, shipping, leading several agents, safety guards).",
       "default": true,
       "skills": [
         "office-hours",
@@ -12,8 +12,8 @@
         "plan-ceo-review",
         "plan-eng-review",
         "review",
-        "qa",
         "ship",
+        "captain",
         "careful",
         "freeze",
         "unfreeze"
@@ -25,7 +25,6 @@
         "design-consultation",
         "design-html",
         "design-motion",
-        "design-review",
         "design-shotgun",
         "design-taste",
         "plan-design-review"
@@ -61,17 +60,18 @@
         "gstack-upgrade",
         "land-and-deploy",
         "landing-report",
+        "merge-queue",
         "modernize",
         "setup-deploy"
       ]
     },
     "ops": {
-      "description": "Operational telemetry, retros, benchmarks, context save/restore, crew coordination, and cloud runners.",
+      "description": "Operational telemetry, retros, benchmarks, context save/restore, and cloud runners.",
       "skills": [
         "benchmark",
         "benchmark-models",
-        "captain",
         "ci-audit",
+        "complexity-killer",
         "context-restore",
         "context-save",
         "eval-plan",
@@ -99,7 +99,6 @@
         "plan-devex-review",
         "plan-tune",
         "port",
-        "qa-only",
         "spec",
         "test-audit",
         "write-skill"

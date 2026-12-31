@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /**
  * gstack-fork-check — tells this fork when an upstream update dropped something of ours.
  *
@@ -96,7 +96,13 @@ function checkTree(root: string, m: Manifest): { lost: Lost[]; moved: { from: st
 }
 
 function buildManifest(root: string, upstream: string): Manifest {
-  const base = git(root, ['merge-base', 'HEAD', upstream]).trim();
+  let base = git(root, ['merge-base', 'HEAD', upstream]).trim();
+  // Before the merge commit exists, HEAD still has the old base: upstream's own news would look like fork work.
+  const merging = git(root, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], [0, 1]).trim();
+  if (merging) {
+    const theirs = git(root, ['merge-base', merging, upstream]).trim();
+    if (git(root, ['merge-base', base, theirs]).trim() === base) base = theirs;
+  }
   const names = (filter: string) => lines(git(root, ['diff', '--name-only', '--no-renames', `--diff-filter=${filter}`, base]));
   const files = names('A').filter(f => f !== MANIFEST && !SCRATCH.test(f));
   const changes: Record<string, string[]> = {};

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** Exact, free-only selection adapter for the supervised free runner. */
 import * as fs from 'node:fs';
 import * as path from 'node:path';

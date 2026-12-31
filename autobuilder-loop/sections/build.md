@@ -74,7 +74,7 @@ ready tasks into the script's `waves`.
   ~/.claude/skills/gstack/bin/gstack-lane summary --out "$A/impl.json"` — a FRESH attempt dir (`run`
   refuses an existing `--out`). `--allow-cmd` takes only test/build-runner prefixes (`bun test`, `npm
   test`, `make`, `cargo`, `pytest`, …); the helper rejects shells and inline interpreters (`bash -c`,
-  `eval`, `python -c`, `curl`, …) — never smuggle one through. Only the PREFIX is vetted, so a check
+  `eval`, inline `python`, `curl`, …) — never smuggle one through. Only the PREFIX is vetted, so a check
   command on L2 impl = repo code running as the operator; only L3 runs its checks in an OS sandbox.
   The helper owns the hard deadline, the `ok|throttle|quota|auth|timeout|error` classification, the
   REVIEW-only timeout step-down (an impl timeout never drops effort below the tier's floor) and

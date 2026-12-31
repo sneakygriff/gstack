@@ -20,6 +20,8 @@ export interface DefaultBase {
   remote?: string;
   /** The first remote HEAD skipped because it names the checked-out branch. */
   skipped?: { remote: string; branch: string };
+  /** True when `branch` came from the static main/master fallback after skipping a remote HEAD. */
+  fallback?: true;
 }
 
 /** True when GSTACK_OFFLINE requests offline mode (matches /review's `${GSTACK_OFFLINE:-0} != 0`, while treating explicit false/off/no as online). */
@@ -64,9 +66,50 @@ export function defaultBaseBranch(cwd: string, remotes: readonly string[] = ['or
     }
   }
   for (const name of ['main', 'master']) {
-    if (remotes.some((remote) => commit(cwd, `refs/remotes/${remote}/${name}`, env))) return { branch: name, skipped };
+    if (remotes.some((remote) => commit(cwd, `refs/remotes/${remote}/${name}`, env))) {
+      return { branch: name, skipped, ...(skipped ? { fallback: true as const } : {}) };
+    }
   }
   return { branch: null, skipped };
+}
+
+export type Platform = 'GitHub' | 'GitLab' | 'unknown';
+
+/** The host origin lives on: its URL, as configured or after url.insteadOf, when that says so, else whichever CLI is signed in (GitHub Enterprise, self-hosted GitLab). */
+function detectPlatform(cwd: string, env: NodeJS.ProcessEnv): Platform {
+  const url = [['config', '--get', 'remote.origin.url'], ['remote', 'get-url', 'origin']].map((args) => read('git', args, cwd, 30_000, env)).join('\n');
+  if (url.includes('github.com')) return 'GitHub';
+  if (url.includes('gitlab')) return 'GitLab';
+  if (isOfflineEnv(env)) return 'unknown';
+  const signedIn = (cli: string) => spawnSync(cli, ['auth', 'status'], { cwd, timeout: 10_000, stdio: 'ignore', env: { ...env, GH_PROMPT_DISABLED: '1' } }).status === 0;
+  return signedIn('gh') ? 'GitHub' : signedIn('glab') ? 'GitLab' : 'unknown';
+}
+
+/**
+ * The branch a skill treats as "the base branch" (bin/gstack-base-branch): what this PR/MR targets,
+ * else the repository's default branch, else what git alone can tell, else main. Unlike
+ * defaultBaseBranch it asks the PR first and accepts a base in another repository, because the
+ * skills name it in PR text and commands as well as diffs.
+ */
+export function detectBaseBranch(cwd: string, env: NodeJS.ProcessEnv = process.env): { platform: Platform; branch: string } {
+  const platform = detectPlatform(cwd, env);
+  const field = (args: string[], key: string): string => {
+    try { const value = JSON.parse(read('glab', args, cwd, 10_000, env))[key]; return typeof value === 'string' ? value : ''; } catch { return ''; }
+  };
+  let branch = '';
+  if (!isOfflineEnv(env)) {
+    if (platform === 'GitHub') {
+      branch = read('gh', ['pr', 'view', '--json', 'baseRefName', '-q', '.baseRefName'], cwd, 10_000, env)
+        || read('gh', ['repo', 'view', '--json', 'defaultBranchRef', '-q', '.defaultBranchRef.name'], cwd, 10_000, env);
+    } else if (platform === 'GitLab') {
+      branch = field(['mr', 'view', '-F', 'json'], 'target_branch') || field(['repo', 'view', '-F', 'json'], 'default_branch');
+    }
+  }
+  if (!branch) {
+    const found = defaultBaseBranch(cwd, undefined, env);
+    branch = found.branch ?? found.skipped?.branch ?? 'main';
+  }
+  return { platform, branch };
 }
 
 /** Why there is no default base: a remote HEAD named the checked-out branch and nothing past it resolved. */

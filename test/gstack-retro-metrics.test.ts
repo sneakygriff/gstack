@@ -335,6 +335,7 @@ describe('gstack-retro-metrics behavior', () => {
       expect(out).toMatch(/^FRICTION: unavailable \(friction helper failed\)$/m);
       expect(out).toMatch(/^SECOND_LOOK_REVERTS: unavailable \(second-look helper failed\)$/m);
       expect(out).toMatch(/^SECOND_LOOK_FOLLOWUPS_48H: unavailable \(second-look helper failed\)$/m);
+      expect(out).toMatch(/^DEFECT_CONCENTRATIONS: unavailable \(defect-concentration helper failed\)$/m);
       expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
     } finally {
       fs.rmSync(fakeBin, { recursive: true, force: true });
@@ -401,6 +402,51 @@ describe('gstack-retro-metrics edges', () => {
     return dir;
   }
 
+  test('two names on one address are one person, alike names on two addresses are reported, bots and lock files stay out', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-people-'));
+    try {
+      git(dir, ['init', '-b', 'main']);
+      git(dir, ['config', 'user.email', 'ada@example.com']);
+      git(dir, ['config', 'user.name', 'Ada Moreau']);
+      const lines = (n: number) => 'x = 1\n'.repeat(n);
+      write(dir, 'a.py', lines(2));
+      commit(dir, 'feat: a', '2026-03-10T09:00:00');
+      write(dir, 'b.py', lines(3));
+      commit(dir, 'feat: b', '2026-03-10T10:00:00', { name: 'ada', email: 'Ada@example.com' });
+      write(dir, 'c.py', lines(4));
+      commit(dir, 'feat: c', '2026-03-10T11:00:00', { name: 'Cleo Park', email: 'cleo.park@example.com' });
+      write(dir, 'd.py', lines(5));
+      commit(dir, 'feat: d', '2026-03-10T12:00:00', { name: 'cleopark', email: 'cleo@macbook.local' });
+      for (const lock of ['package-lock.json', 'sub/Cargo.lock', 'go.sum', 'dist/out.js']) {
+        fs.mkdirSync(path.dirname(path.join(dir, lock)), { recursive: true });
+        write(dir, lock, lines(100));
+      }
+      write(dir, 'lock.py', lines(6));
+      commit(dir, 'chore: bump', '2026-03-10T13:00:00', { name: 'dependabot[bot]', email: '49699333+dependabot[bot]@users.noreply.github.com' });
+
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
+      expect(out).toMatch(/^COMMITS: 5$/m);
+      expect(out).toMatch(/^BOT_COMMITS: 1$/m);
+      expect(out).toMatch(/^CONTRIBUTORS: 3$/m);
+      expect(out).toMatch(/^SAME_PERSON: Ada Moreau = ada /m);
+      expect(out).toMatch(/^AUTHOR: Ada Moreau\|commits=2\|ins=5\|/m);
+      expect(out.match(/^MAYBE_SAME_PERSON: .*/gm)).toHaveLength(1);
+      expect(out).toMatch(/^MAYBE_SAME_PERSON: (?=.*Cleo Park)(?=.*cleopark)/m);
+      expect(out).toMatch(/^BOT: dependabot\[bot\]\|commits=1\|/m);
+      expect(out).not.toMatch(/^AUTHOR.*: dependabot/m);
+      expect(out).toMatch(/^LOCKFILE_LINES: \+300\/-0 /m);
+      expect(out).toMatch(/^INSERTIONS: 20$/m);
+      expect(out).toMatch(/^LOGICAL_SLOC_ADDED: 20$/m);
+
+      fs.writeFileSync(path.join(dir, '.mailmap'), 'Cleo Park <cleo.park@example.com> <cleo@macbook.local>\n');
+      const mapped = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
+      expect(mapped).toMatch(/^CONTRIBUTORS: 2$/m);
+      expect(mapped).not.toMatch(/^MAYBE_SAME_PERSON/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   test('streak anchors at newest author date when a rebased commit sits on top', () => {
     const dir = makeRebasedRepo('gstack-rm-rebased-top-', [
       { authored: '2026-03-10T09:00:00', committed: '2026-03-10T09:00:00' },
@@ -412,6 +458,25 @@ describe('gstack-retro-metrics edges', () => {
       const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
       expect(out).toMatch(/^TEAM_STREAK: 3 days \(anchor 2026-03-12\)$/m);
       expect(out).toMatch(/^USER_STREAK: 3 days \(anchor 2026-03-12\)$/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('a cherry-picked older commit takes no time off the sessions and no week off the trend', () => {
+    const dir = makeRebasedRepo('gstack-rm-rebased-sessions-', [
+      { authored: '2026-03-12T09:00:00', committed: '2026-03-12T09:00:00' },
+      { authored: '2026-03-01T09:00:00', committed: '2026-03-12T09:10:00' },
+      { authored: '2026-03-12T09:30:00', committed: '2026-03-12T09:30:00' },
+      { authored: '2026-02-20T09:00:00', committed: '2026-03-13T09:00:00' },
+    ]);
+    try {
+      const out = runMetrics(['--base', 'main', '--since', '2026-02-10T00:00:00'], dir);
+      expect(out).toMatch(/^SESSIONS: 3$/m);
+      expect(out).toMatch(/^MEDIUM_SESSIONS: 1$/m);
+      expect(out).toMatch(/^TOTAL_ACTIVE_MINUTES: 30$/m);
+      const weeks = [...out.matchAll(/^WEEK: .*?commits=(\d+)/gm)].map((m) => Number(m[1]));
+      expect(weeks.reduce((a, b) => a + b, 0)).toBe(4);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -540,6 +605,220 @@ describe('gstack-retro-metrics test census beyond JS/TS', () => {
       expect(out).not.toMatch(/^FOCUS_SCORE: .*\.build/m);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('gstack-retro-metrics defect concentrations: plain-English FIX_RATIO, unclassifiable vs zero, and ABSTAIN', () => {
+  test('classifies plain-English fixes, surfaces true bug farm concisely, and excludes generated docs and healthy high-velocity files', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-optb-'));
+    try {
+      git(dir, ['init', '-b', 'main']);
+      git(dir, ['config', 'user.email', 'dev@example.com']);
+      git(dir, ['config', 'user.name', 'Dev']);
+      fs.mkdirSync(path.join(dir, 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'docs'), { recursive: true });
+
+      for (let i = 0; i < 16; i++) {
+        const day = String(1 + i).padStart(2, '0');
+        write(dir, 'lib/registry.ts', `export const items = ${i};\n`);
+        write(dir, 'docs/context-bill.md', `# Generated bill ${i}\n`);
+        commit(dir, `Add registry entry ${i} (#${100 + i})`, `2026-03-${day}T09:00:00`);
+      }
+      write(dir, 'lib/registry.ts', 'export const items = 99;\n');
+      commit(dir, 'Fix registry sort typo (#150)', '2026-03-17T09:00:00');
+      write(dir, 'lib/registry.ts', 'export const items = 100;\n');
+      commit(dir, 'Fix registry export casing (#151)', '2026-03-22T09:00:00');
+
+      write(dir, 'lib/state.ts', 'export const s = 0;\n');
+      commit(dir, 'Add state ledger core (#200)', '2026-03-01T12:00:00');
+      write(dir, 'lib/state.ts', 'export const s = 1;\n');
+      commit(dir, 'Refactor state ledger helpers (#201)', '2026-03-02T12:00:00');
+      fs.mkdirSync(path.join(dir, 'plugins', 'bundle'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'scripts'), { recursive: true });
+      const derivedTouches = (n: number) => {
+        write(dir, 'plugins/bundle/index.js', `// Generated by plugin-build. Do not edit.\nexport const rev = ${n};\n`);
+        write(dir, 'scripts/query-audit-baseline.tsv', `file\tcount\nlib/state.ts\t${n}\n`);
+      };
+      write(dir, 'lib/state.ts', 'export const s = 2;\n');
+      derivedTouches(2);
+      commit(dir, 'Fix deadlock when start token is stale (#202)', '2026-03-04T12:00:00');
+      write(dir, 'lib/state.ts', 'export const s = 3;\n');
+      derivedTouches(3);
+      commit(dir, 'Stop state ledger from dropping bound manifests (#203)', '2026-03-09T12:00:00');
+      write(dir, 'lib/state.ts', 'export const s = 4;\n');
+      derivedTouches(4);
+      commit(dir, 'Keep state recovery from corrupting snapshot files (#204)', '2026-03-14T12:00:00');
+      write(dir, 'lib/state.ts', 'export const s = 5;\n');
+      derivedTouches(5);
+      commit(dir, 'Prevent race condition in concurrent state abort (#205)', '2026-03-19T12:00:00');
+      write(dir, 'lib/state.ts', 'export const s = 6;\n');
+      derivedTouches(6);
+      commit(dir, 'Fix memory leak during state rollback (#206)', '2026-03-24T12:00:00');
+
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-01T00:00:00'], dir);
+      expect(out).not.toMatch(/^FIX_RATIO: 0%/m);
+      expect(out).toMatch(/^FIX_RATIO: 28% \(7\/25 all commits; classified=25, unclassifiable=0, merges=0\)$/m);
+      expect(out).toMatch(/^FIX_RATIO_CLASSIFIED: 28% \(7\/25 classified non-merge; coverage=100%, 25\/25 non-merge\)$/m);
+      expect(out).toMatch(/^DEFECT_CONCENTRATIONS: ok \(/m);
+      expect(out).toMatch(/^DEFECT_CONCENTRATION: lib\/state\.ts\|incidents=5\/5raw\|touches=7\|/m);
+      expect(out).not.toMatch(/^DEFECT_CONCENTRATION: lib\/registry\.ts/m);
+      expect(out).not.toMatch(/^DEFECT_CONCENTRATION: docs\/context-bill\.md/m);
+      expect(out).not.toMatch(/^DEFECT_CONCENTRATION: plugins\/bundle\/index\.js/m);
+      expect(out).not.toMatch(/^DEFECT_CONCENTRATION: scripts\/query-audit-baseline\.tsv/m);
+      const concLines = out.split('\n').filter((l) => /^DEFECT_CONCENTRATIONS?: /.test(l));
+      expect(concLines.length).toBeLessThanOrEqual(4);
+      expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
+
+      // Feature-branch checkout + uncommitted working-tree bloat must NOT alter main's DEFECT_CONCENTRATION line.
+      const baseStateLine = out.split('\n').find((l) => l.startsWith('DEFECT_CONCENTRATION: lib/state.ts|'))!;
+      git(dir, ['checkout', '-q', '-b', 'feature-edit']);
+      const bloat = Array.from({ length: 3000 }, (_, i) => `export const b${i} = ${i};`).join('\n') + '\n';
+      write(dir, 'lib/state.ts', bloat);
+      commit(dir, 'feat: unrelated feature bloat', '2026-03-25T12:00:00');
+      fs.writeFileSync(path.join(dir, 'lib/state.ts'), bloat + bloat);
+      const featureOut = runMetrics(['--base', 'main', '--since', '2026-03-01T00:00:00'], dir);
+      expect(featureOut.split('\n').find((l) => l.startsWith('DEFECT_CONCENTRATION: lib/state.ts|'))).toBe(baseStateLine);
+      expect(featureOut).not.toMatch(/^SCANNED_COMMITS:/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('reconciles 100% of commits (classified + unclassifiable === COMMITS, merges apart) with dual all/classified FIX_RATIO in normal and fallback modes', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-reconcile-'));
+    try {
+      git(dir, ['init', '-b', 'main']);
+      git(dir, ['config', 'user.email', 'dev@example.com']);
+      git(dir, ['config', 'user.name', 'Dev']);
+      write(dir, 'app.ts', 'export const v = 0;\n');
+      commit(dir, 'feat: initial core', '2026-03-10T09:00:00');
+      git(dir, ['checkout', '-q', '-b', 'topic']);
+      write(dir, 'topic.ts', 'export const t = 1;\n');
+      commit(dir, 'Fix topic null check', '2026-03-11T09:00:00');
+      git(dir, ['checkout', '-q', 'main']);
+      write(dir, 'notes.ts', 'export const n = 1;\n');
+      commit(dir, 'wip scratch', '2026-03-11T10:00:00');
+      const mergeEnv = { ...hermeticEnv(), GIT_COMMITTER_DATE: '2026-03-12T09:00:00', GIT_AUTHOR_DATE: '2026-03-12T09:00:00' };
+      const mr = spawnSync('git', ['merge', '--no-ff', 'topic', '-m', 'Integrate topic branch'], { cwd: dir, stdio: 'pipe', timeout: 10_000, env: mergeEnv });
+      if (mr.status !== 0) throw new Error(`merge failed: ${mr.stderr}`);
+
+      // 3 commits: 2 classified (feat + plain-English Fix), 1 unclassifiable (wip); beside them 1 multi-parent merge without "Merge " prefix.
+      const out = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], dir);
+      expect(out).toMatch(/^COMMITS: 3$/m);
+      expect(out).toMatch(/^MERGE_COMMITS: 1$/m);
+      expect(out).toMatch(/^FIX_RATIO: 33% \(1\/3 all commits; classified=2, unclassifiable=1, merges=1\)$/m);
+      expect(out).toMatch(/^FIX_RATIO_CLASSIFIED: 50% \(1\/2 classified non-merge; coverage=67%, 2\/3 non-merge\)$/m);
+
+      // No-bun awk fallback reconciles the exact same 3 commits and 1 merge (conventional feat=1, other=2, merges=1; 0 detected fixes -> unknown).
+      const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-fakebun-rec-'));
+      fs.writeFileSync(path.join(fakeBin, 'bun'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      try {
+        const degraded = execFileSync(SCRIPT, ['--base', 'main', '--since', '2026-03-09T00:00:00'], {
+          encoding: 'utf-8', cwd: dir, env: { ...hermeticEnv(), PATH: `${fakeBin}:${process.env.PATH}` }, timeout: 30_000,
+        });
+        expect(degraded).toMatch(/^COMMITS: 3$/m);
+        expect(degraded).toMatch(/^MERGE_COMMITS: 1$/m);
+        expect(degraded).toMatch(/^FIX_RATIO: unknown \(0 detected fixes of 3 all commits; classified=1, unclassifiable=2, merges=1\)$/m);
+        expect(degraded).toMatch(/^FIX_RATIO_CLASSIFIED: unknown \(0\/1 classified non-merge; coverage=33%, 1\/3 non-merge\)$/m);
+      } finally {
+        fs.rmSync(fakeBin, { recursive: true, force: true });
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('never reports FIX_RATIO: 0% on unclassifiable opaque commits; reports 0% only on classified non-fix commits', () => {
+    const opaqueDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-opaque-'));
+    const cleanDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-clean-'));
+    try {
+      for (const [d, msgs] of [
+        [opaqueDir, ['wip', 'misc', 'changes', 'stuff', 'tweak', 'checkpoint']],
+        [cleanDir, ['feat: one', 'Add two', 'Refactor three', 'docs: four', 'chore: five', 'Add six']],
+      ] as const) {
+        git(d, ['init', '-b', 'main']);
+        git(d, ['config', 'user.email', 'dev@example.com']);
+        git(d, ['config', 'user.name', 'Dev']);
+        msgs.forEach((m, i) => {
+          write(d, 'app.ts', `export const x = ${i};\n`);
+          commit(d, m, `2026-03-${String(10 + i).padStart(2, '0')}T09:00:00`);
+        });
+      }
+
+      const opaqueOut = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], opaqueDir);
+      expect(opaqueOut).toMatch(/^FIX_RATIO: unknown \(0 detected fixes of 6 all commits; classified=0, unclassifiable=6, merges=0\)$/m);
+      expect(opaqueOut).toMatch(/^FIX_RATIO_CLASSIFIED: unknown \(0\/0 classified non-merge; coverage=0%, 0\/6 non-merge\)$/m);
+      expect(opaqueOut).not.toMatch(/^FIX_RATIO: 0%/m);
+
+      const fakeBin = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-fakebun-opaque-'));
+      fs.writeFileSync(path.join(fakeBin, 'bun'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      try {
+        const degradedOut = execFileSync(SCRIPT, ['--base', 'main', '--since', '2026-03-09T00:00:00'], {
+          encoding: 'utf-8',
+          cwd: opaqueDir,
+          env: { ...hermeticEnv(), PATH: `${fakeBin}:${process.env.PATH}` },
+          timeout: 30_000,
+        });
+        expect(degradedOut).toMatch(/^FIX_RATIO: unknown \(0 detected fixes of 6 all commits; classified=0, unclassifiable=6, merges=0\)$/m);
+        expect(degradedOut).toMatch(/^FIX_RATIO_CLASSIFIED: unknown \(0\/0 classified non-merge; coverage=0%, 0\/6 non-merge\)$/m);
+      } finally {
+        fs.rmSync(fakeBin, { recursive: true, force: true });
+      }
+
+      const cleanOut = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], cleanDir);
+      expect(cleanOut).toMatch(/^FIX_RATIO: 0% \(0\/6 all commits; classified=6, unclassifiable=0, merges=0\)$/m);
+      expect(cleanOut).toMatch(/^FIX_RATIO_CLASSIFIED: 0% \(0\/6 classified non-merge; coverage=100%, 6\/6 non-merge\)$/m);
+      expect(cleanOut).toMatch(/^DEFECT_CONCENTRATIONS: ABSTAIN \(low_commit_sample:/m);
+    } finally {
+      fs.rmSync(opaqueDir, { recursive: true, force: true });
+      fs.rmSync(cleanDir, { recursive: true, force: true });
+    }
+  });
+
+  test('emits DEFECT_CONCENTRATIONS: ABSTAIN (shallow_history) on shallow clones', () => {
+    const originDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-shallow-src-'));
+    const cloneParent = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-shallow-dst-'));
+    try {
+      git(originDir, ['init', '-b', 'main']);
+      git(originDir, ['config', 'user.email', 'dev@example.com']);
+      git(originDir, ['config', 'user.name', 'Dev']);
+      for (let i = 0; i < 5; i++) {
+        write(originDir, 'core.ts', `export const v = ${i};\n`);
+        commit(originDir, `Fix issue ${i}`, `2026-03-${String(10 + i).padStart(2, '0')}T09:00:00`);
+      }
+      git(cloneParent, ['clone', '-q', '--depth', '2', `file://${originDir}`, 'checkout']);
+      const shallowOut = runMetrics(['--base', 'main', '--since', '2026-03-09T00:00:00'], path.join(cloneParent, 'checkout'));
+      expect(shallowOut).toMatch(/^DEFECT_CONCENTRATIONS: ABSTAIN \(shallow_history:/m);
+      expect(shallowOut).toMatch(/^RETRO_METRICS_END: ok$/m);
+    } finally {
+      fs.rmSync(originDir, { recursive: true, force: true });
+      fs.rmSync(cloneParent, { recursive: true, force: true });
+    }
+  });
+
+  test('guards custom GIT_DIR/GIT_WORK_TREE without analyzing the wrong working directory', () => {
+    const repoA = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-gitdir-a-'));
+    const repoB = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-rm-gitdir-b-'));
+    try {
+      for (const [d, name] of [[repoA, 'a.ts'], [repoB, 'b.ts']] as const) {
+        git(d, ['init', '-b', 'main']);
+        git(d, ['config', 'user.email', 'dev@example.com']);
+        git(d, ['config', 'user.name', 'Dev']);
+        write(d, name, 'export const v = 1;\n');
+        commit(d, 'feat: initial commit', '2026-03-10T09:00:00');
+      }
+      const out = execFileSync(SCRIPT, ['--base', 'main', '--since', '2026-03-09T00:00:00'], {
+        encoding: 'utf-8',
+        cwd: repoA,
+        env: { ...hermeticEnv(), GIT_DIR: path.join(repoB, '.git'), GIT_WORK_TREE: repoB },
+        timeout: 30_000,
+      });
+      expect(out).toMatch(/^DEFECT_CONCENTRATIONS: unavailable \(custom GIT_DIR\/GIT_WORK_TREE\)$/m);
+      expect(out).toMatch(/^RETRO_METRICS_END: ok$/m);
+    } finally {
+      fs.rmSync(repoA, { recursive: true, force: true });
+      fs.rmSync(repoB, { recursive: true, force: true });
     }
   });
 });

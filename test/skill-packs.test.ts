@@ -33,14 +33,14 @@ import { HOST_PATHS, type TemplateContext } from '../scripts/resolvers/types';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 
-const EXPECTED_CORE_10 = [
+const EXPECTED_CORE = [
   'office-hours',
   'autoplan',
   'plan-ceo-review',
   'plan-eng-review',
   'review',
-  'qa',
   'ship',
+  'captain',
   'careful',
   'freeze',
   'unfreeze',
@@ -51,12 +51,12 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(validateSkillPacksRegistry(ROOT)).toEqual([]);
   });
 
-  test('default core pack contains the exact Core-10 skills', () => {
+  test('default core pack contains the exact core skills', () => {
     const registry = loadSkillPacks(ROOT);
     expect(registry.schema_version).toBe(1);
     expect(registry.default_pack).toBe(DEFAULT_PACK);
     expect(registry.routing).toBe('explicit-opt-in');
-    expect(registry.packs.core?.skills).toEqual(EXPECTED_CORE_10);
+    expect(registry.packs.core?.skills).toEqual(EXPECTED_CORE);
   });
 
   test('all existing repo skill source directories remain intact and are covered by full', () => {
@@ -72,18 +72,18 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(full.enabledSkills.size).toBe(allSkills.size);
   });
 
-  test('resolveSkillPacks defaults to Core-10 and expands opt-in packs on top of core', () => {
+  test('resolveSkillPacks defaults to core and expands opt-in packs on top of core', () => {
     const registry = loadSkillPacks(ROOT);
     const def = resolveSkillPacks({ registry });
     expect(def.coreOnly).toBe(true);
     expect(def.isFull).toBe(false);
-    expect([...def.enabledSkills].sort()).toEqual([...EXPECTED_CORE_10].sort());
+    expect([...def.enabledSkills].sort()).toEqual([...EXPECTED_CORE].sort());
 
     const withDesign = resolveSkillPacks({ packs: 'design', registry });
     expect(withDesign.coreOnly).toBe(false);
     expect(withDesign.isFull).toBe(false);
     expect(withDesign.enabledSkills.has('review')).toBe(true);
-    expect(withDesign.enabledSkills.has('design-review')).toBe(true);
+    expect(withDesign.enabledSkills.has('plan-design-review')).toBe(true);
     expect(withDesign.enabledSkills.has('ios-qa')).toBe(false);
 
     const multi = resolveSkillPacks({ packs: 'design,ios', registry });
@@ -106,22 +106,22 @@ describe('skill packs registry (packs/skill-packs.json)', () => {
     expect(withInclude.enabledSkills.has('codex')).toBe(true);
     expect(withInclude.enabledSkills.has('gstack-upgrade')).toBe(true);
     expect(withInclude.enabledSkills.has('retro')).toBe(true);
-    expect(withInclude.enabledSkills.size).toBe(13);
+    expect(withInclude.enabledSkills.size).toBe(EXPECTED_CORE.length + 3);
 
     const withDisabled = resolveSkillPacks({
       packs: 'core',
-      disabled: ['qa', 'gstack-ship'],
+      disabled: ['autoplan', 'gstack-ship'],
       registry,
     });
-    expect(withDisabled.enabledSkills.has('qa')).toBe(false);
+    expect(withDisabled.enabledSkills.has('autoplan')).toBe(false);
     expect(withDisabled.enabledSkills.has('ship')).toBe(false);
-    expect(withDisabled.enabledSkills.size).toBe(8);
+    expect(withDisabled.enabledSkills.size).toBe(EXPECTED_CORE.length - 2);
 
     expect(isSkillEnabled('gstack', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('_gstack-command', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('gstack-upgrade', withDisabled.enabledSkills)).toBe(true);
     expect(isSkillEnabled('review', withDisabled.enabledSkills)).toBe(true);
-    expect(isSkillEnabled('design-review', withDisabled.enabledSkills)).toBe(false);
+    expect(isSkillEnabled('design-html', withDisabled.enabledSkills)).toBe(false);
 
     expect(() => resolveSkillPacks({ packs: 'nonexistent-pack', registry })).toThrow(/Unknown skill pack/);
     expect(() => resolveSkillPacks({ includes: 'nonexistent-skill', registry })).toThrow(/Unknown skill/);
@@ -143,10 +143,10 @@ describe('opt-in manifest for gskills (packs/opt-in-manifest.json)', () => {
     expect(manifest.source).toBe('garrytan/gstack');
     expect(manifest.routing).toBe('explicit-opt-in');
     expect(manifest.default_pack).toBe('core');
-    expect(manifest.core_skills).toEqual(EXPECTED_CORE_10);
-    expect(manifest.skills.length).toBe(allSkills.size - EXPECTED_CORE_10.length);
+    expect(manifest.core_skills).toEqual(EXPECTED_CORE);
+    expect(manifest.skills.length).toBe(allSkills.size - EXPECTED_CORE.length);
 
-    const coreSet = new Set(EXPECTED_CORE_10);
+    const coreSet = new Set(EXPECTED_CORE);
     for (const entry of manifest.skills) {
       expect(coreSet.has(entry.dir)).toBe(false);
       expect(entry.name.length).toBeGreaterThan(0);
@@ -408,5 +408,86 @@ describe('lean hot-path preamble stub and full reference (Item 2a)', () => {
     expect(Buffer.byteLength(defaultGemini, 'utf-8')).toBeLessThanOrEqual(
       HOT_PATH_PREAMBLE_MAX_BYTES + HOT_PATH_GEMINI_OVERLAY_MAX_BYTES,
     );
+  });
+});
+
+describe('skill permission manifest', () => {
+  const KNOWN_TOOLS = new Set([
+    'Agent',
+    'AskUserQuestion',
+    'Bash',
+    'Edit',
+    'Glob',
+    'Grep',
+    'Read',
+    'WebSearch',
+    'Workflow', // sneakygriff fork: /autobuilder-loop runs its unit script through Workflow
+    'Write',
+  ]);
+  const SCOPED_BASH_RE = /^Bash\([A-Za-z0-9_~.\/-]+(?::\*)?\)$/;
+  const LOAD_INJECT_GRANT = 'Bash(~/.claude/skills/gstack/bin/gstack-skill-load:*)';
+  const SENSITIVE_MUTATING_SKILLS = ['ship', 'land-and-deploy', 'modernize', 'careful', 'freeze', 'guard', 'unfreeze'];
+  const READ_ONLY_SKILLS = ['merge-queue', 'landing-report', 'deslop-shared-libs', 'port', 'scrape'];
+
+  function parseFrontmatter(filePath: string): { allowedTools: string[] | null; sensitive: string | null } {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/\r\n/g, '\n');
+    const end = raw.indexOf('\n---', 4);
+    const fm = end > 0 ? raw.slice(0, end) : '';
+    const toolsMatch = /^allowed-tools:\s*\n((?:[ \t]+-[ \t]+.+\n?)+)/m.exec(fm);
+    const allowedTools = toolsMatch
+      ? toolsMatch[1]!.split('\n').map(l => l.replace(/^[ \t]+-[ \t]+/, '').trim()).filter(Boolean)
+      : null;
+    const sensMatch = /^sensitive:\s*(.+)$/m.exec(fm);
+    return { allowedTools, sensitive: sensMatch ? sensMatch[1]!.trim() : null };
+  }
+
+  test('every skill template and rendered SKILL.md declares valid least-privilege allowed-tools and strict sensitive flags', () => {
+    const skillDirs = fs.readdirSync(ROOT, { withFileTypes: true })
+      .filter(d => d.isDirectory() && fs.existsSync(path.join(ROOT, d.name, 'SKILL.md.tmpl')))
+      .map(d => d.name)
+      .sort();
+    expect(skillDirs.length).toBeGreaterThanOrEqual(60);
+
+    for (const listed of [...SENSITIVE_MUTATING_SKILLS, ...READ_ONLY_SKILLS]) {
+      expect(skillDirs, `manifest list entry ${listed} must match an existing skill dir`).toContain(listed);
+    }
+
+    const targets = ['.', ...skillDirs];
+    for (const dir of targets) {
+      const tmplPath = path.join(ROOT, dir, 'SKILL.md.tmpl');
+      const renderedPath = path.join(ROOT, dir, 'SKILL.md');
+      const tmpl = parseFrontmatter(tmplPath);
+      expect(tmpl.allowedTools, `${dir}/SKILL.md.tmpl must declare allowed-tools`).not.toBeNull();
+      expect(tmpl.allowedTools!.length, `${dir}/SKILL.md.tmpl allowed-tools must be non-empty`).toBeGreaterThan(0);
+      expect(new Set(tmpl.allowedTools!).size, `${dir}/SKILL.md.tmpl must not duplicate allowed-tools`).toBe(tmpl.allowedTools!.length);
+
+      for (const tool of tmpl.allowedTools!) {
+        const ok = KNOWN_TOOLS.has(tool) || SCOPED_BASH_RE.test(tool);
+        expect(ok, `${dir}/SKILL.md.tmpl has unrecognized or wildcard allowed-tools entry: ${tool}`).toBe(true);
+      }
+
+      if (tmpl.sensitive !== null) {
+        expect(['true', 'false'].includes(tmpl.sensitive), `${dir}/SKILL.md.tmpl sensitive must be true or false, got ${tmpl.sensitive}`).toBe(true);
+      }
+
+      if (SENSITIVE_MUTATING_SKILLS.includes(dir)) {
+        expect(tmpl.sensitive, `${dir} must declare sensitive: true`).toBe('true');
+      }
+
+      if (READ_ONLY_SKILLS.includes(dir)) {
+        expect(tmpl.allowedTools!.includes('Write'), `read-only skill ${dir} must not grant Write`).toBe(false);
+        expect(tmpl.allowedTools!.includes('Edit'), `read-only skill ${dir} must not grant Edit`).toBe(false);
+      }
+
+      if (dir === 'claude-code') {
+        expect(fs.existsSync(renderedPath), 'claude-code is skipped on Claude host (hosts/claude.ts skipSkills)').toBe(false);
+        continue;
+      }
+      expect(fs.existsSync(renderedPath), `${dir}/SKILL.md must exist`).toBe(true);
+      const rendered = parseFrontmatter(renderedPath);
+      expect(rendered.allowedTools, `${dir}/SKILL.md must declare allowed-tools`).not.toBeNull();
+      const extraTools = rendered.allowedTools!.filter(t => !tmpl.allowedTools!.includes(t));
+      expect(extraTools.every(t => t === LOAD_INJECT_GRANT), `${dir}/SKILL.md added unexpected allowed-tools: ${extraTools.join(', ')}`).toBe(true);
+    }
   });
 });

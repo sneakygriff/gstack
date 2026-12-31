@@ -3,7 +3,7 @@
  * B2): `plan.md` (the `## URGENT, outside this plan` block above the
  * `## Implementation plan` section; warns above 30 KB), `review-record.md`
  * (the `## Review record` section plus the run log: phases, voices, consensus
- * tables, the gate and the guard line the validator requires),
+ * tables, the gate),
  * `findings.jsonl`, `tasks.jsonl`, `decisions.jsonl` (already written by the
  * gate), `timing.json`, and `run.json` with every artifact's path and hash
  * and the counts `gstack-artifact validate` checks against the files, plus
@@ -12,11 +12,13 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { PHASES } from './autoplan-prompts';
+import { readerPoints, reviewStatement } from './autoplan-direct';
+import { PHASES, READER_PHASES } from './autoplan-prompts';
 import type { ConsensusRecord } from './autoplan-reconcile';
 import { RULING_ORIGIN, carriedFindings } from './autoplan-confirm';
 import { decisionId } from './gate-list';
-import { readDecisions, readJournal, voiceRows, type DispatchCounts, type RunState, type Voice } from './autoplan-state';
+import { renderWhatChanged } from './autoplan-crossfire';
+import { allPhaseRows, readDecisions, readJournal, seatState, seatsOf, voiceRows, type DispatchCounts, type RunState, type Voice } from './autoplan-state';
 import type { FindingRow, TaskRow } from './headless-artifacts';
 import { readJsonl, renderUrgentBlock, sha256File } from './headless-artifacts';
 
@@ -29,7 +31,8 @@ export function buildTasks(state: RunState, findings: FindingRow[]): TaskRow[] {
   let n = 0;
   const ruled = new Set(readDecisions(state.out).filter(d => d.chosen === 'a' && d.origin?.endsWith(`|${RULING_ORIGIN}`)).flatMap(d => (d.origin!.split('|')[1] ?? '').split('+')));
   for (const f of findings as Array<FindingRow & { settled_by?: string }>) {
-    if (f.settled_by || ruled.has(f.id) || covered.has(f.id)) continue;
+    // The plan itself holds what became of the one reader's points: fixed there, or decided by the owner.
+    if (f.phase === 'plan' || f.settled_by || ruled.has(f.id) || covered.has(f.id)) continue;
     if (f.disposition === 'deferred') {
       covered.add(f.id);
       tasks.push({ schema_version: 2, run: state.run, id: `${state.run}-T${++n}`, title: `deferred from ${f.phase}: ${f.title}`, status: 'pending', depends_on: [], findings: [f.id],
@@ -37,8 +40,8 @@ export function buildTasks(state: RunState, findings: FindingRow[]): TaskRow[] {
       continue;
     }
     if (!['Critical', 'High'].includes(f.severity) || f.disposition === 'rejected') continue;
-    const twin = typeof f.native_counterpart === 'string' ? f.native_counterpart : findings.find(x => x.native_counterpart === f.id)?.id;
-    const ids = twin ? [f.id, twin] : [f.id];
+    const anchor = typeof f.native_counterpart === 'string' ? f.native_counterpart : f.id;
+    const ids = [...new Set([f.id, ...findings.filter(x => x.id === anchor || x.native_counterpart === anchor).map(x => x.id)])];
     ids.forEach(id => covered.add(id));
     tasks.push({ schema_version: 2, run: state.run, id: `${state.run}-T${++n}`, title: f.title, status: state.ceo_only ? 'pending' : 'blocked_on_decision', depends_on: [], findings: ids,
       blocked_by: blockedBy, acceptance: f.resolution ? f.resolution : `reviewer re-verifies: ${f.title}`, priority: f.severity, ...(f.file ? { files: [f.file] } : {}), item: f.phase });
@@ -53,6 +56,7 @@ export function aggregateFindings(state: RunState): FindingRow[] {
     const ps = state.phases[phase];
     if (!ps?.closed_at) continue;
     const consensus = JSON.parse(fs.readFileSync(path.join(state.out, `${phase}-consensus.json`), 'utf8')) as ConsensusRecord;
+    if (phase === 'plan') { out.push(...readerPoints(state).map(p => ({ ...p.row, disposition: p.answer === 'fixed' ? 'fixed' as const : p.answer ? 'rejected' as const : 'open' as const }))); continue; }
     const byOutside = new Map(consensus.rows.map(r => [r.outside_id, r]));
     // A phase closed accepted-with-findings: its open rows (and the rows it carried from the round last reviewed) are deferred to the build.
     const deferred = (row: FindingRow) => (ps.deferred && !(row as { settled_by?: string }).settled_by ? { disposition: 'deferred' as const } : {});
@@ -61,13 +65,27 @@ export function aggregateFindings(state: RunState): FindingRow[] {
       const r = byOutside.get(row.id);
       out.push({ ...row, native_counterpart: r?.disposition === 'unverified' ? null : r?.native_id ?? null, ...(r ? { reconciliation: r.disposition, reconciliation_resolution: r.resolution } : {}), ...deferred(row) } as FindingRow);
     }
+    const clusterPeer = new Map<string, { nativeId: string | null; disposition: string; summary: string }>();
+    for (const c of consensus.clusters ?? []) {
+      const peer = c.members.find(m => m.voice === 'native') ?? c.members.find(m => m.voice === 'outside');
+      for (const m of c.members) {
+        if (m.voice === 'seat-2') clusterPeer.set(m.id, { nativeId: c.disposition === 'unverified' ? null : (peer && peer.id !== m.id ? peer.id : null), disposition: c.disposition, summary: c.summary });
+      }
+    }
+    for (const row of voiceRows(state, phase, 'seat-2')) {
+      const r = byOutside.get(row.id);
+      const cp = clusterPeer.get(row.id);
+      const nc = r ? (r.disposition === 'unverified' ? null : r.native_id ?? null) : (cp?.nativeId ?? null);
+      const rec = r ? { reconciliation: r.disposition, reconciliation_resolution: r.resolution } : cp ? { reconciliation: cp.disposition, reconciliation_resolution: cp.summary } : {};
+      out.push({ ...row, native_counterpart: nc, ...rec, ...deferred(row) } as FindingRow);
+    }
     const carried = ps.deferred?.carried_file && path.join(state.out, ps.deferred.carried_file);
     if (carried && fs.existsSync(carried)) out.push(...(readJsonl(carried).rows as unknown as FindingRow[]).map(row => ({ ...row, native_counterpart: null, disposition: 'deferred' as const })));
     // An earlier round's Critical/High item still owed (unanswered after a pre-owner revise, or carried into the build) keeps its rows, so its task survives.
     if (ps.deferred) continue;
-    for (const g of carriedFindings(state, phase, [...voiceRows(state, phase, 'native'), ...voiceRows(state, phase, 'outside')])) {
+    for (const g of carriedFindings(state, phase, allPhaseRows(state, phase))) {
       const native = g.rows.find(r => r.voice === 'native');
-      out.push(...g.rows.map(row => ({ ...row, native_counterpart: row.voice === 'outside' && native ? native.id : null })));
+      out.push(...g.rows.map(row => ({ ...row, native_counterpart: row.voice !== 'native' && native ? native.id : null })));
     }
   }
   return out;
@@ -88,16 +106,18 @@ function runLog(state: RunState, findings: number, tasks: number, decisions: { t
   const lines = [
     `### gstack-autoplan run log (run ${state.run}, session_kind ${state.session_kind}, status ${state.status})`,
     '',
-    `Host: ${state.host}. Scope: UI ${state.scope.ui ? 'yes' : 'no'} (${state.scope.ui_matches} matches); DX ${state.scope.dx ? 'yes' : 'no'} (${state.scope.dx_matches} term matches${state.scope.developer_tool ? ', developer tool' : ''}${state.scope.agent_primary ? ', agent primary' : ''}). Phase order: ${state.phase_order.join(' → ')}.`,
+    `Host: ${state.host}. Scope: UI ${state.scope.ui ? 'yes' : 'no'} (${state.scope.ui_matches} matches); DX ${state.scope.dx ? 'yes' : 'no'} (${state.scope.dx_matches} term matches${state.scope.developer_tool ? ', developer tool' : ''}${state.scope.agent_primary ? ', agent primary' : ''}). Phase order: ${state.phase_order.join(' → ') || 'none'}.`,
+    ...(state.direct ? [reviewStatement(state)] : []),
     ...(state.deviations ?? []).map(d => `Deviation: ${d}`),
     '',
   ];
-  for (const phase of PHASES) {
+  for (const phase of [...PHASES, ...READER_PHASES.filter(p => state.phases[p])]) {
     const ps = state.phases[phase];
     if (!ps) { lines.push(`#### ${phase}: not reached`, ''); continue; }
     if (ps.skipped) { lines.push(`#### ${phase}: skipped (${ps.skipped})`, ''); continue; }
-    const voice = (v: 'native' | 'outside') => { const s = ps[v]; return `${v} ${s?.status ?? 'pending'}${s?.model ? ` (model ${s.model}${s.provider ? `, provider ${s.provider}` : ''}, ${s.findings ?? 0} findings, sha256 ${(s.result_sha256 ?? '').slice(0, 12)})` : ''}`; };
-    lines.push(`#### ${phase}: ${ps.closed_at ? `closed ${ps.closed_at}` : ps.snapshot ? 'open' : 'pending'}; snapshot ${ps.snapshot ?? '—'}`, '', `- ${voice('native')}`, `- ${voice('outside')}`, '');
+    const voice = (v: Voice) => { const s = seatState(ps, v); return `${v} ${s?.status ?? 'pending'}${s?.model ? ` (model ${s.model}${s.provider ? `, provider ${s.provider}` : ''}, ${s.findings ?? 0} findings, sha256 ${(s.result_sha256 ?? '').slice(0, 12)})` : ''}`; };
+    const seatList = [...new Set<Voice>(['native', 'outside', ...seatsOf(ps)])];
+    lines.push(`#### ${phase}: ${ps.closed_at ? `closed ${ps.closed_at}` : ps.snapshot ? 'open' : 'pending'}; snapshot ${ps.snapshot ?? '—'}`, '', ...seatList.map(v => `- ${voice(v)}`), '');
     const consensus = path.join(state.out, `${phase}-consensus.md`);
     if (fs.existsSync(consensus)) lines.push('```', fs.readFileSync(consensus, 'utf8').trimEnd(), '```', '');
   }
@@ -109,6 +129,13 @@ function runLog(state: RunState, findings: number, tasks: number, decisions: { t
     ...[...(state.stops ?? []), ...(state.stop ? [state.stop] : [])].map(s => `Stopped ${s.reason} at ${s.at}: cap ${s.cap_usd ?? 'none'}, spent ${s.spent}, reserved ${s.reserved}, unknown ${s.unknown}${s === state.stop ? '' : ' (lifted)'}`),
   ];
   if (budget.length) lines.push(`Budget: max_rounds ${state.max_rounds ?? 'none'}${state.round_grants ? `, grants ${JSON.stringify(state.round_grants)}` : ''}.`, ...budget, '');
+  const gateFile = path.join(state.out, 'gate.json');
+  if (fs.existsSync(gateFile)) {
+    try {
+      const gate = JSON.parse(fs.readFileSync(gateFile, 'utf8'));
+      if (gate?.what_changed) lines.push(renderWhatChanged(gate.what_changed), '');
+    } catch { /* ignore unreadable gate */ }
+  }
   lines.push(`Gate: ${state.ceo_only ? 'none (CEO-only run: ceo-review.md, never approved)' : state.gate_rev ? `gate_rev ${state.gate_rev}, ${decisions.total} decisions (${decisions.pending} pending)${state.gate && typeof (state.gate as any).reply === 'string' ? `; answered "${(state.gate as any).reply}"${typeof (state.gate as any).answered_by === 'string' ? ` answered by ${(state.gate as any).answered_by}` : ''}` : ''}` : 'not reached'}. Findings: ${findings}. Tasks: ${tasks}.`);
   return lines.join('\n') + '\n';
 }

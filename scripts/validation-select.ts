@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** Dependent validation, JSON output, preview by default.
  *   bun scripts/validation-select.ts --plan -- autobuilder-loop/SKILL.md.tmpl
  *   bun scripts/validation-select.ts --plan --base main

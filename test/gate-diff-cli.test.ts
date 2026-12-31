@@ -14,7 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runBin } from './helpers/run-bin';
-import { buildGateDiffRepo, gitIn } from './helpers/gate-diff-repo';
+import { buildGateDiffRepo, gitIn, GATE_DIFF_FIXTURES } from './helpers/gate-diff-repo';
 
 const ROOT = path.resolve(import.meta.dir, '..');
 const BIN = path.join(ROOT, 'bin', 'gstack-gate-diff');
@@ -197,7 +197,7 @@ describe('gstack-gate-diff arguments and exit contract', () => {
     expect(unrelated.stderr).not.toContain('base is origin/main');
   });
 
-  // Value: protects=the gate scan reads the same base as gstack-review-plan's path list (origin/<base>), so commits a local
+  // Value: protects=the gate scan reads the same base as the ship checks (origin/<base>), so commits a local
   //   main carries but origin lacks are scanned when the branch includes them; fails_when=a related local main that is ahead
   //   of origin/main stays the base (fix-check, pass 2: an unpushed test.skip listed in paths, gate_tagged=0); seam=a local
   //   branch moved with update-ref; no_claim=a fork whose origin is not the PR's base repository (ship preflight's prSized)
@@ -556,6 +556,30 @@ describe('gstack-gate-diff candidate model and output', () => {
     expect(run(dir, ['--commit', 'deadbeef']).stdout).toStartWith('GATE_ERROR=no_base ref=deadbeef ');
   });
 
+  test('--head <sha> scans merge-base..<sha> from commit objects without touching the working tree, refuses --commit together with --head, and rejects unresolvable heads', () => {
+    const dir = repo({ fixture: 'rh1-skip', commit: true });
+    const head = gitIn(dir, ['rev-parse', 'HEAD']).trim();
+    const base = gitIn(dir, ['rev-parse', 'main']).trim();
+    gitIn(dir, ['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(dir, 'test/noise.test.ts'), 'test("wtree", () => {});\n');
+    expect(run(dir, ['main', '--format', 'jsonl']).stdout).toContain('test/noise.test.ts');
+    const r = run(dir, ['main', '--head', head, '--format', 'jsonl']);
+    expect(r.status).toBe(0);
+    const s = summary(r.stdout);
+    expect(s.candidate).toBe(`${base.slice(0, 12)}..${head.slice(0, 12)}`);
+    expect(s.tagged).toBe('RH-1:1');
+    expect(r.stdout).not.toContain('noise.test.ts');
+    expect(gitIn(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim()).toBe('main');
+
+    const both = run(dir, ['--commit', head, '--head', head]);
+    expect(both.status).toBe(2);
+    expect(both.stdout).toMatch(/^GATE_ERROR=internal reason=usage .*cannot be combined/);
+
+    const bad = run(dir, ['main', '--head', '0123456789abcdef0123456789abcdef01234567']);
+    expect(bad.status).toBe(2);
+    expect(bad.stdout).toStartWith('GATE_ERROR=internal reason=head_unresolvable ');
+  });
+
   test('--commit on a shallow boundary is GATE_ERROR=no_base, never the whole tree as added', () => {
     const src = repo({ fixture: 'rh15-timeout', commit: true });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-gate-diff-shallow-'));
@@ -567,6 +591,22 @@ describe('gstack-gate-diff candidate model and output', () => {
     const root = run(src, ['--commit', gitIn(src, ['rev-list', '--max-parents=0', 'HEAD']).trim(), '--format', 'jsonl']);
     expect(root.status).toBe(0);
     expect(summary(root.stdout).listed).toBeGreaterThan(0);
+  });
+
+  test('--commit on the root commit of a SHA-256 repo diffs against that format\'s empty tree', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gstack-gate-diff-sha256-'));
+    repos.push(dir);
+    gitIn(dir, ['init', '-q', '--object-format=sha256', '-b', 'main']);
+    gitIn(dir, ['apply', path.join(GATE_DIFF_FIXTURES, 'rh15-timeout.base.patch')]);
+    gitIn(dir, ['add', '-A']);
+    gitIn(dir, ['commit', '-q', '-m', 'seed']);
+    const head = gitIn(dir, ['rev-parse', 'HEAD']).trim();
+    expect(head).toMatch(/^[0-9a-f]{64}$/);
+    const r = run(dir, ['--commit', 'HEAD', '--format', 'jsonl']);
+    expect(r.status).toBe(0);
+    const s = summary(r.stdout);
+    expect(s.candidate).toBe(head.slice(0, 12));
+    expect(s.listed).toBeGreaterThan(0);
   });
 
   test('base defaults to main when no ref is given and no origin/HEAD exists', () => {

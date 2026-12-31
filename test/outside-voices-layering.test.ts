@@ -73,7 +73,7 @@ describe('gstack-panel --skip-voices', () => {
 });
 
 describe('panel renders AFTER the upstream Outside Voice', () => {
-  for (const skill of ['plan-ceo-review', 'plan-eng-review', 'plan-devex-review']) {
+  for (const skill of ['plan-ceo-review', 'plan-devex-review']) {
     test(`${skill}: upstream outside voice first, then the panel with --skip-voices codex`, () => {
       const md = read(`${skill}/sections/review-sections.md`);
       const upstream = md.indexOf('"skill":"codex-plan-review"');
@@ -84,8 +84,21 @@ describe('panel renders AFTER the upstream Outside Voice', () => {
     });
   }
 
-  // Upstream renamed /review's adversarial section edge-case-audit (v1.110.3).
-  for (const file of ['review/sections/edge-case-audit.md', 'ship/sections/adversarial.md']) {
+  // /plan-eng-review is one page without an outside reviewer since upstream v1.116: the panel runs
+  // there on its own, so it must not skip codex.
+  test('plan-eng-review: the skeleton loads the panel before Finish and the panel runs codex itself', () => {
+    const skeleton = read('plan-eng-review/SKILL.md');
+    expect(skeleton.indexOf('/plan-eng-review/sections/outside-voices.md')).toBeGreaterThan(skeleton.indexOf('### 3. Fix it in the plan'));
+    expect(skeleton.indexOf('/plan-eng-review/sections/outside-voices.md')).toBeLessThan(skeleton.indexOf('## Finish'));
+    const panel = read('plan-eng-review/sections/outside-voices.md');
+    expect(panel).toContain(PANEL_HEADING);
+    expect(panel).toContain('codex + fable + native Claude');
+    expect(panel).not.toMatch(/--skip-voices|covered-by-primary/);
+  });
+
+  // Upstream renamed /review's adversarial section edge-case-audit (v1.110.3); /gstack-ship has no
+  // reviewer of its own since v1.116, so it has no panel either.
+  for (const file of ['review/sections/edge-case-audit.md']) {
     test(`${file}: upstream adversarial step kept, panel appended`, () => {
       const md = read(file);
       const panel = md.indexOf(PANEL_HEADING);
@@ -95,11 +108,7 @@ describe('panel renders AFTER the upstream Outside Voice', () => {
     });
   }
 
-  test('design-review runs the panel automatically; plan-design-review keeps its opt-in gate', () => {
-    // Upstream moved design-review's outside voices into a lazy section (v1.110.3).
-    const auto = read('design-review/sections/outside-voices.md');
-    expect(auto).toContain(PANEL_HEADING);
-    expect(auto).not.toContain('Opt-in gate (this review only)');
+  test('plan-design-review keeps the panel behind its opt-in gate', () => {
     const optIn = read('plan-design-review/SKILL.md');
     expect(optIn).toContain('Opt-in gate (this review only)');
     expect(optIn).not.toContain('Running the outside-voices panel automatically');
@@ -117,7 +126,7 @@ describe('panel renders AFTER the upstream Outside Voice', () => {
 
 describe('fork skill routes', () => {
   test('/plan-eng-review offers /plan-deliverables before implementation', () => {
-    expect(read('plan-eng-review/sections/review-sections.md')).toContain('Run /plan-deliverables');
+    expect(read('plan-eng-review/SKILL.md')).toContain('Run /plan-deliverables');
   });
 
   test('/office-hours hands off to /plan-deliverables', () => {

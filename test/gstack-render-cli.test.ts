@@ -83,6 +83,7 @@ case "$cmd" in
       'JSON.stringify(window.__gstackErrs || [])') echo "\${FAKE_PAGE_ERRS:-[]}" ;;
       '(() => { try { return !!('*) echo true ;;
       '(() => { window.__gstackErrs'*) echo undefined ;;
+      *'return (document.scrollingElement ?? document.documentElement).scrollHeight;'*) echo "$FAKE_PAGE_HEIGHT" ;;
       *)
         shift 2
         out=""
@@ -259,17 +260,37 @@ describe('gstack-render CLI: argument guards', () => {
     expectGuard([f.html], 'no steps given');
   }, TEST_TIMEOUT);
 
-  test('numeric flags refuse non-numbers: --timeout, --wait-timeout, --width, --quality', () => {
+  test('numeric flags refuse non-numbers: --timeout, --wait-timeout, --width, --height, --quality', () => {
     expectGuard([f.html, '--timeout', 'abc', '--pdf', 'out.pdf'], '--timeout wants a number');
     expectGuard([f.html, '--wait-timeout', 'abc', '--pdf', 'out.pdf'], '--wait-timeout wants a number');
-    // --width / --quality are screenshot options: they need a --screenshot in
+    // --width / --height / --quality are screenshot options: they need a --screenshot in
     // flight first, otherwise the "option before --screenshot" guard fires.
     expectGuard([f.html, '--screenshot', 'shot.png', '--width', 'abc'], '--width wants a number');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--height', 'abc'], '--height wants a number');
     expectGuard([f.html, '--screenshot', 'shot.png', '--quality', 'abc'], '--quality wants a number');
+  }, TEST_TIMEOUT);
+
+  test('--height without --width is refused before spawning a browser (exit 1, or exit 2 under --verify)', () => {
+    expectGuard([f.html, '--screenshot', 'shot.png', '--viewport-only', '--height', '360'], '--height requires --width');
+    expectGuard([f.html, '--screenshot', 'a.png', '--width', '800', '--screenshot', 'b.png', '--height', '360'], '--height requires --width');
+    const r = runCli(f, [f.html, '--verify', '--screenshot', 'shot.png', '--height', '360']);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe('');
+    expect(r.stderrLines[0]).toContain('--height requires --width');
+    expect(r.stderrLines[1]).toContain('[--width N [--height N]]');
+    expect(argvLog(f)).toEqual([]);
+  }, TEST_TIMEOUT);
+
+  test('--width and --height must be positive numbers', () => {
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '0'], '--width must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '-100'], '--width must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '800', '--height', '0'], '--height must be > 0');
+    expectGuard([f.html, '--screenshot', 'shot.png', '--width', '800', '--height', '-20'], '--height must be > 0');
   }, TEST_TIMEOUT);
 
   test('screenshot option before any --screenshot', () => {
     expectGuard([f.html, '--width', '800', '--screenshot', 'shot.png'], 'screenshot option given before --screenshot');
+    expectGuard([f.html, '--height', '360', '--screenshot', 'shot.png'], 'screenshot option given before --screenshot');
   }, TEST_TIMEOUT);
 });
 
@@ -316,6 +337,8 @@ const SUCCESS_CASES = {
   cleanPdf: { args: (f) => [f.html, '--timeout', '5000', '--pdf', path.join(f.dir, 'clean.pdf')], opts: { pageErrs: '[]' } },
   waitSelector: { args: (f) => [f.html, '--timeout', '5000', '--wait-selector', '#done', '--eval', 'document.title'] },
   serveRoot: { args: (f) => [f.html, '--timeout', '5000', '--serve-root', f.dir, '--pdf', path.join(f.dir, 'root.pdf')] },
+  widthOnlyShot: { args: (f) => [f.html, '--timeout', '5000', '--screenshot', path.join(f.dir, 'w.png'), '--width', '800'] },
+  heightBeforeWidthShot: { args: (f) => [f.html, '--timeout', '5000', '--screenshot', path.join(f.dir, 'hw.png'), '--viewport-only', '--height', '360', '--width', '1280'] },
 } satisfies Record<string, SuccessCase>;
 
 type SuccessKey = keyof typeof SUCCESS_CASES;
@@ -420,6 +443,20 @@ describe.skipIf(isWin)('gstack-render CLI: output contract through the browse fa
     expect(gotoAt).toBeGreaterThan(-1);
     expect(pollAt).toBeGreaterThan(gotoAt);
     expect(evalAt).toBeGreaterThan(pollAt);
+  }, BATCH_TIMEOUT);
+
+  test('--width alone preserves 4:3 default aspect and --height before --width applies both dimensions', async () => {
+    const wRun = (await successRuns()).widthOnlyShot;
+    expect(wRun.r.status).toBe(0);
+    expect(argvLog(wRun.f)).toContain('viewport 800x600 --tab-id 7');
+    expect(argvLog(wRun.f)).toContain('viewport 1280x720 --tab-id 7');
+
+    const hwRun = (await successRuns()).heightBeforeWidthShot;
+    expect(hwRun.r.status).toBe(0);
+    const log = argvLog(hwRun.f);
+    expect(log).toContain('viewport 1280x360 --tab-id 7');
+    expect(log.some((l) => /^screenshot --viewport \S+\/gstack-render-0\.png --tab-id 7$/.test(l))).toBe(true);
+    expect(log).toContain('viewport 1280x720 --tab-id 7');
   }, BATCH_TIMEOUT);
 
   test('a successful render exits promptly: no dangling runProc timer holds the process after its output', async () => {
@@ -569,4 +606,70 @@ describe('gstack-render CLI: neither browser available', () => {
     const rv = spawnSync(BUN, [path.join(stage, 'bin/gstack-render.ts'), html, '--verify', '--eval', '1'], { encoding: 'utf8', env, timeout: TEST_TIMEOUT });
     expect(rv.status).toBe(2);
   }, TEST_TIMEOUT);
+});
+
+// ─── --screens ───────────────────────────────────────────────────────────────
+
+describe.skipIf(isWin)('gstack-render CLI: --screens', () => {
+  let f: Fixture;
+  beforeAll(() => { f = makeFixture(); });
+  afterAll(() => { fs.rmSync(f.dir, { recursive: true, force: true }); });
+
+  const shoot = async (input: string, height: string) => {
+    const r = await runCliAsync(f, [input, '--screens'], { env: { FAKE_PAGE_HEIGHT: height, TMPDIR: f.dir } });
+    const files = r.stdoutLines.filter((l) => l.startsWith('OK ')).map((l) => l.slice(3));
+    const log = argvLog(f);
+    return { r, files, log, stops: log.flatMap((l) => l.match(/scrollTo\(\{ top: (\d+),/)?.[1] ?? []).map(Number) };
+  };
+
+  test('a page of 2,000 pixels becomes one viewport picture per screen, in a new folder', async () => {
+    const { r, files, log, stops } = await shoot(f.html, '2000');
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(r.stdoutLines[0]).toBe('ENGINE=browse');
+    expect(files.map((p) => path.basename(p))).toEqual(['phone-1.png', 'phone-2.png', 'phone-3.png', 'desktop-1.png', 'desktop-2.png', 'desktop-3.png']);
+    expect(new Set(files.map((p) => path.dirname(p))).size).toBe(1);
+    expect(path.dirname(files[0]!)).not.toBe(path.dirname(f.html));
+    for (const p of files) expect(fs.existsSync(p)).toBe(true);
+    expect(stops).toEqual([0, 644, 1156, 0, 700, 1100]);
+    const shots = log.filter((l) => l.startsWith('screenshot '));
+    expect(shots).toHaveLength(6);
+    for (const l of shots) expect(l).toContain('--viewport');
+    expect(log).toContain('viewport 390x844 --tab-id 7');
+    expect(log).toContain('viewport 1440x900 --tab-id 7');
+  }, BATCH_TIMEOUT);
+
+  test('an http address is opened as it is, and a second run gets its own folder', async () => {
+    const one = await shoot('http://localhost:5173/borrow?x=1', '500');
+    const two = await shoot('http://localhost:5173/borrow?x=1', '500');
+    expect(one.log).toContain('goto http://localhost:5173/borrow?x=1 --tab-id 7');
+    expect(one.files.map((p) => path.basename(p))).toEqual(['phone-1.png', 'desktop-1.png']);
+    expect(path.dirname(one.files[0]!)).not.toBe(path.dirname(two.files[0]!));
+  }, BATCH_TIMEOUT);
+
+  test('a height it cannot read, a page too tall for the time limit and extra steps are refused, and nothing is left behind', async () => {
+    const pictureFolders = fs.readdirSync(f.dir).filter((n) => n.startsWith('gstack-screens-')).length;
+    const { r, files } = await shoot(f.html, 'undefined');
+    expect(r.status).toBe(1);
+    expect(files).toEqual([]);
+    expect(r.stderr).toContain('ERROR: could not measure the page height');
+    const broken = runCli(f, [f.html, '--screens'], { fail: 'screenshot', env: { FAKE_PAGE_HEIGHT: '500', TMPDIR: f.dir } });
+    expect(broken.status).toBe(1);
+    expect(broken.stdoutLines).toEqual(['ENGINE=browse']);
+    expect(broken.stderr).toContain('ERROR: browse screenshot failed:');
+    const tall = await shoot(f.html, '3200000');
+    expect(tall.r.status).toBe(1);
+    expect(tall.r.stderr).toContain('ERROR: the page is 3200000 pixels tall and needs');
+    expect(tall.stops).toEqual([]);
+    expect(tall.log.filter((l) => l.startsWith('screenshot '))).toEqual([]);
+    const late = runCli(f, [f.html, '--screens', '--timeout', '1'], { env: { FAKE_PAGE_HEIGHT: '500', TMPDIR: f.dir } });
+    expect(late.status).toBe(1);
+    expect(late.stderr).toContain('the time limit of 1ms is over');
+    expect(argvLog(f).filter((l) => l.startsWith('screenshot '))).toEqual([]);
+    expect(fs.readdirSync(f.dir).filter((n) => n.startsWith('gstack-screens-'))).toHaveLength(pictureFolders);
+    const both = runCli(f, [f.html, '--screens', '--screenshot', 'shot.png']);
+    expect(both.status).toBe(1);
+    expect(both.stderr).toContain('--screens is used on its own');
+    expect(argvLog(f)).toEqual([]);
+  }, BATCH_TIMEOUT);
 });

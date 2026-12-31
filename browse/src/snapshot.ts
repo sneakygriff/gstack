@@ -20,6 +20,7 @@
 import type { Page, Frame, Locator } from 'playwright';
 import type { TabSession, RefEntry } from './tab-session';
 import * as Diff from 'diff';
+import { validateOutputPath } from './path-security';
 import { TEMP_DIR, isPathWithin } from './platform';
 import { escapeEnvelopeSentinels, wrapUntrustedPageContent } from './content-security';
 import { stripLoneSurrogates } from './sanitize';
@@ -605,6 +606,7 @@ export async function handleSnapshot(
       if (!safeDirs.some((dir: string) => isPathWithin(realPath, dir))) {
         throw new Error(`Path must be within: ${safeDirs.join(', ')}`);
       }
+      validateOutputPath(screenshotPath);
     }
     try {
       // Inject overlay divs at each ref's bounding box
@@ -627,7 +629,7 @@ export async function handleSnapshot(
           // is the AMBIGUITY FALLBACK only, and every fallback use is counted
           // so first-match annotation is never silent. Before this, ONE such
           // ref aborted the entire annotated screenshot (see the catch below) —
-          // which silently cost /qa, /canary and /land-and-deploy the
+          // which silently cost /canary and /land-and-deploy the
           // screenshots their reports reference.
           let locator = entry.locator;
           const matchCount = await locator.count();
@@ -736,6 +738,7 @@ export async function handleSnapshot(
       if (!safeDirs.some((dir: string) => isPathWithin(realPath, dir))) {
         throw new Error(`Path must be within: ${safeDirs.join(', ')}`);
       }
+      validateOutputPath(heatmapPath);
     }
 
     // Parse and validate color map

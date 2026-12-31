@@ -2,7 +2,6 @@ import { test, expect } from 'bun:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { generateAutobuilderSeatC, extractCanonicalBlock } from '../scripts/resolvers/autobuilder';
 import { generateAskUserFormat } from '../scripts/resolvers/preamble/generate-ask-user-format';
 const root=path.resolve(import.meta.dir,'../autobuilder-loop');
 const read=(p:string)=>fs.readFileSync(path.join(root,p),'utf8');
@@ -46,14 +45,6 @@ test('router stays within 1500 words plus the unchanged mandatory question contr
 test('generated references have no unresolved macros and all manifest targets exist',()=>{
  const manifest=JSON.parse(read('sections/manifest.json'));
  for(const entry of manifest.sections){expect(read(`sections/${entry.file}`)).not.toMatch(/\{\{[A-Z_]+/);expect(read(`sections/${entry.file}.tmpl`).length).toBeGreaterThan(0);}
- const rubric=generateAutobuilderSeatC({skillName:'autobuilder-loop',host:'claude'} as any);expect(rubric).toContain('Apply both checklist passes');
-});
-
-
-test('canonical extraction rejects missing and ambiguous source markers',()=>{
- expect(extractCanonicalBlock('before START policy END after','START','END','fixture')).toBe('START policy');
- for(const input of ['START policy','END policy','START START policy END','START policy END END'])
-  expect(()=>extractCanonicalBlock(input,'START','END','fixture')).toThrow('missing or ambiguous');
 });
 
 
@@ -81,7 +72,7 @@ test('READY_TO_PUBLISH: every consumer hands the packet to the session, and the 
  const all=['SKILL.md','sections/build.md','sections/contracts.md','sections/release.md','sections/workflow-reference.md'].map(read).join('\n');
  expect(all).not.toMatch(/shipAttempt|script returns READY \(|returns `PUBLISHED/);
  const release=read('sections/release.md');const steps=release.split('**Publish the packet')[1].split('**After publication')[0];
- const order=['**Authority.**','`pr_body_blob`','Step 14.5','**plain prose only**','gstack-lane commit --cwd','--name-status <packet head> HEAD','gstack-lane scan --cwd','gh pr list --repo','"Known issues (shipped open)"','--from-file <publish_file>','<pr_title_sh> | ~/','git hash-object --no-filters <publish_file>`. Directly before','gh pr edit <n>','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','Look before you create, on every run','Only an empty list','gh pr create --repo','`<head>` into the packet\'s `record_pr`','gstack-ci-state --pr'];
+ const order=['**Authority.**','`pr_body_blob`','document-release/SKILL.md','**plain prose only**','gstack-lane commit --cwd','--name-status <packet head> HEAD','gstack-lane scan --cwd','gh pr list --repo','"Known issues (shipped open)"','--from-file <publish_file>','<pr_title_sh> | ~/','git hash-object --no-filters <publish_file>`. Directly before','gh pr edit <n>','push origin <head>:refs/heads/<branch>','git/ref/heads/<branch>','Look before you create, on every run','Only an empty list','gh pr create --repo','`<head>` into the packet\'s `record_pr`','gstack-ci-state --pr'];
  const flat=steps.replace(/\s+/g,' ');const at=order.map(x=>flat.indexOf(x));expect(at).not.toContain(-1);expect([...at].sort((a,b)=>a-b)).toEqual(at);
  const audit=steps.split('**Documentation audit')[1].split('4. **PR text.**')[0].replace(/\s+/g,' ');
  expect(audit).toContain('ends in `.md`, `.txt` or `.rst` and is not generated output');expect(audit).toMatch(/Any other edit — a `\.tmpl` or `\.mdx` source, a generated page, code, config — is `BLOCKED` for this packet: push nothing/);
@@ -91,7 +82,7 @@ test('READY_TO_PUBLISH: every consumer hands the packet to the session, and the 
  // the session edits one file and compares names; the content diff and the doc edits are the audit subagent's
  expect(audit).toContain("Reading the content diff and every doc edit are that subagent's work");
  expect(read('sections/contracts.md').replace(/\s+/g,' ')).toContain("During publish you may edit one file, the publish file beside the packet's PR body file, and run only the file-name checks step f names; the content diff and every documentation edit belong to the audit subagent.");
- expect(flat).toContain("Run nothing else from ship's Step 19");expect(steps).not.toContain('<default branch>');
+ expect(flat).toContain("Run nothing else from ship's **Pull request** step");expect(steps).not.toContain('<default branch>');
  const resume=release.split('**On a resume**')[1].split('**After publication')[0].replace(/\s+/g,' ');
  for(const rule of ['Run steps 1 and 2 (they settle `<head>`), then read the remote ref','- step 3: the ref is absent or an ancestor of `<head>`','go on at step 4. - step 4:','then step 5. - step 5: the ref is `<head>` = pushed. Step 4 without its edit, no second push, then step 7','- step 7: the same ref; step 7 finds the PR and creates nothing','- step 8: the same; step 8 writes the same record again','Any other ref is `BLOCKED`'])expect(resume).toContain(rule);
  // nothing the session can only judge from content: the audit classifies every page it touched

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S bun --no-env-file --config=/dev/null
+#!/usr/bin/env -S bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null
 /** Bounded, operator-declared input scope; never a dependency discovery or release gate. */
 import fs from 'node:fs';
 import path from 'node:path';

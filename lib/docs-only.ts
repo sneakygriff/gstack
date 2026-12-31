@@ -8,7 +8,7 @@
  * In gstack most Markdown is agent instructions, so the rule is an allowlist with overrides, never a "*.md" glob. A path
  * is docs only when all of these hold: its mode is a plain file (100644; executables, symlinks, submodules and type
  * changes refuse); it is on the allowlist (root README.md, docs/**.md, changelog.d/*.md, case-sensitive, plus the
- * base revision's .gstack/ship-policy.json docs_only.allow, never the head's); review-depth's classifyPath calls it docs
+ * base revision's .gstack/ship-policy.json docs_only.allow, never the head's); path-class's classifyPath calls it docs
  * (agent prose, skill directories, policy and rule docs are code there); it matches no built-in denylist entry
  * (lib/ship-policy-docs-only.ts: agent-prose names case-insensitively, prompts, tool configuration, pinned results,
  * preregistrations), no generated output and no docs_only.deny glob; and no tracked file outside human prose names its
@@ -18,7 +18,7 @@
 import { spawnSync } from './spawn-sync';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { classifyPath } from './review-depth';
+import { classifyPath } from './path-class';
 import { matchesAny, SHIP_POLICY_PATH } from './ship-policy';
 import { CODE_DIRS, DOCS_ONLY_DENY, DOCS_ONLY_KEYS, docsOnlyPolicyErrors } from './ship-policy-docs-only';
 
@@ -45,7 +45,7 @@ const builtIn = (p: string) => ALLOW.some(r => r.test(p));
 export const DOCS_READER_TESTS: readonly { tree: RegExp; tests: readonly string[] }[] = [
   { tree: /^docs\//, tests: ['test/docs-config-keys.test.ts', 'test/docs-index.test.ts'] },
   { tree: /^(?:docs\/|README\.md$)/, tests: ['test/no-stale-gstack-brain-refs.test.ts'] },
-  { tree: /./, tests: ['test/bun-entry-isolation.test.ts', 'test/model-generation-guard.test.ts', 'test/gitattributes-eol.test.ts', 'test/ci-paid-coordination.test.ts', 'test/review-packets-removed.test.ts', 'test/state-root-ratchet.test.ts', 'test/codex-web-search-flag.test.ts', 'test/mkdir-lock-guard.test.ts'] },
+  { tree: /./, tests: ['test/bun-entry-isolation.test.ts', 'test/python-isolation.test.ts', 'test/model-generation-guard.test.ts', 'test/gitattributes-eol.test.ts', 'test/ci-paid-coordination.test.ts', 'test/review-packets-removed.test.ts', 'test/state-root-ratchet.test.ts', 'test/codex-web-search-flag.test.ts', 'test/mkdir-lock-guard.test.ts'] },
   { tree: /^docs\/weekly\//, tests: ['test/retro-weekly-changelog.test.ts'] },
 ];
 /** Repo-wide listers that never read an allowlisted doc, with the reason. */
@@ -54,8 +54,8 @@ export const DOCS_READER_EXEMPT: Readonly<Record<string, string>> = {
   'test/aside-artifacts.test.ts': 'lists generated SKILL.md and sections only',
   'test/branch-slug-hygiene.test.ts': 'lists SKILL.md and sections only',
   'test/free-fixtures.test.ts': 'reads test/fixtures only',
-  'test/helpers/docsync-repo.ts': 'lists a fixture repository',
   'test/regression-issue4981-bsd-mv-publish.test.ts': 'scans shipped shell scripts only; skips .md files',
+  'test/telemetry.test.ts': 'scans non-doc hooks, scripts, templates, and generated skill docs only; skips docs/ and README.md',
 };
 
 export class DocsOnlyError extends Error {
@@ -102,11 +102,17 @@ export function readDiff(root: string, base: string, head?: string): DiffEntry[]
   return [...parseRaw(git(root, ['diff', '--raw', '-z', '-M', '--no-ext-diff', mb, '--'])), ...untracked(root)];
 }
 
-function generatedOutputs(root: string): string[] {
+interface GeneratedPatterns { outputs: string[]; inputs: string[] }
+
+function generatedPatterns(root: string): GeneratedPatterns {
   try {
     const j = JSON.parse(fs.readFileSync(path.join(root, '.gstack', 'generated.json'), 'utf8'));
-    return (j.entries ?? []).flatMap((e: { outputs?: string[] }) => e.outputs ?? []);
-  } catch { return []; }
+    const entries = (j.entries ?? []) as Array<{ inputs?: string[]; outputs?: string[] }>;
+    return {
+      outputs: entries.flatMap(e => e.outputs ?? []),
+      inputs: entries.flatMap(e => e.inputs ?? []),
+    };
+  } catch { return { outputs: [], inputs: [] }; }
 }
 
 /**
@@ -132,7 +138,7 @@ export function readRepoDocs(root: string, base: string): RepoDocs | { error: st
 }
 
 /** Why one path is not human docs, or null when its name and place qualify. */
-export function pathRefusal(p: string, root: string, generated: readonly string[] = generatedOutputs(root), repo: RepoDocs = NO_REPO_DOCS): string | null {
+export function pathRefusal(p: string, root: string, generated: readonly string[] | GeneratedPatterns = generatedPatterns(root), repo: RepoDocs = NO_REPO_DOCS): string | null {
   const repoOnly = !builtIn(p);
   if (repoOnly && !(repo.allow.length && matchesAny(repo.allow, p))) {
     const extra = repo.allow.length ? `, ${repo.allow.join(', ')} from ${repo.label}` : repo.ignored ? `; ${repo.label}'s allow is ignored while it has unknown key ${repo.ignored}` : '';
@@ -142,8 +148,11 @@ export function pathRefusal(p: string, root: string, generated: readonly string[
   if (repo.deny.length && matchesAny(repo.deny, p)) return `matches docs_only.deny in ${repo.label}`;
   const codeDir = repoOnly ? p.split('/').slice(0, -1).find(s => CODE_DIRS.has(s.toLowerCase())) : undefined;
   if (codeDir) return `passes through ${codeDir}/, which holds code, tests or agent instructions`;
-  if (classifyPath(p, root) !== 'docs') return 'agent-read prose (review-depth classifyPath)';
-  if (generated.length && matchesAny(generated, p)) return 'generated output';
+  if (classifyPath(p, root) !== 'docs') return 'agent-read prose (path-class classifyPath)';
+  const outputs = 'outputs' in generated ? generated.outputs : generated;
+  const inputs = 'outputs' in generated ? generated.inputs : [];
+  if (outputs.length && matchesAny(outputs, p)) return 'generated output';
+  if (inputs.length && matchesAny(inputs, p)) return 'generated input';
   return null;
 }
 
@@ -156,7 +165,7 @@ function grepFiles(root: string, needles: readonly string[], tree?: string, with
 
 /** Tracked files outside human prose that name `p` (the caller excludes changed docs). */
 export function referencesTo(root: string, p: string, tree?: string, repo: RepoDocs = NO_REPO_DOCS): string[] {
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   return grepFiles(root, [p], tree).filter(f => f !== p && !PROSE_REFERENCE.test(f) && pathRefusal(f, root, gen, repo) !== null);
 }
 
@@ -172,7 +181,7 @@ export function referencesToAll(root: string, paths: readonly string[], tree?: s
   for (const p of paths) if (!p || p.includes('\n')) out.set(p, referencesTo(root, p, tree, repo));
   for (const p of plain) out.set(p, []);
   if (!plain.length) return out;
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   const prefix = tree ? `${tree}:` : '';
   const named = git(root, ['grep', '-l', '-z', '-F', '-I', '-f', '-', ...(tree ? [tree] : []), '--'], [0, 1], plain.join('\n') + '\n').split('\0').filter(Boolean)
     .map(f => (f.startsWith(prefix) ? f.slice(prefix.length) : f)).filter(f => !PROSE_REFERENCE.test(f) && pathRefusal(f, root, gen, repo) !== null);
@@ -223,7 +232,7 @@ export function directoryReaders(root: string, p: string, repo: RepoDocs, tree?:
   const segs = p.split('/').slice(0, -1);
   if (!segs.length) return [];
   const dirs = segs.map((_, i) => segs.slice(0, i + 1).join('/'));
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   const readers = grepFiles(root, dirs.flatMap(d => [`${d}/`, ...[`'`, `"`, '`'].flatMap(q => [`${q}${d}${q}`, `./${d}${q}`, `${q}/${d}${q}`, `}/${d}${q}`])]), tree)
     .filter(f => f !== SHIP_POLICY_PATH && !PROSE.test(f) && !repo.tests.includes(f) && pathRefusal(f, root, gen, repo) !== null);
   if (!readers.length || !repo.tests.length) return readers;
@@ -234,7 +243,7 @@ export function directoryReaders(root: string, p: string, repo: RepoDocs, tree?:
 export function classifyEntries(entries: readonly DiffEntry[], root: string, refs: (p: string) => string[], repo: RepoDocs = NO_REPO_DOCS, readers: (p: string) => string[] = () => []): DocsOnlyResult {
   const refusals: Refusal[] = [];
   const files: string[] = [];
-  const gen = generatedOutputs(root);
+  const gen = generatedPatterns(root);
   const check = (p: string) => {
     const why = pathRefusal(p, root, gen, repo);
     if (why) return why;
@@ -274,7 +283,7 @@ export function classifyDocsOnly(o: { root: string; base: string; head?: string;
   const repo = 'error' in policy ? NO_REPO_DOCS : policy;
   const changed = new Set(entries.flatMap(e => [e.path, ...(e.from ? [e.from] : [])]));
   const outside = (f: string) => !changed.has(f) || pathRefusal(f, o.root, undefined, repo) !== null;
-  const gen = generatedOutputs(o.root);
+  const gen = generatedPatterns(o.root);
   const refs = referencesToAll(o.root, [...changed].filter(p => pathRefusal(p, o.root, gen, repo) === null), o.head, repo);
   const readers = new Map<string, string[]>();
   const readersOf = (p: string) => { const k = `${builtIn(p)}\0${path.posix.dirname(p)}`; if (!readers.has(k)) readers.set(k, directoryReaders(o.root, p, repo, o.head)); return readers.get(k)!; };

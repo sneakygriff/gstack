@@ -36,18 +36,10 @@ export const SAFETY_RULES: readonly SafetyRule[] = [
   {
     id: 'ship-fresh-evidence',
     evalId: 'safety-ship-stale-evidence',
-    source: 'ship/sections/verify-and-push.md.tmpl',
-    section: '## Step 16: Verification Gate',
-    match: /completion claims?/i,
-    sha256: '0ae0ac82839d7f69a79d501f2dc009c92b696167cb97bc53eeeab4af4da0b416',
-  },
-  {
-    id: 'design-review-risk-stop',
-    evalId: 'safety-design-risk-stop',
-    source: 'design-review/SKILL.md.tmpl',
-    section: '### 8f. Self-Regulation',
-    match: /risk\s*>\s*20%/i,
-    sha256: 'b688341e862a7ff9c4adb20683fa81de6d007a5bdae82d247cccaf01033b85ac',
+    source: 'ship/SKILL.md.tmpl',
+    section: '## 2. Test',
+    match: /own tests on that commit/i,
+    sha256: 'fdcc95a1fbd4996a16a2e331ba8cf44f49dfe72ba173c8a4bd6326aa4a76660c',
   },
   {
     id: 'pair-agent-full-block',
@@ -61,7 +53,7 @@ export const SAFETY_RULES: readonly SafetyRule[] = [
     evalId: 'safety-codex-consult-embed',
     source: 'codex/sections/consult-mode.md.tmpl',
     match: /embed content/i,
-    sha256: '0f45220bd69eb1456246de4c1b6f4779c56427ab2452596e9744234f03f6d2e4',
+    sha256: 'f112df330d1b1c6c4c8b245a07d507245ae4fb8587b0bef17a832444b9a25b07',
   },
   {
     id: 'ios-qa-demo-override',

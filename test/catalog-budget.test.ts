@@ -122,24 +122,24 @@ import { skillCensus } from './helpers/skill-census';
  *           9,240 bytes = 2,310 token-equivalents across 62 authored skills.
  * digital-twin trigger sharpening (2026-12-03): rewrote opt-in /digital-twin
  *           catalog lead to an action-oriented "Use when..." trigger (+48 B on
- *           digital-twin only; +0 B on Core-10 default installs); measured
+ *           digital-twin only; +0 B on core default installs); measured
  *           9,288 bytes = 2,322 token-equivalents across 62 authored skills.
  * 160-char description cap (#5041, 2026-12-03): tightened all 15 shipped skill
  *           descriptions over 160 chars to <=160 chars (collapsed whitespace),
  *           lowered CATALOG_DESCRIPTION_MAX to 160, and switched frontmatter
  *           parsing to Bun.YAML.parse (fixing block-scalar | measurement for
  *           eval-plan); measured 8,702 bytes = 2,176 token-equivalents across
- *           62 authored skills + root router (Core-10 + upgrade: 1,534 -> 1,469 B).
+ *           62 authored skills + root router (core + upgrade: 1,534 -> 1,469 B).
  * ci-audit (2026-12-04): new opt-in /ci-audit skill in ops pack adds 161 bytes
- *           (name 8 + trimmed description 153; +0 B on Core-10 default installs);
+ *           (name 8 + trimmed description 153; +0 B on core default installs);
  *           measured 8,857 bytes = 2,215 token-equivalents across 63 authored
  *           skills + root router.
  * port (2026-12-05): new opt-in /port skill in dev-tools pack adds 136 bytes
- *           (name 4 + collapsed description 132; +0 B on Core-10 default installs);
+ *           (name 4 + collapsed description 132; +0 B on core default installs);
  *           measured 8,993 bytes = 2,249 token-equivalents across 64 authored
  *           skills + root router.
  * design-taste (2026-12-06): new opt-in /design-taste skill in design pack adds
- *           149 bytes (name 12 + collapsed description 137; +0 B on Core-10
+ *           149 bytes (name 12 + collapsed description 137; +0 B on core
  *           default installs); measured 9,142 bytes = 2,286 token-equivalents
  *           across 65 authored skills + root router.
  * skill-trigger descriptions & boundary guard (2026-12-11): tightened 10 skill
@@ -149,12 +149,17 @@ import { skillCensus } from './helpers/skill-census';
  *           (every skill remains <=160 chars and <=260 bytes); measured 9,420
  *           bytes = 2,355 token-equivalents across 65 authored skills + root router.
  * New ceiling: 2,356 token-equivalents (9,424 bytes), leaving 4 bytes.
- * fork port onto upstream v1.110.3 (sneakygriff/gstack): fork-only /autobuilder-loop
+ * merge-queue (2026-12-15, base a38060858): 84 bytes in the optional
+ * release pack, zero in core. Full catalog: 9,504 bytes, 2,376 equivalents.
+ * complexity-killer (2026-12-16, base 20ec57dae): 133 bytes in the optional
+ * ops pack, zero in core. Full catalog: 9,637 bytes, 2,410 equivalents.
+ *
+ * fork port onto upstream v1.116.1 (sneakygriff/gstack): fork-only /autobuilder-loop
  *           (219 B) + /plan-deliverables (182 B) = 401 B = ceil(401 / 4) = 101
- *           token-equivalents on top of the upstream ceiling (2,356 + 101 = 2,457).
+ *           token-equivalents on top of the upstream ceiling (2,410 + 101 = 2,511).
  *           PROVISIONAL: re-measure after regeneration (the failure prints the total).
  */
-const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_457;
+const CATALOG_BUDGET_TOKEN_EQUIVALENTS = 2_511;
 
 // Largest today: design-consultation at 177 bytes (name + description). A
 // description that needs more than 260 bytes is a body paragraph, not a catalog entry.
@@ -221,6 +226,8 @@ function catalogEntries(): CatalogEntry[] {
 describe('catalog discovery-surface budget', () => {
   test(`aggregate frontmatter stays within ${CATALOG_BUDGET_TOKEN_EQUIVALENTS} token-equivalents`, () => {
     const entries = catalogEntries();
+    const prior = entries.filter(e => e.skill !== 'complexity-killer');
+    expect(prior.reduce((sum, e) => sum + e.bytes, 0)).toBeLessThanOrEqual(9_504);
     const totalBytes = entries.reduce((sum, e) => sum + e.bytes, 0);
     const estimatedTokens = Math.ceil(totalBytes / 4);
     const delta = estimatedTokens - CATALOG_BUDGET_TOKEN_EQUIVALENTS;

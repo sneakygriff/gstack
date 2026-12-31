@@ -84,6 +84,7 @@ function writeFakeCodex(binPath: string, catalogJson: unknown | 'fail', logs?: {
     'const execLog = process.env.FAKE_EXEC_LOG || ' + bakedExec + ';',
     'if (args[0] === "sandbox") process.exit(0);',
     'if (args[0] === "--version") { console.log("codex-cli 0.172.0"); process.exit(0); }',
+    'if (args.includes("mcp")) { console.log("[]"); process.exit(0); }',
     'if (args[0] === "debug" && args[1] === "models") {',
     '  if (debugLog) fs.appendFileSync(debugLog, (process.env.CODEX_HOME || "") + "\\n");',
     debugReply,
@@ -341,7 +342,7 @@ describe('Codex launcher integration (argv + Code Mode catalog contract + native
     expect(extractCatalogPathFromArgs(codexExecArgs(opts, 'gpt-6.3-astra', fNative.env))).toBeNull();
   });
 
-  test('crew buildLaunchSpec injects catalog override for gpt-6.3-astra without touching reasoning effort pins', () => {
+  test('crew buildLaunchSpec injects catalog override for gpt-6.3-astra while pinning fixed reasoning effort', () => {
     const fMissing = makeFixture(CATALOG_MISSING_63);
     const specMissing = buildLaunchSpec({
       harness: 'codex',
@@ -357,7 +358,7 @@ describe('Codex launcher integration (argv + Code Mode catalog contract + native
     const catPath = extractCatalogPathFromArgs(specMissing.args);
     expect(catPath).not.toBeNull();
     assertCodeModeCatalogContract(catPath!);
-    expect(specMissing.args.some((a) => a.includes('model_reasoning_effort'))).toBe(false);
+    expect(specMissing.args).toContain('model_reasoning_effort="high"');
 
     // Omitting --model still injects override when CODEX_HOME/config.toml selects gpt-6.3-astra.
     const fConfigModel = makeFixture(CATALOG_MISSING_63, 'model = "gpt-6.3-astra"\n');

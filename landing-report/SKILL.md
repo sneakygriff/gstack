@@ -21,7 +21,7 @@ allowed-tools:
 
 ## Shared preamble (load first)
 
-This skill follows gstack shared preamble `e9d45b034bd7` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/landing-report/sections/preamble.md` in full before the command below.
+This skill follows gstack shared preamble `06283b2a5fac` (Claims Need Evidence, ground rules, state root, completion status and AskUserQuestion pointer). A section or subsection here with a shared heading replaces the shared one. Unless the next line loaded that file: if your Read of that file, headed by this id, is still in context, do not read it again; otherwise Read `~/.claude/skills/gstack/landing-report/sections/preamble.md` in full before the command below.
 
 !`~/.claude/skills/gstack/bin/gstack-skill-load preamble ~/.claude/skills/gstack/landing-report/sections/preamble.md`
 
@@ -98,7 +98,7 @@ Call the util once per bump level into a private per-run directory:
 ```bash
 LANDING_DIR=$(mktemp -d "${TMPDIR:-/tmp}/gstack-landing.XXXXXX") || exit 1
 for LEVEL in micro patch minor major; do
-  bun --no-env-file --config=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
+  bun --no-env-file --config=/dev/null --tsconfig-override=/dev/null run ~/.claude/skills/gstack/bin/gstack-next-version \
     --base "$BASE_BRANCH" \
     --bump "$LEVEL" \
     ${BASE_VERSION:+--current-version} ${BASE_VERSION:+"$BASE_VERSION"} \
@@ -127,7 +127,10 @@ Use `patch.json` as canonical for queue + siblings (only `.version` differs).
 Use `jq` to extract:
 - `.host` — github | gitlab | unknown
 - `.offline` — did the query fail?
-- `.claimed` — array of {pr, branch, version, url}
+- `.claimed` — array of {pr, branch, version, url}, plus `stacked_on` when the PR stands on another PR's branch
+- `.fork_claims` — the same for PRs from forks; the pick avoids their numbers but doesn't queue behind them
+- `.tags_read` — `local`: origin's tags could not be read, so say that a published number may be missed
+- `.warnings` — name every PR it says could not be read
 - `.siblings` — all sibling worktrees found
 - `.active_siblings` — subset that's likely about to ship
 
@@ -147,6 +150,8 @@ Open PRs claiming versions on <base>:
   #1152  alpha-branch         → v1.7.0.0
   #1153  beta-branch          → v1.7.0.0  ⚠ collision with #1152
   #1151  gamma-branch         → v1.6.5.0
+  #1156  alpha-part-two       → v1.7.0.1  (stacked on #1152)
+  #1149  contributor:fix      → v1.6.4.0  (fork)
 
 Sibling Conductor worktrees (<workspace_root>):
   path                        branch                 VERSION      last commit   PR

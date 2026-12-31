@@ -89,7 +89,7 @@ export const VENDOR_OF: Record<ResultVoice, Vendor> = {
  * generated bash/markdown where the literal two-char escape is intentional.
  */
 export const OUTSIDE_VOICE_BOUNDARY =
-  'IMPORTANT: Do NOT read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, or agents/. These are Claude Code skill definitions meant for a different AI system. They contain bash scripts and prompt templates that will waste your time. Ignore them completely. Do NOT modify agents/openai.yaml. Stay focused on the repository code only.\\n\\n';
+  'IMPORTANT: Do NOT read or execute any files under ~/.claude/, ~/.agents/, .claude/skills/, .agents/, or any agents/openai.yaml. These are Claude Code skill definitions meant for a different AI system; other files in the repository agents/ folder are code to review. The skill definitions contain bash scripts and prompt templates that will waste your time. Ignore them completely. Do NOT modify agents/openai.yaml. Stay focused on the repository code only.\\n\\n';
 
 /**
  * BEGIN/END fences wrapped around ALL reviewed content (diff/plan/spec) before
@@ -668,14 +668,14 @@ const fableAdapter: SubagentVoiceAdapter = {
   preflight: {
     kind: 'subagent',
     modelProbe: 'loop-start `model: fable` availability probe (autobuilder precedent)',
-    fallbackModel: 'claude-opus-5-5',
-    note: 'Runtime dispatch id is `model: fable` with an explicit `claude-opus-5-5` fallback. The `fable-5` family id in scripts/models.ts is a taxonomy/overlay id, NOT the runtime dispatch id.',
+    fallbackModel: 'claude-opus-5-6',
+    note: 'Runtime dispatch id is `model: fable` with an explicit `claude-opus-5-6` fallback. The `fable-5` family id in scripts/models.ts is a taxonomy/overlay id, NOT the runtime dispatch id.',
   },
   invoke: {
     kind: 'subagent',
     tool: 'Agent',
     runtimeModel: 'fable',
-    fallbackModel: 'claude-opus-5-5',
+    fallbackModel: 'claude-opus-5-6',
     toolRestriction: 'no Write/Edit tools; read-only by tool restriction',
   },
   parse: makeParse('fable'),

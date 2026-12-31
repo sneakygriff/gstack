@@ -18,10 +18,11 @@
  *     of claude -p --dangerously-skip-permissions; cases write outside their
  *     working directory, start loopback servers and browsers); workspace-write
  *     gets network access;
- *   - effort: GSTACK_CODEX_EFFORT sets model_reasoning_effort; unset keeps the
- *     model's default;
+ *   - effort: GSTACK_CODEX_EFFORT sets model_reasoning_effort; unset defaults
+ *     to high (preventing silent persistent inheritance from config.toml);
+ *     persistent is refused unless GSTACK_CODEX_ALLOW_PERSISTENT=1;
  *   - model: a non-Claude options.model, else GSTACK_CODEX_MODEL, else
- *     CODEX_FRONTIER_MODEL; a case's Claude model pin does not apply here;
+ *     CODEX_EVAL_MODEL; a case's Claude model pin does not apply here;
  *   - cost: real accounting from `turn.completed` usage at lib/pricing.ts rates,
  *     recorded on the result, the eval record and the session ledger.
  *   - nativeLifecycle: onSpawn gets the codex process-group owner right after
@@ -40,7 +41,7 @@ import { SAFETY_RULES, locateRule, removeRule, safetyArm } from './safety-rules'
 import { appendSessionLedger, sessionKey, type SessionEnd } from './session-ledger';
 import { sanitizeTestName, scanBrowseErrors, type SkillTestResult } from './session-runner';
 import { codexCatalogOverrideArgs } from '../../lib/codex-model-catalog';
-import { CODEX_FRONTIER_MODEL } from '../../scripts/resolvers/constants';
+import { CODEX_EVAL_MODEL } from '../../lib/eval-model';
 
 const ROOT = path.resolve(import.meta.dir, '..', '..');
 const SETUP_TIMEOUT_MS = 300_000;
@@ -50,7 +51,7 @@ const EFFORT = /^[a-z]+$/;
 /** The Codex model for a session: a Claude pin never reaches `codex --model`. */
 export function codexHostModel(explicit: string | undefined, env: NodeJS.ProcessEnv = process.env): string {
   if (explicit && !/^claude-/.test(explicit)) return explicit;
-  return env.GSTACK_CODEX_MODEL || CODEX_FRONTIER_MODEL;
+  return env.GSTACK_CODEX_MODEL || CODEX_EVAL_MODEL;
 }
 
 /** `codex exec` arguments for one session; the prompt is the last argument. */
@@ -64,11 +65,17 @@ export function codexHostExecArgs(
   if (!(CODEX_SANDBOXES as readonly string[]).includes(sandbox)) {
     throw new Error(`GSTACK_CODEX_SANDBOX must be one of ${CODEX_SANDBOXES.join(', ')}; got "${sandbox}"`);
   }
-  const effort = env.GSTACK_CODEX_EFFORT;
-  if (effort && !EFFORT.test(effort)) throw new Error(`GSTACK_CODEX_EFFORT must be a bare effort name; got "${effort}"`);
+  const rawEffort = env.GSTACK_CODEX_EFFORT;
+  if (rawEffort !== undefined && rawEffort !== '' && !EFFORT.test(rawEffort)) {
+    throw new Error(`GSTACK_CODEX_EFFORT must be a bare effort name; got "${rawEffort}"`);
+  }
+  const effort = rawEffort || 'high';
+  if (effort === 'persistent' && env.GSTACK_CODEX_ALLOW_PERSISTENT !== '1') {
+    throw new Error('GSTACK_CODEX_EFFORT="persistent" is refused on unattended Codex test runs (set GSTACK_CODEX_ALLOW_PERSISTENT=1 to opt in explicitly)');
+  }
   const args = ['exec', '--json', '-s', sandbox, '--skip-git-repo-check', '--model', model,
     ...(sandbox === 'workspace-write' ? ['-c', 'sandbox_workspace_write.network_access=true'] : []),
-    ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : [])];
+    '-c', `model_reasoning_effort="${effort}"`];
   args.push(...codexCatalogOverrideArgs({ model, args, env: catalogEnv }));
   args.push(prompt);
   return args;
